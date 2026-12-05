@@ -116,6 +116,8 @@ def main():
         except FileExistsError:
             if json.loads(meta.read_text(encoding="utf8")) != labels:
                 p.error("Phiên đã có nhãn khác. Chọn mã phiên mới.")
+        saved = errors = duplicates = 0
+        started = time.monotonic()
         for index in range(a.count):
             try:
                 raw, (w, h), ms = fetch(client, url)
@@ -123,6 +125,7 @@ def main():
                 stamp = time.time_ns()
                 name = f"{stamp}-{digest}.jpg"
                 if next(folder.glob("*-" + digest + ".jpg"), None):
+                    duplicates += 1
                     print("Bỏ ảnh trùng", index + 1)
                 else:
                     (folder / name).write_bytes(raw)
@@ -141,13 +144,19 @@ def main():
                             )
                             + "\n"
                         )
+                    saved += 1
                     print(
                         index + 1, "/", a.count, name[:19], w, h, ms, "ms", flush=True
                     )
             except (ValueError, OSError, requests.RequestException) as exc:
+                errors += 1
                 print("Lỗi thu ảnh:", exc, flush=True)
             if index + 1 < a.count:
                 time.sleep(a.interval)
+        elapsed = time.monotonic() - started
+        print(f"Đã lưu {saved}/{a.count}, trùng {duplicates}, lỗi {errors}, {saved/elapsed:.2f} ảnh lưu/giây")
+        if errors == a.count:
+            raise SystemExit(1)
 
 
 if __name__ == "__main__":

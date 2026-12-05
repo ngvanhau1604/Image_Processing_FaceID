@@ -8,7 +8,7 @@ def comparison(home):
     rows = []
     for path in sorted(home.glob("replay-*.json")):
         r = json.loads(path.read_text(encoding="utf8"))
-        config = f"{r['max_side']}px / det {r['detector_threshold']} / cos {r['threshold']} / margin {r['margin']} / {r['confirmations']} frame / {r['templates']} mẫu / {r['preprocess']} / {r['alignment']}"
+        config = f"{r['max_side']}px / det {r['detector_threshold']} / cos {r['threshold']} / margin {r['margin']} / {r['confirmations']} frame / {r['enrollment_limit']} mẫu / {r['preprocess']} / {r['alignment']}"
 
         def percent(value):
             return "—" if value is None else f"{value:.1%}"

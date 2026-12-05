@@ -9,6 +9,7 @@ import pytest
 
 from smartdoor import capture
 from smartdoor.replay import measure
+from smartdoor.replay_report import comparison
 from smartdoor.storage import data_directory
 from smartdoor.vision import Vision
 from smartdoor_drawings import drawing
@@ -56,7 +57,8 @@ def test_capture_resume_and_replay(tmp_path, monkeypatch, request):
         frame = json.loads(manifest.read_text())
         assert (manifest.parent / frame["file"]).read_bytes() == payload[0]
         payload[0] = b"corrupt"
-        collect("E1", "authorized", "P1", "enroll")
+        with pytest.raises(SystemExit):
+            collect("E1", "authorized", "P1", "enroll")
         assert len(manifest.read_text().splitlines()) == 1
         for x in (-8, -6):
             payload[0] = drawing(0, x)
@@ -68,6 +70,10 @@ def test_capture_resume_and_replay(tmp_path, monkeypatch, request):
             vision = Vision(data_directory() / "models")
             vision.load()
             report = measure(root, vision, "test", 0.45, 0.06, 2, 5)
+            report.update(max_side=640, detector_threshold=.9, preprocess="original", alignment="landmarks")
+            (tmp_path / "replay-test-fixture.json").write_text(json.dumps(report), encoding="utf8")
+            comparison(tmp_path)
+            assert "<meter" in (tmp_path / "replay-comparison.html").read_text(encoding="utf8")
             assert report["counts"]["visits"] == 2
             assert report["counts"]["correct_grant"] == 1
             assert report["counts"]["wrong_grant"] == 0
