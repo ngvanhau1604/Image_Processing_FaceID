@@ -51,6 +51,8 @@ def make_tls(folder, host):
             .issuer_name(ca_name)
             .public_key(public)
             .serial_number(x509.random_serial_number())
+            .add_extension(x509.SubjectKeyIdentifier.from_public_key(public), False)
+            .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_key.public_key()), False)
             .not_valid_before(now - timedelta(days=1))
             .not_valid_after(now + timedelta(days=365))
         )
@@ -58,6 +60,7 @@ def make_tls(folder, host):
     ca = (
         cert(ca_name, ca_key.public_key())
         .add_extension(x509.BasicConstraints(True, 0), critical=True)
+        .add_extension(x509.KeyUsage(False, False, False, False, False, True, True, False, False), True)
         .sign(ca_key, hashes.SHA256())
     )
     try:

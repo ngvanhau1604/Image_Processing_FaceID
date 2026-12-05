@@ -1,4 +1,5 @@
 import hmac
+from hashlib import sha256
 import sqlite3
 from dataclasses import dataclass
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -76,7 +77,7 @@ def authenticate(request, db, body):
     return device, ticket
 
 
-def evaluate(db, device, ticket, vision, body):
+def evaluate(db, device, ticket, obs, body):
     now = now_ms()
     name = device["id"]
     if device["boot"] != ticket.boot:
@@ -84,7 +85,6 @@ def evaluate(db, device, ticket, vision, body):
     db.execute("UPDATE devices SET last_seen=?,boot=? WHERE id=?", (now, ticket.boot, name))
     expire(db, now)
     session = db.execute("SELECT * FROM enrollments WHERE device=?", (name,)).fetchone()
-    obs = vision.observe(body)
     if obs.reason != "no_face":
         db.execute("UPDATE devices SET empty_since=NULL WHERE id=?", (name,))
     if obs.reason == "ai_unavailable":
@@ -120,6 +120,15 @@ def evaluate(db, device, ticket, vision, body):
     allowed = db.execute(
         "SELECT 1 FROM permissions WHERE device=? AND person=?", (name, rank.student_id)
     ).fetchone()
+    if allowed:
+        previous = db.execute(
+            "SELECT boot,time,reason,person,frame_digest FROM events WHERE device=? ORDER BY id DESC LIMIT 1",
+            (name,),
+        ).fetchone()
+        if not (previous and previous["boot"] == ticket.boot and previous["reason"] == "confirm_face"
+                and previous["person"] == rank.student_id and 0 <= now - previous["time"] <= 3000
+                and previous["frame_digest"] != sha256(body).hexdigest()):
+            return Decision("DENIED", "confirm_face", rank.student_id, **scores)
     return Decision(
         "GRANTED" if allowed else "DENIED",
         "authorized" if allowed else "permission_denied",
@@ -132,15 +141,16 @@ def evaluate(db, device, ticket, vision, body):
 def verify(request: Request, body: bytes = Depends(bounded_body)):
     with request.app.state.store.transaction() as db:
         device, ticket = authenticate(request, db, body)
-        result = evaluate(db, device, ticket, request.app.state.vision, body)
+        obs = request.app.state.vision.observe(body)
+        result = evaluate(db, device, ticket, obs, body)
         expires = min(ticket.sent + WINDOW, now_ms() + 2500)
         if now_ms() >= expires:
             result = Decision("ERROR", "processing_timeout")
         if result.status == "GRANTED":
             db.execute("UPDATE devices SET held=1,empty_since=NULL WHERE id=?", (ticket.device,))
         db.execute(
-            """INSERT INTO events(device,boot,request,time,person,decision,reason,actor,score,runner_up,execution,candidate,profile)
-                      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            """INSERT INTO events(device,boot,request,time,person,decision,reason,actor,score,runner_up,execution,candidate,profile,frame_digest)
+                      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (
                 ticket.device,
                 ticket.boot,
@@ -155,9 +165,12 @@ def verify(request: Request, body: bytes = Depends(bounded_body)):
                 "pending" if result.status == "GRANTED" else None,
                 result.candidate,
                 PROFILE,
+                sha256(body).hexdigest() if result.reason == "confirm_face" else None,
             ),
         )
         reply = response_text(device["secret"], ticket, result.status, result.reason, expires)
+    if obs.reason not in ("invalid_jpeg", "ai_unavailable"):
+        request.app.state.preview[ticket.device] = (now_ms(), body, obs.boxes)
     return reply
 
 
@@ -184,6 +197,19 @@ def ack(request: Request, body: bytes = Depends(bounded_body)):
                 (state, elapsed if state == "stopped" else None, row["id"]),
             )
     return {"ok": True}
+
+
+@router.get("/devices/{device}/preview")
+def preview(device: str, request: Request, actor=Depends(current_admin)):
+    from fastapi.responses import Response
+    import json
+
+    frame = request.app.state.preview.get(device)
+    headers = {"Cache-Control": "no-store"}
+    if not frame or now_ms() - frame[0] > 3500:
+        return Response(status_code=204, headers=headers)
+    headers["X-Face-Boxes"] = json.dumps(frame[2])
+    return Response(frame[1], media_type="image/jpeg", headers=headers)
 
 
 class DeviceChoice(BaseModel):

@@ -11,6 +11,7 @@ def create_app(folder=None):
     @asynccontextmanager
     async def lifespan(app):
         app.state.store = Store(folder or data_directory())
+        app.state.preview = {}
         app.state.vision = Vision(app.state.store.folder / "models")
         try:
             yield

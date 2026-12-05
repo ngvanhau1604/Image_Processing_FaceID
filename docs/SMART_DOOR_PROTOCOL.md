@@ -29,3 +29,5 @@ Dấu | trong tài liệu biểu thị ranh giới trường. Kiểm tra thời 
 - Mỗi phản hồi gắn với đúng lượt chờ. Thiết bị phát tối đa một xung rồi hủy lượt đó. Backend khóa lượt tự động tiếp theo cho đến khi nhận nhiều khung không mặt liên tiếp trong ít nhất một giây. Bản ghi này nằm trong SQLite qua các lần khởi động.
 - Đăng ký là một phiên riêng theo người và thiết bị, hạn 3 phút. Người đăng ký lại dùng bộ mẫu cũ cho đến khi đủ bộ mới. Hủy phiên hoặc rút đồng ý xóa mẫu tạm. Trong lúc thu, cả thao tác mở thử cũng bị chặn.
 - Đăng nhập quản trị dùng cookie HttpOnly, SameSite Strict, Secure khi chạy HTTPS. Danh sách người, cấp quyền, lịch sử, trạng thái máy, mở phiên thu và mở thử đều yêu cầu đăng nhập. Mở thử có thời hạn 5 giây và ghi tài khoản thao tác.
+
+Xác thực tự động yêu cầu hai JPEG khác nhau, cùng danh tính có quyền, cùng lần khởi động, hai quyết định liên tiếp trong 3 giây. Mỗi yêu cầu đều kiểm tra lại quyền trong SQLite. Giao diện quản trị lấy ảnh mới nhất đã xác thực và các khung YuNet từ bộ nhớ; quá 3,5 giây ảnh không còn được phục vụ. Ưu tiên duy nhất một frame đang xử lý trên mỗi nguồn. [Luồng OV3660 và đo offline](OV3660.md).

@@ -73,7 +73,7 @@ class Store:
                 if statement.strip():
                     db.execute(statement)
             columns = {r[1] for r in db.execute("PRAGMA table_info(events)")}
-            for column, kind in (("candidate", "INTEGER"), ("profile", "TEXT")):
+            for column, kind in (("candidate", "INTEGER"), ("profile", "TEXT"), ("frame_digest", "TEXT")):
                 if column not in columns:
                     db.execute(f"ALTER TABLE events ADD COLUMN {column} {kind}")
 

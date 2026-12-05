@@ -81,6 +81,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--url", default="http://127.0.0.1:8000")
     parser.add_argument("--camera", type=int, default=0)
+    parser.add_argument("--esp", help="IP hoặc URL JPEG OV3660, dùng relay giả lập")
     parser.add_argument("--ca", type=Path)
     args = parser.parse_args()
     from urllib.parse import urlsplit
@@ -91,27 +92,48 @@ def main():
     ):
         parser.error("HTTPS required outside loopback")
     config = json.loads((data_directory() / "simulator.json").read_text())
+    if args.esp:
+        from .storage import Store
+        store = Store(data_directory())
+        with store.transaction() as db:
+            db.execute("INSERT OR IGNORE INTO devices(id,simulated,secret) VALUES('esp-demo',1,?)",
+                       (secrets.token_hex(32),))
+            key = db.execute("SELECT secret FROM devices WHERE id='esp-demo' AND simulated=1").fetchone()
+            if not key:
+                raise ValueError("ESP demo requires a simulated device")
+            config = {"device": "esp-demo", "secret": key[0]}
+        store.engine.dispose()
     client = Simulator(args.url, config, str(args.ca) if args.ca else True)
-    camera = cv2.VideoCapture(args.camera)
+    from .capture import endpoint, fetch
+    url = endpoint(args.esp) if args.esp else None
+    camera = None if url else cv2.VideoCapture(args.camera)
+    session = requests.Session()
     try:
-        if not camera.isOpened():
+        if camera is not None and not camera.isOpened():
             raise RuntimeError("Không mở được webcam. Chọn lại --camera.")
         while True:
             start = time.monotonic()
-            ok, frame = camera.read()
-            if not ok:
-                raise RuntimeError("Mất kết nối webcam")
-            ok, encoded = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 85])
-            if ok:
-                try:
-                    client.scan(encoded.tobytes(), start)
-                except (ValueError, requests.RequestException) as exc:
-                    print("simulated_relay=OFF error:", exc, flush=True)
+            try:
+                if url:
+                    jpeg, _, _ = fetch(session, url)
+                else:
+                    ok, frame = camera.read()
+                    if not ok:
+                        raise RuntimeError("Mất kết nối webcam")
+                    ok, encoded = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 85])
+                    if not ok:
+                        raise ValueError("JPEG encode failed")
+                    jpeg = encoded.tobytes()
+                client.scan(jpeg, start)
+            except (OSError, ValueError, requests.RequestException) as exc:
+                print("simulated_relay=OFF error:", exc, flush=True)
             time.sleep(0.6)
     except KeyboardInterrupt:
         pass
     finally:
-        camera.release()
+        session.close()
+        if camera is not None:
+            camera.release()
         client.close()
 
 

@@ -12,3 +12,6 @@ private_config.h
 *.key
 simulator.json
 storage/
+captures/
+replay-*.json
+replay-comparison.html

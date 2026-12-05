@@ -6,6 +6,7 @@ let people = [],
   editing = null,
   version = 0;
 const reasons = {
+  confirm_face: "Giữ mặt trong khung để xác nhận lần hai",
   authorized: "Có quyền",
   permission_denied: "Đã nhận diện · chưa có quyền",
   unknown: "Không đủ độ tin cậy",
@@ -33,7 +34,7 @@ const execution = {
 };
 const states = { GRANTED: "Cấp lệnh", DENIED: "Giữ khóa", ERROR: "Lỗi" };
 const deviceName = (d) =>
-  d.simulated ? "Webcam · thiết bị giả lập" : "ESP32-S3 N16R8 · OV3660 · LY-03";
+  d.id === "esp-demo" ? "OV3660 — relay giả lập" : d.simulated ? "Webcam · thiết bị giả lập" : "ESP32-S3 N16R8 · OV3660 · LY-03";
 const msg = (text) => {
   el("message").textContent = text;
 };
@@ -163,6 +164,33 @@ async function refresh() {
   signedIn(true);
   render();
 }
+let previewBusy = false;
+setInterval(async () => {
+  const canvas = el("preview");
+  const device = el("device").value;
+  if (el("faces").hidden || el("workspace").hidden || !device) {
+    canvas.hidden = true;
+    return;
+  }
+  if (previewBusy) return;
+  previewBusy = true;
+  try {
+    const response = await fetch("/api/v1/devices/" + encodeURIComponent(device) + "/preview", {cache: "no-store"});
+    if (response.status !== 200) { canvas.hidden = true; return; }
+    const image = await createImageBitmap(await response.blob());
+    if (el("device").value !== device) { image.close(); canvas.hidden = true; return; }
+    canvas.width = image.width;
+    canvas.height = image.height;
+    const ctx = canvas.getContext("2d");
+    ctx.drawImage(image, 0, 0);
+    image.close();
+    ctx.strokeStyle = "#19df97";
+    ctx.lineWidth = 3;
+    for (const box of JSON.parse(response.headers.get("X-Face-Boxes"))) ctx.strokeRect(...box);
+    canvas.hidden = false;
+  } catch { canvas.hidden = true; }
+  finally { previewBusy = false; }
+}, 750);
 function resetForm() {
   editing = null;
   el("personForm").reset();

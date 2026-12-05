@@ -1,7 +1,9 @@
 param(
-    [ValidateSet("Web", "Webcam", "Check")]
+    [ValidateSet("Web", "Webcam", "ESP", "Check", "Capture", "Replay")]
     [string]$Mode = "Web",
-    [int]$Camera = 0
+    [int]$Camera = 0,
+    [string]$Address,
+    [string[]]$Options = @()
 )
 $ErrorActionPreference = "Stop"
 Set-Location -LiteralPath (Split-Path -Parent $PSScriptRoot)
@@ -25,6 +27,11 @@ if (-not (Test-Path -LiteralPath $stamp) -or (Get-Content -Raw -LiteralPath $sta
     Set-Content -LiteralPath $stamp -Value $expected
 }
 $env:PYTHONUTF8 = "1"
+if ($Mode -eq "Capture") {
+    if (-not $Address) { throw "Provide -Address with the camera IP." }
+    Run-Python -m smartdoor.capture $Address @Options
+    exit 0
+}
 $probe = @'
 from smartdoor.storage import data_directory
 from smartdoor.vision import Vision
@@ -36,13 +43,17 @@ except (OSError, ValueError, cv2.error):
 '@
 & $python -c $probe
 if ($LASTEXITCODE -ne 0) { Run-Python -m smartdoor.models }
+if ($Mode -eq "Replay") { Run-Python -m smartdoor.replay @Options; exit 0 }
 if ($Mode -eq "Check") {
     Run-Python -c "from smartdoor.server import app; from smartdoor.storage import data_directory; from smartdoor.vision import Vision; Vision(data_directory() / 'models').load(); print(app.title, 'OK', data_directory())"
     exit 0
 }
 & $python -c "from smartdoor.storage import Store,data_directory; s=Store(data_directory()); c=s.engine.raw_connection(); print(s.folder); raise SystemExit(0 if c.driver_connection.execute('select 1 from accounts limit 1').fetchone() else 1)"
 if ($LASTEXITCODE -ne 0) { Run-Python -m smartdoor.setup }
-if ($Mode -eq "Webcam") {
+if ($Mode -eq "ESP") {
+    if (-not $Address) { throw "Provide -Address with the camera IP." }
+    Run-Python -m smartdoor.simulator --esp $Address
+} elseif ($Mode -eq "Webcam") {
     Run-Python -m smartdoor.simulator --camera $Camera
 } else {
     Write-Host "Smart Door: http://127.0.0.1:8000"

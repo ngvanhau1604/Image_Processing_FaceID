@@ -83,6 +83,8 @@ def test_authorized_unknown_revoked_and_receipts(lab):
     person = lab.enroll()
     lab.clear()
     assert lab.admin(f"people/{person}/permission", "PUT", {"device": lab.device, "allowed": True}).is_success
+    assert lab.scan(b"first")[1] == "confirm_face"
+    assert lab.scan(b"first")[1] == "confirm_face"
     decision, reason, ticket = lab.scan(b"sample")
     assert (decision, reason) == ("GRANTED", "authorized")
     assert lab.scan(b"sample")[1] == "wait_until_clear"
@@ -186,6 +188,7 @@ def test_hardware_requires_calibration_and_tls(lab, tmp_path):
         f"request,expected_code,session\n{a[2].request},A,visit2\n{b[2].request},UNKNOWN,visit2\n"
     )
     report = calibrate(lab.store, lab.device, manifest, True)
+    assert lab.scan(b"first")[1] == "confirm_face"
     assert report["samples"] == 2 and lab.scan(b"sample")[0] == "GRANTED"
     ticket = Ticket.new(lab.device, lab.boot)
     result = lab.client.post(

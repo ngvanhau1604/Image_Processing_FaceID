@@ -1,0 +1,26 @@
+{
+  "sensor": "OV3660",
+  "pinout_source": "04_JPEG_Stream_Test.ino (GĐ2), ESP32-S3 N16R8 / OV3660, Nguyễn Văn Hậu",
+  "camera": {
+    "d0": 11,
+    "d1": 9,
+    "d2": 8,
+    "d3": 10,
+    "d4": 12,
+    "d5": 18,
+    "d6": 17,
+    "d7": 16,
+    "xclk": 15,
+    "pclk": 13,
+    "vsync": 6,
+    "href": 7,
+    "sda": 4,
+    "scl": 5,
+    "pwdn": -1,
+    "reset": -1
+  },
+  "relay": {
+    "gpio": null,
+    "active_high": null
+  }
+}

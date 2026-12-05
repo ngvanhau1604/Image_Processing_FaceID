@@ -2,6 +2,10 @@
 
 Ứng dụng Windows nhận ảnh JPEG, dùng YuNet + SFace trên CPU, kiểm tra quyền theo thiết bị và ghi kết quả điều khiển relay. Bản demo dùng webcam laptop và relay giả lập. Thiết bị đích là **ESP32-S3 N16R8 CAM Kit của wmx88.vn, camera OV3660, relay và khóa LY-03 12 V**.
 
+## Thu ảnh và demo bằng OV3660
+
+[Xem ảnh, thu từng phiên, chạy benchmark và bàn giao kết quả](docs/OV3660.md). Chế độ ESP dùng camera thật và relay giả lập, hoạt động với sketch JPEG GĐ2.
+
 ## Chạy demo trên Windows
 
 Cần Python 3.11, webcam và Internet cho lần đầu cài thư viện, tải mô hình. **Cách nhanh** từ thư mục repo, chạy hai lệnh trong hai cửa sổ PowerShell:

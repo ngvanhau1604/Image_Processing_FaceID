@@ -4,14 +4,20 @@ from dataclasses import dataclass
 from hashlib import sha256
 from io import BytesIO
 from threading import Lock
+from time import perf_counter
 
 import cv2
 import numpy as np
 from PIL import Image, UnidentifiedImageError
 
-from ai_pipeline.detection import FaceDetectionOptions, HybridFaceDetector, YUNET_FILENAME, YUNET_SHA256
+from ai_pipeline.detection import (
+    FaceDetectionOptions,
+    HybridFaceDetector,
+    YUNET_FILENAME,
+    YUNET_SHA256,
+)
 from ai_pipeline.gallery import CompiledGallery
-from ai_pipeline.quality import assess_face_quality_v2
+from ai_pipeline.quality import MIN_FACE_SIZE, assess_face_quality_v2
 
 SFACE_FILENAME = "face_recognition_sface_2021dec.onnx"
 SFACE_SHA256 = "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79"
@@ -23,63 +29,130 @@ MAX_BYTES = 1_000_000
 class Observation:
     reason: str
     vector: bytes | None = None
+    boxes: tuple = ()
 
 
 class Vision:
-    def __init__(self, directory):
+    def __init__(
+        self,
+        directory,
+        *,
+        max_side=640,
+        score_threshold=0.9,
+        min_face=MIN_FACE_SIZE,
+        preprocess="original",
+        alignment="landmarks",
+    ):
+        self.min_face = min_face
+        self.preprocess = preprocess
+        self.alignment = alignment
+        self.options = FaceDetectionOptions(
+            backend="yunet",
+            model_path=directory / YUNET_FILENAME,
+            max_side=max_side,
+            score_threshold=score_threshold,
+        )
         self.directory = directory
         self.lock = Lock()
         self.detector = None
         self.recognizer = None
 
     def load(self):
-        detector = HybridFaceDetector(
-            FaceDetectionOptions(backend="yunet", model_path=self.directory / YUNET_FILENAME)
-        )
+        detector = HybridFaceDetector(self.options)
         path = self.directory / SFACE_FILENAME
-        if not detector.status()["yunet_ready"] or sha256(path.read_bytes()).hexdigest() != SFACE_SHA256:
+        if (
+            not detector.status()["yunet_ready"]
+            or sha256(path.read_bytes()).hexdigest() != SFACE_SHA256
+        ):
             raise ValueError("unverified models")
         self.recognizer = cv2.FaceRecognizerSF.create(
             str(path), "", cv2.dnn.DNN_BACKEND_OPENCV, cv2.dnn.DNN_TARGET_CPU
         )
         self.detector = detector
 
-    def observe(self, jpeg):
+    def observe(self, jpeg, timings=None):
+        start = perf_counter()
         try:
             with Image.open(BytesIO(jpeg)) as header:
-                if header.format != "JPEG" or max(header.size) > 2048 or min(header.size) < 32:
+                if (
+                    header.format != "JPEG"
+                    or max(header.size) > 2048
+                    or min(header.size) < 32
+                ):
                     return Observation("invalid_jpeg")
             frame = cv2.imdecode(
-                np.frombuffer(jpeg, dtype=np.uint8), cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION
+                np.frombuffer(jpeg, dtype=np.uint8),
+                cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION,
             )
             if frame is None:
                 return Observation("invalid_jpeg")
-        except (ValueError, OSError, UnidentifiedImageError, Image.DecompressionBombError, cv2.error):
+        except (
+            ValueError,
+            OSError,
+            UnidentifiedImageError,
+            Image.DecompressionBombError,
+            cv2.error,
+        ):
             return Observation("invalid_jpeg")
+        if timings is not None:
+            timings["decode_ms"].append((perf_counter() - start) * 1000)
         with self.lock:
             try:
                 if self.detector is None:
                     self.load()
-                faces = self.detector.landmark_rows(frame)
+                start = perf_counter()
+                detector_frame = frame
+                if self.preprocess == "clahe":
+                    lab = cv2.cvtColor(frame, cv2.COLOR_BGR2LAB)
+                    lab[:, :, 0] = cv2.createCLAHE(2.0, (8, 8)).apply(lab[:, :, 0])
+                    detector_frame = cv2.cvtColor(lab, cv2.COLOR_LAB2BGR)
+                faces = self.detector.landmark_rows(detector_frame)
+                if timings is not None:
+                    timings["detect_ms"].append((perf_counter() - start) * 1000)
+                boxes = tuple(tuple(float(v) for v in row[:4]) for row in faces)
                 if len(faces) != 1:
-                    return Observation("no_face" if len(faces) == 0 else "multiple_faces")
+                    return Observation(
+                        "no_face" if len(faces) == 0 else "multiple_faces", boxes=boxes
+                    )
                 row = faces[0]
                 x, y, w, h = row[:4]
                 crop = frame[
-                    max(0, int(y)) : max(0, int(np.ceil(y + h))), max(0, int(x)) : max(0, int(np.ceil(x + w)))
+                    max(0, int(y)) : max(0, int(np.ceil(y + h))),
+                    max(0, int(x)) : max(0, int(np.ceil(x + w))),
                 ]
+                if min(w, h) < self.min_face:
+                    return Observation("small", boxes=boxes)
                 quality = assess_face_quality_v2(crop)
                 if not quality.accepted:
                     reason = (quality.reason or "").lower()
                     label = next(
-                        (s for s in ("small", "dark", "overexposed", "blurry") if s in reason), "low_detail"
+                        (
+                            s
+                            for s in ("small", "dark", "overexposed", "blurry")
+                            if s in reason
+                        ),
+                        "low_detail",
                     )
-                    return Observation(label)
-                aligned = self.recognizer.alignCrop(frame, row)
+                    return Observation(label, boxes=boxes)
+                start = perf_counter()
+                aligned = (
+                    self.recognizer.alignCrop(frame, row)
+                    if self.alignment == "landmarks"
+                    else cv2.resize(crop, (112, 112))
+                )
+                if timings is not None:
+                    timings["align_ms"].append((perf_counter() - start) * 1000)
+                start = perf_counter()
                 vector = self.recognizer.feature(aligned).ravel().astype("<f4")
-                if vector.shape != (128,) or not np.isfinite(vector).all() or np.linalg.norm(vector) < 1e-8:
+                if timings is not None:
+                    timings["embedding_ms"].append((perf_counter() - start) * 1000)
+                if (
+                    vector.shape != (128,)
+                    or not np.isfinite(vector).all()
+                    or np.linalg.norm(vector) < 1e-8
+                ):
                     return Observation("ai_unavailable")
-                return Observation("face", vector.tobytes())
+                return Observation("face", vector.tobytes(), boxes)
             except (ValueError, OSError, cv2.error):
                 return Observation("ai_unavailable")
 
@@ -93,4 +166,6 @@ def identify(db, vector, threshold, margin):
     ):
         gallery.setdefault(row[0], []).append(np.frombuffer(row[1], dtype="<f4"))
     compiled = CompiledGallery(gallery, 128, metric="cosine")
-    return compiled.match_many([np.frombuffer(vector, dtype="<f4")], threshold=threshold, margin=margin)[0]
+    return compiled.match_many(
+        [np.frombuffer(vector, dtype="<f4")], threshold=threshold, margin=margin
+    )[0]

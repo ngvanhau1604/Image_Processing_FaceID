@@ -70,6 +70,7 @@ def test_three_access_attempts_in_browser(tmp_path, request):
                     expected = "enrollment_complete" if i == 4 else "sample_collected"
                     assert scan(drawing(0, x)) == ("DENIED", expected)
                 leave()
+                assert scan(drawing(0, -2)) == ("DENIED", "confirm_face")
                 assert scan(drawing(0, 0)) == ("GRANTED", "authorized")
                 client.acks.join()
                 assert scan(drawing(0, 0)) == ("DENIED", "wait_until_clear")
