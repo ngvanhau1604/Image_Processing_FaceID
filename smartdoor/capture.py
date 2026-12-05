@@ -28,7 +28,7 @@ def endpoint(address):
 
 
 def fetch(client, url):
-    start = time.monotonic()
+    start = time.perf_counter()
     with client.get(
         url, stream=True, timeout=(2, 3), allow_redirects=False
     ) as response:
@@ -37,9 +37,9 @@ def fetch(client, url):
         raw = bytearray()
         for part in response.iter_content(16384):
             raw.extend(part)
-            if len(raw) > MAX_BYTES or time.monotonic() - start > 4:
+            if len(raw) > MAX_BYTES or time.perf_counter() - start > 4:
                 raise ValueError("Ảnh quá lớn hoặc quá hạn")
-    elapsed = round((time.monotonic() - start) * 1000, 2)
+    elapsed = round((time.perf_counter() - start) * 1000, 2)
     with Image.open(BytesIO(raw)) as image:
         if (
             image.format != "JPEG"
@@ -117,7 +117,7 @@ def main():
             if json.loads(meta.read_text(encoding="utf8")) != labels:
                 p.error("Phiên đã có nhãn khác. Chọn mã phiên mới.")
         saved = errors = duplicates = 0
-        started = time.monotonic()
+        started = time.perf_counter()
         for index in range(a.count):
             try:
                 raw, (w, h), ms = fetch(client, url)
@@ -153,8 +153,9 @@ def main():
                 print("Lỗi thu ảnh:", exc, flush=True)
             if index + 1 < a.count:
                 time.sleep(a.interval)
-        elapsed = time.monotonic() - started
-        print(f"Đã lưu {saved}/{a.count}, trùng {duplicates}, lỗi {errors}, {saved/elapsed:.2f} ảnh lưu/giây")
+        elapsed = time.perf_counter() - started
+        rate = f"{saved / elapsed:.2f}" if elapsed > 0 else "chưa đo được"
+        print(f"Đã lưu {saved}/{a.count}, trùng {duplicates}, lỗi {errors}, tốc độ {rate} ảnh/giây")
         if errors == a.count:
             raise SystemExit(1)
 
