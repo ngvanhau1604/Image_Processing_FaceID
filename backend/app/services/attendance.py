@@ -45,8 +45,7 @@ def calculate_late_minutes(class_session: ClassSession, recorded_at: datetime) -
     actual = _ensure_comparable(recorded_at)
     if actual <= expected:
         return 0
-    delta_seconds = (actual - expected).total_seconds()
-    return int((delta_seconds + 59) // 60)
+    return -((expected - actual) // timedelta(minutes=1))
 
 
 def _validate_event_retry(event: RecognitionEvent, session_id: int, payload: RecognitionEventCreate) -> None:
