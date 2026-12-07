@@ -734,3 +734,23 @@ def test_leaving_enrollment_cancels_the_next_angle_sound_and_capture(browser_pag
     assert page.evaluate("window.testBeeps.length") == before
     assert len(state["scans"]) == 1
     expect(page.locator("#faceStudent")).to_be_enabled()
+
+
+def test_idle_camera_disconnect_allows_immediate_restart_and_manual_entry(browser_page):
+    page, expect = browser_page
+    serve_ui(page)
+    expect(page.locator("#activeSession")).to_have_value("1")
+    page.locator("#scanCamera").click()
+    expect(page.locator("#scanCamera")).to_have_text("Tắt camera")
+    page.evaluate("""() => {
+      const track = document.querySelector('#scanVideo').srcObject.getVideoTracks()[0];
+      track.stop();
+      track.dispatchEvent(new Event('ended'));
+    }""")
+    expect(page.locator("#scanCamera")).to_have_text("Bật camera")
+    expect(page.locator("#scanFeedback")).to_contain_text("ngắt kết nối")
+    page.locator("#scanCamera").click()
+    expect(page.locator("#scanCamera")).to_have_text("Tắt camera")
+    assert page.evaluate("document.querySelector('#scanVideo').srcObject.active")
+    page.locator('[data-manual="1"]').click()
+    expect(page.locator("#manualDialog")).to_be_visible()

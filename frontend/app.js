@@ -1283,6 +1283,23 @@
     await refreshBoard();
     history.replaceState(null, "", `/demo/attendance?session=${id}`);
   }
+  function handleCameraLoss(stream) {
+    if (stream !== scanStream) return;
+    stream.getTracks().forEach(track => track.stop());
+    stopScan();
+    scanStream = null;
+    $("scanVideo").srcObject = null;
+    $("scanCamera").textContent = "Bật camera";
+    renderScanFeedback("Camera đã ngắt kết nối. Vui lòng bật lại camera để tiếp tục.");
+  }
+  async function startScanCamera() {
+    const stream = await openCamera("scanVideo");
+    scanStream = stream;
+    $("scanCamera").textContent = "Tắt camera";
+    stream.getVideoTracks().forEach(track => track.addEventListener("ended", () => {
+      handleCameraLoss(stream);
+    }, { once: true }));
+  }
   async function scanOnce() {
     if (!scanActive || scanBusy || !activeSession || !scanStream) return;
     if (document.hidden) {
@@ -1292,11 +1309,7 @@
     }
     const video = $("scanVideo");
     if (!scanStream.getVideoTracks().some(track => track.readyState === "live")) {
-      stopScan();
-      scanStream = null;
-      video.srcObject = null;
-      $("scanCamera").textContent = "Bật camera";
-      renderScanFeedback("Camera đã ngắt kết nối. Vui lòng bật lại camera để tiếp tục.");
+      handleCameraLoss(scanStream);
       return;
     }
     if (video.readyState < 2 || video.currentTime === lastScanVideoTime) {
@@ -1459,8 +1472,7 @@
           $("scanCamera").textContent = "Bật camera";
           renderScanFeedback("Đã dừng quét và tắt camera.");
         } else {
-          scanStream = await openCamera("scanVideo");
-          $("scanCamera").textContent = "Tắt camera";
+          await startScanCamera();
           notify("Camera đã bật.");
         }
       }),
@@ -1479,8 +1491,7 @@
         $("scanToggle").disabled = true;
         const epoch = scanEpoch, sessionId = activeSession.session_id;
         try {
-          if (!scanStream) scanStream = await openCamera("scanVideo");
-          $("scanCamera").textContent = "Tắt camera";
+          if (!scanStream) await startScanCamera();
           if (epoch !== scanEpoch || activeSession?.session_id !== sessionId) return;
           stopScan();
           scanActive = true;
