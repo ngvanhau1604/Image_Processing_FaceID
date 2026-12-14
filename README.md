@@ -125,6 +125,19 @@ Test browser dùng Chrome và webcam tổng hợp; không thay thế thử nghi�
 OpenAPI tại `http://127.0.0.1:8000/docs`. Có thể chạy desktop bằng
 `python desktop_app/main.py` khi backend đã chạy; camera worker dùng token riêng.
 
+### Chạy kiểm thử với Chromium cài sẵn
+
+Bộ kiểm thử trình duyệt mặc định dùng Google Chrome. Trên Linux có Chromium
+cài sẵn, chỉ định đường dẫn thực thi khi chạy bộ hồi quy:
+
+```bash
+ATTENDAI_BROWSER_EXECUTABLE=/usr/bin/chromium python -m pytest -q --run-browser
+```
+
+Webcam trong bộ hồi quy dùng dữ liệu tổng hợp. Kiểm tra nhận diện với người
+đồng ý tham gia và webcam vật lý riêng trên máy bảo vệ. Sau mỗi lần thử,
+lưu kết quả, phiên bản Git và cấu hình máy vào hồ sơ nghiệm thu.
+
 ## Tài liệu hệ thống
 
 - [Danh mục tài liệu và căn cứ viết báo cáo](docs/README.md): thứ tự đọc, tài liệu

@@ -1,6 +1,7 @@
 """Kiểm tra UI bằng webcam tổng hợp, không truy cập camera/người thật."""
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -11,8 +12,10 @@ def browser_page(request):
     if not request.config.getoption("--run-browser"):
         pytest.skip("Use --run-browser and install requirements-browser.txt")
     playwright = pytest.importorskip("playwright.sync_api")
+    executable = os.environ.get("ATTENDAI_BROWSER_EXECUTABLE")
+    browser_settings = {"executable_path": executable} if executable else {"channel": "chrome"}
     with playwright.sync_playwright() as runtime:
-        browser = runtime.chromium.launch(channel="chrome", headless=True, args=[
+        browser = runtime.chromium.launch(**browser_settings, headless=True, args=[
             "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream",
         ])
         context = browser.new_context(permissions=["camera"], timezone_id="Asia/Ho_Chi_Minh")
