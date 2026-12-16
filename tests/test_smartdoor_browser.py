@@ -127,6 +127,18 @@ def test_three_access_attempts_in_browser(tmp_path, request):
                 expect(page.locator("#events tr")).to_have_count(1)
                 expect(page.locator("#events")).to_contain_text("Hình B (ART-2)")
                 expect(page.locator("#events")).to_contain_text("Không cấp lệnh")
+                # At a 640px detection cap, downscaling this wide scene hid both
+                # glasses drawings, leaving only one apparent authorized subject.
+                group = cv2.imencode(".jpg", np.hstack([
+                    cv2.imdecode(np.frombuffer(drawing(i), np.uint8), cv2.IMREAD_COLOR)
+                    for i in (0, 1, 1)
+                ]))[1].tobytes()
+                leave()
+                assert scan(drawing(0, -2)) == ("DENIED", "confirm_face")
+                assert scan(group) == ("DENIED", "multiple_faces")
+                assert scan(drawing(0, 0)) == ("DENIED", "confirm_face")
+                expect(page.locator("#events tr")).to_have_count(2)
+                expect(page.locator("#events tr").first).to_contain_text("3. ")
                 assert not errors
                 browser.close()
         finally:

@@ -24,6 +24,8 @@ SFACE_SHA256 = "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79
 PROFILE = f"yunet-{YUNET_SHA256[:12]}_sface-{SFACE_SHA256[:12]}_aligned-v1"
 MAX_BYTES = 1_000_000
 MAX_PROBES = 8
+# Preserve group detail on wide frames without upscaling VGA or running YuNet twice.
+DETECT_MAX_SIDE = 960
 
 
 @dataclass(frozen=True)
@@ -45,7 +47,7 @@ class Vision:
         self,
         directory,
         *,
-        max_side=640,
+        max_side=DETECT_MAX_SIDE,
         score_threshold=0.9,
         min_face=MIN_FACE_SIZE,
         preprocess="original",

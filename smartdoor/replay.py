@@ -14,7 +14,7 @@ import subprocess
 from ai_pipeline.gallery import CompiledGallery
 from .evaluate import percentile
 from .storage import ROOT, data_directory
-from .vision import PROFILE, Vision
+from .vision import DETECT_MAX_SIDE, PROFILE, Vision
 
 
 def measure(root, vision, split, threshold, margin, confirmations, templates):
@@ -207,7 +207,7 @@ def main():
     p.add_argument("--margin", type=float, default=0.06)
     p.add_argument("--confirmations", type=int, choices=range(1, 6), default=2)
     p.add_argument("--templates", type=int, choices=range(1, 11), default=5)
-    p.add_argument("--max-side", type=int, default=640)
+    p.add_argument("--max-side", type=int, default=DETECT_MAX_SIDE)
     p.add_argument("--detector-threshold", type=float, default=0.9)
     p.add_argument(
         "--min-face", type=int, choices=range(80, 257), default=80, metavar="80..256"
