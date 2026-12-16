@@ -47,6 +47,14 @@ CREATE TABLE IF NOT EXISTS drafts (id INTEGER PRIMARY KEY, device TEXT NOT NULL 
 CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY, device TEXT NOT NULL REFERENCES devices, boot TEXT NOT NULL,
     request TEXT NOT NULL, time INTEGER NOT NULL, person INTEGER REFERENCES people, decision TEXT NOT NULL,
     reason TEXT NOT NULL, actor TEXT, execution TEXT, pulse_ms INTEGER, score REAL, runner_up REAL, UNIQUE(device,request));
+CREATE INDEX IF NOT EXISTS events_device_id ON events(device,id);
+CREATE INDEX IF NOT EXISTS events_grants ON events(device,id) WHERE decision='GRANTED';
+CREATE INDEX IF NOT EXISTS events_device_reason ON events(device,reason,id);
+CREATE TABLE IF NOT EXISTS event_faces (
+    event INTEGER NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+    position INTEGER NOT NULL, person INTEGER REFERENCES people, reason TEXT NOT NULL,
+    PRIMARY KEY(event,position));
+CREATE INDEX IF NOT EXISTS faces_person ON event_faces(person,event);
 CREATE TABLE IF NOT EXISTS receipts (device TEXT NOT NULL, request TEXT NOT NULL, nonce TEXT NOT NULL, time INTEGER NOT NULL,
     PRIMARY KEY(device,request), UNIQUE(device,nonce));
 CREATE INDEX IF NOT EXISTS receipt_time ON receipts(time);
@@ -73,7 +81,7 @@ class Store:
                 if statement.strip():
                     db.execute(statement)
             columns = {r[1] for r in db.execute("PRAGMA table_info(events)")}
-            for column, kind in (("candidate", "INTEGER"), ("profile", "TEXT"), ("frame_digest", "TEXT")):
+            for column, kind in (("candidate", "INTEGER"), ("profile", "TEXT"), ("frame_digest", "TEXT"), ("face_count", "INTEGER")):
                 if column not in columns:
                     db.execute(f"ALTER TABLE events ADD COLUMN {column} {kind}")
 

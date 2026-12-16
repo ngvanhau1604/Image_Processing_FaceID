@@ -23,6 +23,14 @@ Phản hồi verify dạng text/plain 5 dòng: quyết định, lý do, thời �
 
 Dấu | trong tài liệu biểu thị ranh giới trường. Kiểm tra thời gian UTC và thời gian chờ bằng đồng hồ đơn điệu tại thiết bị. Backend từ chối yêu cầu quá 6500 ms hoặc đi trước hơn 1000 ms. Lệnh có hiệu lực tối đa 2500 ms kể từ lúc xử lý xong, đồng thời chịu giới hạn 6500 ms từ lúc gửi. Thiết bị thật yêu cầu TLS xác minh máy chủ. Khi DB không thể ghi và commit sự kiện, backend không trả lệnh cấp quyền.
 
+## Nhận diện và quyết định khi có nhiều mặt
+
+YuNet chạy một lần trên ảnh. Hệ thống giữ tổng số mặt phát hiện, kiểm tra chất lượng và căn chỉnh riêng tối đa 8 mặt đầu theo thứ tự YuNet để giới hạn chi phí CPU. Các vector đạt yêu cầu được so cùng một lượt với thư viện mẫu hiện tại. Ngưỡng điểm và chênh lệch hai ứng viên không thay đổi. Trong phiên thu, ảnh nhiều mặt bị loại trước khi trích đặc trưng. Thiết bị thật chưa hiệu chỉnh không gán danh tính.
+
+Từ hai mặt phát hiện, kể cả mặt nhỏ, mờ hoặc ngoài giới hạn xử lý, quyết định là DENIED multiple_faces. Không xác nhận tiếp chuỗi mở tự động, hủy yêu cầu mở thử đang chờ. Chính sách dựa trên số mặt **phát hiện được**. Nếu camera bỏ sót người, phần mềm không thể bảo đảm nhận biết nhóm.
+
+Preview quản trị trả JPEG cùng X-Face-Boxes và X-Face-Results cho đúng ảnh, không chứa vector. Nhật ký thêm face_count và bảng event_faces liên kết theo ID sự kiện và vị trí, chỉ lưu mã hồ sơ khớp và lý do từng mặt. Tên hiển thị lấy từ hồ sơ hiện tại. GET /api/v1/access/events nhận device, person, decision, reason, since (bao gồm), until (không bao gồm) theo Unix ms, before (ID nhỏ hơn) và limit 1–100. Giao thức trả lời thiết bị và ACK giữ nguyên.
+
 ## Trạng thái điều khiển
 
 - Quyết định GRANTED được ghi trước khi gửi. Khi mất ACK, lịch sử hiển thị chưa có xác nhận. ACK stopped có thể cập nhật trực tiếp nếu mất started. ACK đến muộn không làm trạng thái lùi. Chưa có cảm biến xác nhận cửa.

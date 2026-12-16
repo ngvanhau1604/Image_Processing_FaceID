@@ -30,9 +30,26 @@ Lệnh setup hỏi mật khẩu cho tài khoản admin. Mở [bảng điều khi
 Giữ cửa sổ này mở trong buổi demo. Để chọn webcam khác, thêm --camera 1. Ctrl+C dừng giả lập và trả camera cho ứng dụng khác. Sau khi tải mô hình, phần mềm chạy trong máy hoặc LAN.
 
 1. Chọn **Webcam · thiết bị giả lập**. Trong **Người dùng và quyền**, tạo mã và họ tên cho người đã đồng ý, đánh dấu đồng ý và cấp quyền cho thiết bị.
-2. Mở **Đăng ký khuôn mặt**, chọn người, chọn 5–10 mẫu và bắt đầu. Nhìn thẳng rồi nghiêng nhẹ trong khi tiến độ tăng. Khi đủ mẫu, rời hẳn khung khoảng 2 giây rồi quay lại. Nếu báo mặt quá nhỏ, thiếu sáng hoặc mờ, điều chỉnh theo lý do trên màn hình.
+2. Mở **Camera và đăng ký khuôn mặt**, chọn người, chọn 5–10 mẫu và bắt đầu. Nhìn thẳng rồi nghiêng nhẹ trong khi tiến độ tăng. Khi đủ mẫu, rời hẳn khung khoảng 2 giây rồi quay lại. Nếu báo mặt quá nhỏ, thiếu sáng hoặc mờ, điều chỉnh theo lý do trên màn hình.
 3. Xem **Lịch sử truy cập**. Người có quyền nhận lệnh mở 2 giây và xác nhận relay ngắt. Thử người chưa đăng ký. Thu hồi quyền của người đầu tiên, cho họ rời khung rồi quay lại để kiểm tra từ chối ngay lượt sau.
 4. Trong **Thiết bị**, quản trị viên có thể mở thử khi thiết bị trực tuyến. Rút đồng ý ở **Sửa** sẽ xóa mẫu đã lưu, mẫu đang thu và mọi quyền của người đó. Khi đăng ký lại có gián đoạn, bộ mẫu hoàn chỉnh trước đó vẫn có hiệu lực.
+
+### Cập nhật GĐ5 khi đã có hồ sơ
+
+Dừng simulator rồi dừng web bằng Ctrl+C trong từng cửa sổ. Dùng lại đúng tài khoản Windows, thư mục repo, `.venv` và `SMARTDOOR_HOME` cũ. Không cần chạy lại setup hoặc thu lại mẫu. Nếu muốn sao lưu, giữ bản sao riêng của thư mục dữ liệu ở ngoài Git và OneDrive, sau khi đã dừng cả hai tiến trình.
+
+```powershell
+Set-Location C:\IoT_SmartDoor\Image_Processing_FaceID
+git pull --ff-only origin main
+if ($LASTEXITCODE -ne 0) { throw 'Không cập nhật được. Giữ nguyên các thay đổi cục bộ.' }
+.\.venv\Scripts\python.exe scripts\run_web.py
+```
+
+Ở cửa sổ PowerShell thứ hai chạy lệnh simulator như trên. Mở lại trang bằng Ctrl+F5. Kiểm tra số mẫu và quyền tại đúng thiết bị. Nếu thiếu hồ sơ, dừng và kiểm tra đường dẫn dữ liệu bên dưới trước khi tạo tài khoản hoặc đăng ký lại.
+
+- **Camera và đăng ký khuôn mặt** hiện ảnh gần nhất, số thứ tự ứng với từng khung bao, tên và quyền của từng mặt đủ chất lượng. Để thử A+B, không bấm Bắt đầu thu mẫu. Đổi vị trí rồi thử A với người chưa đăng ký có đồng ý tham gia. Khi phát hiện nhiều mặt, kết quả chung phải là **Giữ khóa** ngay cả khi cả hai đều có quyền. Nếu chỉ hiện một khung, đó là vấn đề phát hiện mặt. Ghi lại số khung, ánh sáng và khoảng cách để kiểm tra tiếp.
+- **Người dùng và quyền** cho phép cấp riêng từng người trên cùng thiết bị. Khi thử hồ sơ thứ ba, thu lần lượt từng người đã đồng ý. Ảnh nhiều mặt khi thu sẽ không được lưu. Không rút đồng ý để thử thu hồi quyền, vì rút đồng ý sẽ xóa bộ mẫu.
+- **Lịch sử truy cập** lọc theo thiết bị đang chọn, người, thời gian địa phương, quyết định hoặc lý do. Nút **Cũ hơn** xem các khung trước đó. Một dòng tương ứng một ảnh. Quyền của từng mặt và quyết định chung được ghi riêng. Trạng thái relay là phản hồi thiết bị cho lệnh tương ứng. Các dòng cũ vẫn còn, không thể suy lại danh tính từng mặt từ nhật ký cũ.
 
 ### Dữ liệu cục bộ
 

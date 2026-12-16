@@ -125,3 +125,27 @@ td button {
 [hidden] {
   display: none !important;
 }
+
+.live {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(220px, 2fr);
+  gap: 22px;
+  margin-bottom: 24px;
+}
+#preview {
+  width: 100%;
+  border-radius: 8px;
+}
+#frameStatus { color: #174d49; font-size: 1.15rem; }
+#faceList { padding-left: 24px; }
+#faceList li { margin-bottom: 8px; }
+#faceList, #events td { white-space: pre-line; overflow-wrap: anywhere; }
+#events td:nth-child(3) { min-width: 185px; }
+#events td { min-width: 104px; }
+#filters label, select { max-width: 100%; min-width: 0; }
+.paging { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 16px; }
+@media (max-width: 720px) {
+  .live { grid-template-columns: minmax(0, 1fr); }
+  .panel, .bar { padding: 14px; }
+  label { max-width: 100%; min-width: 0; }
+}

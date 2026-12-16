@@ -28,6 +28,10 @@ def start(payload: Enrollment, request: Request, actor=Depends(current_admin)):
         person = db.execute("SELECT consent FROM people WHERE id=?", (payload.person,)).fetchone()
         if not person or not person[0]:
             raise HTTPException(409, "Chưa có sự đồng ý thu mẫu")
+        if db.execute(
+            "SELECT 1 FROM enrollments WHERE device=? OR person=?", (payload.device, payload.person)
+        ).fetchone():
+            raise HTTPException(409, "Thiết bị hoặc người này đang có phiên thu mẫu")
         db.execute(
             "INSERT INTO enrollments VALUES(?,?,?,?)",
             (payload.device, payload.person, now_ms() + 180_000, payload.samples),
@@ -48,6 +52,8 @@ def cancel(device: str, request: Request, actor=Depends(current_admin)):
 
 
 def collect(db, session, observation, jpeg):
+    if observation.count > 1 or observation.reason == "multiple_faces":
+        return "multiple_faces"
     if observation.vector is None:
         return observation.reason
     device = session["device"]

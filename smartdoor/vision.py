@@ -1,4 +1,4 @@
-"""One YuNet detection and one aligned SFace descriptor on the original frame."""
+"""One YuNet pass per JPEG, bounded independent SFace probes on the original frame."""
 
 from dataclasses import dataclass
 from hashlib import sha256
@@ -23,13 +23,21 @@ SFACE_FILENAME = "face_recognition_sface_2021dec.onnx"
 SFACE_SHA256 = "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79"
 PROFILE = f"yunet-{YUNET_SHA256[:12]}_sface-{SFACE_SHA256[:12]}_aligned-v1"
 MAX_BYTES = 1_000_000
+MAX_PROBES = 8
 
 
 @dataclass(frozen=True)
-class Observation:
+class Probe:
     reason: str
     vector: bytes | None = None
+
+
+@dataclass(frozen=True)
+class Observation(Probe):
+    # The frame-level vector is strictly single-face (enrollment and offline replay).
     boxes: tuple = ()
+    probes: tuple[Probe, ...] = ()
+    count: int = 0
 
 
 class Vision:
@@ -70,7 +78,7 @@ class Vision:
         )
         self.detector = detector
 
-    def observe(self, jpeg, timings=None):
+    def observe(self, jpeg, timings=None, *, enrolling=False):
         start = perf_counter()
         try:
             with Image.open(BytesIO(jpeg)) as header:
@@ -109,55 +117,67 @@ class Vision:
                 faces = self.detector.landmark_rows(detector_frame)
                 if timings is not None:
                     timings["detect_ms"].append((perf_counter() - start) * 1000)
-                boxes = tuple(tuple(float(v) for v in row[:4]) for row in faces)
-                if len(faces) != 1:
-                    return Observation(
-                        "no_face" if len(faces) == 0 else "multiple_faces", boxes=boxes
-                    )
-                row = faces[0]
-                x, y, w, h = row[:4]
-                crop = frame[
-                    max(0, int(y)) : max(0, int(np.ceil(y + h))),
-                    max(0, int(x)) : max(0, int(np.ceil(x + w))),
-                ]
-                if min(w, h) < self.min_face:
-                    return Observation("small", boxes=boxes)
-                quality = assess_face_quality_v2(crop)
-                if not quality.accepted:
-                    reason = (quality.reason or "").lower()
-                    label = next(
-                        (
-                            s
-                            for s in ("small", "dark", "overexposed", "blurry")
-                            if s in reason
-                        ),
-                        "low_detail",
-                    )
-                    return Observation(label, boxes=boxes)
-                start = perf_counter()
-                aligned = (
-                    self.recognizer.alignCrop(frame, row)
-                    if self.alignment == "landmarks"
-                    else cv2.resize(crop, (112, 112))
-                )
-                if timings is not None:
-                    timings["align_ms"].append((perf_counter() - start) * 1000)
-                start = perf_counter()
-                vector = self.recognizer.feature(aligned).ravel().astype("<f4")
-                if timings is not None:
-                    timings["embedding_ms"].append((perf_counter() - start) * 1000)
-                if (
-                    vector.shape != (128,)
-                    or not np.isfinite(vector).all()
-                    or np.linalg.norm(vector) < 1e-8
-                ):
-                    return Observation("ai_unavailable")
-                return Observation("face", vector.tobytes(), boxes)
+                if not faces:
+                    return Observation("no_face")
+                # Keep detector order and the original count, even on poor quality or overflow.
+                rows = faces[:MAX_PROBES]
+                boxes = tuple(tuple(float(v) for v in row[:4]) for row in rows)
+                if enrolling and len(faces) > 1:
+                    return Observation("multiple_faces", boxes=boxes, count=len(faces))
+                probes = tuple(self._probe(frame, row, timings) for row in rows)
+                if len(faces) > 1:
+                    return Observation("multiple_faces", boxes=boxes, probes=probes, count=len(faces))
+                return Observation(probes[0].reason, probes[0].vector, boxes, probes, 1)
             except (ValueError, OSError, cv2.error):
                 return Observation("ai_unavailable")
 
+    def _probe(self, frame, row, timings):
+        try:
+            x, y, w, h = row[:4]
+            crop = frame[
+                max(0, int(y)) : max(0, int(np.ceil(y + h))),
+                max(0, int(x)) : max(0, int(np.ceil(x + w))),
+            ]
+            if min(w, h) < self.min_face:
+                return Probe("small")
+            quality = assess_face_quality_v2(crop)
+            if not quality.accepted:
+                reason = (quality.reason or "").lower()
+                label = next(
+                    (
+                        s
+                        for s in ("small", "dark", "overexposed", "blurry")
+                        if s in reason
+                    ),
+                    "low_detail",
+                )
+                return Probe(label)
+            start = perf_counter()
+            aligned = (
+                self.recognizer.alignCrop(frame, row)
+                if self.alignment == "landmarks"
+                else cv2.resize(crop, (112, 112))
+            )
+            if timings is not None:
+                timings["align_ms"].append((perf_counter() - start) * 1000)
+            start = perf_counter()
+            vector = self.recognizer.feature(aligned).ravel().astype("<f4")
+            if timings is not None:
+                timings["embedding_ms"].append((perf_counter() - start) * 1000)
+            if (
+                vector.shape != (128,)
+                or not np.isfinite(vector).all()
+                or np.linalg.norm(vector) < 1e-8
+            ):
+                return Probe("ai_unavailable")
+            return Probe("face", vector.tobytes())
+        except (ValueError, OSError, cv2.error):
+            return Probe("ai_unavailable")
 
-def identify(db, vector, threshold, margin):
+
+def rank_many(db, vectors):
+    if not vectors:
+        return []
     gallery = {}
     for row in db.execute(
         """SELECT t.person,t.vector FROM templates t JOIN people p ON t.person=p.id
@@ -167,5 +187,5 @@ def identify(db, vector, threshold, margin):
         gallery.setdefault(row[0], []).append(np.frombuffer(row[1], dtype="<f4"))
     compiled = CompiledGallery(gallery, 128, metric="cosine")
     return compiled.match_many(
-        [np.frombuffer(vector, dtype="<f4")], threshold=threshold, margin=margin
-    )[0]
+        [np.frombuffer(vector, dtype="<f4") for vector in vectors], threshold=-1, margin=0
+    )

@@ -1,3 +1,4 @@
+import json
 import secrets
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -13,11 +14,11 @@ from smartdoor.protocol import ACK, VERIFY, Pending, Ticket, mac
 from smartdoor.server import create_app
 from smartdoor.setup import provision
 from smartdoor.storage import data_directory, now_ms
-from smartdoor.vision import Observation, PROFILE, Vision
+from smartdoor.vision import MAX_PROBES, Observation, Probe, PROFILE, Vision
 
 
 class FixtureVision:
-    def observe(self, body):
+    def observe(self, body, *, enrolling=False):
         if body in (b"no_face", b"multiple_faces", b"ai_unavailable", b"blurry", b"invalid_jpeg"):
             return Observation(body.decode())
         vector = np.zeros(128, dtype="<f4")
@@ -274,3 +275,149 @@ def test_actual_onnx_cpu(tmp_path):
     assert obs.reason == "face" and len(obs.vector) == 128 * 4
     assert vision.observe(b"invalid").reason == "invalid_jpeg"
     assert PROFILE.startswith("yunet-")
+
+
+class GroupVision:
+    """A, B, C, D are orthogonal test vectors. X is a stranger, ? fails quality."""
+
+    def observe(self, body, *, enrolling=False):
+        if body == b"no_face":
+            return Observation("no_face")
+        labels = body.split(b":")[0]
+        boxes = tuple((100 * i, 0, 90, 90) for i in range(len(labels)))
+        probes = tuple(
+            Probe("blurry") if key == ord("?") else Probe("face", np.eye(128, dtype="<f4")[key].tobytes())
+            for key in labels
+        )
+        if len(labels) > 1:
+            return Observation("multiple_faces", None, boxes, probes, len(labels))
+        return Observation(probes[0].reason, probes[0].vector, boxes, probes, 1)
+
+
+def register_group(lab):
+    lab.app.state.vision = GroupVision()
+    ids = []
+    for name in "ABCD":
+        profile = dict(name=name, code=name, consent=True)
+        person = lab.admin("people", "POST", profile).json()["id"]
+        ids.append(person)
+        enrollment = dict(device=lab.device, person=person)
+        assert lab.admin("enrollments", "POST", enrollment).status_code == 201
+        assert lab.admin("enrollments", "POST", enrollment).status_code == 409
+        assert lab.scan(b"AB")[1] == "multiple_faces"
+        assert lab.admin("access/events").json()[0]["faces"] == []
+        for i in range(5):
+            expected = "sample_collected" if i < 4 else "enrollment_complete"
+            assert lab.scan(f"{name}:{i}".encode())[:2] == ("DENIED", expected)
+    return ids
+
+
+def test_four_independent_enrollments_permissions_and_withdrawal(lab):
+    ids = register_group(lab)
+    a, b, c, d = ids
+    grant = dict(device=lab.device, allowed=True)
+
+    def allow(person):
+        return lab.admin(f"people/{person}/permission", "PUT", grant).status_code
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        assert list(pool.map(allow, ids)) == [200] * 4
+    assert lab.admin("logout", "POST").is_success
+    assert lab.admin("login", "POST", dict(username="admin", password="testing-only-pass")).is_success
+    profiles = lab.admin("people").json()
+    assert len(profiles) == 4
+    assert all(p["samples"] == 5 and p["devices"] == [lab.device] for p in profiles)
+    for code in "ABCD":
+        lab.clear()
+        assert lab.scan(code.encode())[1] == "confirm_face"
+        assert lab.scan((code + ":next").encode())[:2] == ("GRANTED", "authorized")
+    lab.clear()
+    assert lab.admin(f"people/{a}/permission", "PUT", dict(grant, allowed=False)).is_success
+    assert lab.scan(b"A")[1] == "permission_denied"
+    assert lab.scan(b"B")[1] == "confirm_face"
+    assert lab.scan(b"B:next")[0] == "GRANTED"
+    assert lab.admin(f"people/{a}", "PUT", dict(name="A", code="A", consent=False)).is_success
+    assert allow(a) == 409
+    assert lab.admin("enrollments", "POST", dict(person=a, device=lab.device)).status_code == 409
+    remaining = {p["id"]: (p["samples"], p["devices"]) for p in lab.admin("people").json()}
+    assert remaining.pop(a) == (0, [])
+    assert remaining == {i: (5, [lab.device]) for i in [b, c, d]}
+
+
+def test_group_policy_preview_and_history(lab):
+    a, b, c, _ = register_group(lab)
+    for person in [a, b]:
+        assert lab.admin(f"people/{person}/permission", "PUT", dict(device=lab.device, allowed=True)).is_success
+    lab.clear()
+    assert lab.scan(b"A")[1] == "confirm_face"
+    assert lab.admin("access/manual-unlock", "POST", dict(device=lab.device)).is_success
+    assert lab.scan(b"AB")[:2] == ("DENIED", "multiple_faces")
+    assert lab.scan(b"A:again")[1] == "confirm_face"
+    for group, expected in [
+        (b"BA", [b, a]), (b"AX", [a, None]), (b"XX", [None, None]),
+        (b"ABC", [a, b, c]), (b"A?CX", [a, None, c, None]),
+    ]:
+        assert lab.scan(group)[:2] == ("DENIED", "multiple_faces")
+        preview = lab.admin(f"devices/{lab.device}/preview")
+        summary = json.loads(preview.headers["X-Face-Results"])
+        assert summary["count"] == len(expected) == len(json.loads(preview.headers["X-Face-Boxes"]))
+        assert [f["person"] for f in summary["faces"]] == expected
+        assert all(set(f) == {"reason", "person"} for f in summary["faces"])
+    assert [f["reason"] for f in summary["faces"]] == ["permitted", "blurry", "permission_denied", "unknown"]
+    assert lab.scan(b"no_face")[0] == "DENIED"
+    assert lab.scan(b"A")[1] == "confirm_face"
+    status, _, ticket = lab.scan(b"A:2")
+    assert status == "GRANTED"
+    assert lab.post(ACK, f"{ticket.request}\nstopped\n2000".encode()).is_success
+    with lab.store.transaction() as db:
+        db.executemany(
+            "INSERT INTO events(device,boot,request,time,decision,reason) VALUES(?,?,?,?,'DENIED','no_face')",
+            [(lab.device, lab.boot, str(i), now_ms()) for i in range(110)],
+        )
+    path = "access/events?device=webcam-demo"
+    recent = lab.admin(path).json()
+    assert len(recent) == 100 and all(r["reason"] == "no_face" for r in recent)
+    older = lab.admin(path + "&before=" + str(recent[-1]["id"])).json()
+    grant = lab.admin(path + "&decision=GRANTED").json()
+    assert len(grant) == 1 and grant[0] in older and grant[0]["execution"] == "stopped"
+    assert lab.admin(path + "&until=" + str(grant[0]["time"]) + "&decision=GRANTED").json() == []
+    groups = lab.admin(path + f"&person={c}&reason=multiple_faces").json()
+    assert len(groups) == 2 and all(e["execution"] is None and e["person"] is None for e in groups)
+    assert [f["person"] for f in groups[0]["faces"]] == [a, None, c, None]
+    assert lab.admin(path + f"&person={c}&reason=permitted").json() == []
+    assert lab.admin("access/events?device=door-kit").json() == []
+    lab.client.cookies.clear()
+    assert lab.admin(f"devices/{lab.device}/preview").status_code == 401
+    assert lab.admin(path).status_code == 401
+
+
+def test_vision_bounds_and_enrollment(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    vision = Vision(tmp_path)
+    row = [4, 8, 80, 80]
+    vision.detector = SimpleNamespace(landmark_rows=lambda _: [row] * (MAX_PROBES + 2))
+    calls = []
+    monkeypatch.setattr(vision, "_probe", lambda *args: calls.append(1) or Probe("small"))
+    jpeg = cv2.imencode(".jpg", np.full((100, 100, 3), 127, np.uint8))[1].tobytes()
+    assert vision.observe(jpeg, enrolling=True).reason == "multiple_faces"
+    assert not calls
+    obs = vision.observe(jpeg)
+    assert len(calls) == len(obs.boxes) == MAX_PROBES
+    assert obs.reason == "multiple_faces" and obs.vector is None and obs.count == MAX_PROBES + 2
+
+
+def test_offline_gap_cannot_clear_held_or_resume_confirmation(lab):
+    person = lab.enroll()
+    lab.clear()
+    assert lab.admin(f"people/{person}/permission", "PUT", dict(device=lab.device, allowed=True)).is_success
+    assert lab.scan(b"first")[1] == "confirm_face"
+    lab.boot = secrets.token_hex(16)
+    assert lab.scan(b"next")[1] == "confirm_face"
+    assert lab.scan(b"last")[0] == "GRANTED"
+    lab.scan(b"no_face")
+    with lab.store.transaction() as db:
+        db.execute("UPDATE devices SET last_seen=?, empty_since=?", (now_ms() - 15000, now_ms() - 16000))
+    assert lab.admin("access/manual-unlock", "POST", dict(device=lab.device)).status_code == 409
+    assert lab.scan(b"no_face")[0] == "DENIED"
+    assert lab.scan(b"again")[1] == "wait_until_clear"

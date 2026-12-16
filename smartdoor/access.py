@@ -2,14 +2,14 @@ import hmac
 from hashlib import sha256
 import sqlite3
 from dataclasses import dataclass
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel
 from .admin import change, current_admin
 from .enrollment import collect, expire
 from .protocol import VERIFY, DEVICE, HEX, WINDOW, Ticket, response_text
 from .storage import audit, now_ms
-from .vision import MAX_BYTES, PROFILE, identify
+from .vision import MAX_BYTES, PROFILE, rank_many
 
 router = APIRouter(prefix="/api/v1")
 
@@ -77,22 +77,64 @@ def authenticate(request, db, body):
     return device, ticket
 
 
-def evaluate(db, device, ticket, obs, body):
+@dataclass(frozen=True)
+class FaceResult:
+    reason: str
+    person: int | None = None
+
+
+def recognize(db, device, obs):
+    """Position matches the preview box. A candidate below threshold is never a label."""
+    probes = obs.probes or ((obs,) if obs.vector is not None else ())
+    ranks = rank_many(db, [p.vector for p in probes if p.vector is not None])
+    calibrated = device["profile"] == PROFILE and device["threshold"] is not None
+    threshold, margin = (device["threshold"], device["margin"]) if calibrated else (0.45, 0.06)
+    results = []
+    valid = iter(ranks)
+    for probe in probes:
+        if probe.vector is None:
+            results.append(FaceResult(probe.reason))
+            continue
+        rank = next(valid)
+        if not calibrated and not device["simulated"]:
+            results.append(FaceResult("calibration_required"))
+        elif rank.student_id is None or rank.score < threshold or rank.score - rank.second_score < margin:
+            results.append(FaceResult("unknown"))
+        else:
+            allowed = db.execute(
+                "SELECT 1 FROM permissions WHERE device=? AND person=?", (device["id"], rank.student_id)
+            ).fetchone()
+            results.append(FaceResult("permitted" if allowed else "permission_denied", rank.student_id))
+    # Calibration consumes only a single-face frame's raw ranking.
+    scores = {}
+    if len(probes) == 1 and ranks:
+        rank = ranks[0]
+        scores = dict(score=rank.score, runner_up=rank.second_score, candidate=rank.student_id)
+    return results, scores
+
+
+def evaluate(db, device, ticket, obs, body, session, faces, scores):
     now = now_ms()
     name = device["id"]
     if device["boot"] != ticket.boot:
         db.execute("UPDATE devices SET manual_until=NULL, empty_since=NULL WHERE id=?", (name,))
     db.execute("UPDATE devices SET last_seen=?,boot=? WHERE id=?", (now, ticket.boot, name))
-    expire(db, now)
-    session = db.execute("SELECT * FROM enrollments WHERE device=?", (name,)).fetchone()
     if obs.reason != "no_face":
         db.execute("UPDATE devices SET empty_since=NULL WHERE id=?", (name,))
     if obs.reason == "ai_unavailable":
         return Decision("ERROR", obs.reason)
     if session:
-        return Decision("DENIED", collect(db, session, obs, body), session["person"])
+        reason = collect(db, session, obs, body)
+        # A rejected group frame is not evidence the enrollment subject was present.
+        subject = session["person"] if obs.vector is not None else None
+        return Decision("DENIED", reason, subject)
     if obs.reason == "invalid_jpeg":
         return Decision("ERROR", obs.reason)
+    if obs.count > 1 or obs.reason == "multiple_faces":
+        # Consume a queued manual request too. Never defer it to the next empty frame.
+        if device["manual_until"]:
+            db.execute("UPDATE devices SET manual_until=NULL WHERE id=?", (name,))
+        return Decision("DENIED", "multiple_faces")
     if device["manual_until"] and device["manual_until"] >= now and device["boot"] == ticket.boot:
         db.execute("UPDATE devices SET manual_until=NULL WHERE id=?", (name,))
         return Decision("GRANTED", "manual", actor=device["manual_actor"])
@@ -109,48 +151,37 @@ def evaluate(db, device, ticket, obs, body):
         return Decision("DENIED", obs.reason)
     if device["held"]:
         return Decision("DENIED", "wait_until_clear")
-    calibrated = device["profile"] == PROFILE and device["threshold"] is not None
-    rank = identify(db, obs.vector, -1, 0)
-    scores = dict(score=rank.score, runner_up=rank.second_score, candidate=rank.student_id)
-    if not device["simulated"] and not calibrated:
-        return Decision("DENIED", "calibration_required", **scores)
-    threshold, margin = (device["threshold"], device["margin"]) if calibrated else (0.45, 0.06)
-    if rank.student_id is None or rank.score < threshold or rank.score - rank.second_score < margin:
-        return Decision("DENIED", "unknown", **scores)
-    allowed = db.execute(
-        "SELECT 1 FROM permissions WHERE device=? AND person=?", (name, rank.student_id)
+    face = faces[0]
+    if face.reason != "permitted":
+        return Decision("DENIED", face.reason, face.person, **scores)
+    previous = db.execute(
+        "SELECT boot,time,reason,person,frame_digest FROM events WHERE device=? ORDER BY id DESC LIMIT 1",
+        (name,),
     ).fetchone()
-    if allowed:
-        previous = db.execute(
-            "SELECT boot,time,reason,person,frame_digest FROM events WHERE device=? ORDER BY id DESC LIMIT 1",
-            (name,),
-        ).fetchone()
-        if not (previous and previous["boot"] == ticket.boot and previous["reason"] == "confirm_face"
-                and previous["person"] == rank.student_id and 0 <= now - previous["time"] <= 3000
-                and previous["frame_digest"] != sha256(body).hexdigest()):
-            return Decision("DENIED", "confirm_face", rank.student_id, **scores)
-    return Decision(
-        "GRANTED" if allowed else "DENIED",
-        "authorized" if allowed else "permission_denied",
-        rank.student_id,
-        **scores,
-    )
+    if not (previous and previous["boot"] == ticket.boot and previous["reason"] == "confirm_face"
+            and previous["person"] == face.person and 0 <= now - previous["time"] <= 3000
+            and previous["frame_digest"] != sha256(body).hexdigest()):
+        return Decision("DENIED", "confirm_face", face.person, **scores)
+    return Decision("GRANTED", "authorized", face.person, **scores)
 
 
 @router.post("/access/verify", response_class=PlainTextResponse)
 def verify(request: Request, body: bytes = Depends(bounded_body)):
     with request.app.state.store.transaction() as db:
         device, ticket = authenticate(request, db, body)
-        obs = request.app.state.vision.observe(body)
-        result = evaluate(db, device, ticket, obs, body)
+        expire(db, now_ms())
+        session = db.execute("SELECT * FROM enrollments WHERE device=?", (ticket.device,)).fetchone()
+        obs = request.app.state.vision.observe(body, enrolling=session is not None)
+        faces, scores = ([], {}) if session else recognize(db, device, obs)
+        result = evaluate(db, device, ticket, obs, body, session, faces, scores)
         expires = min(ticket.sent + WINDOW, now_ms() + 2500)
         if now_ms() >= expires:
             result = Decision("ERROR", "processing_timeout")
         if result.status == "GRANTED":
             db.execute("UPDATE devices SET held=1,empty_since=NULL WHERE id=?", (ticket.device,))
-        db.execute(
-            """INSERT INTO events(device,boot,request,time,person,decision,reason,actor,score,runner_up,execution,candidate,profile,frame_digest)
-                      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+        event = db.execute(
+            """INSERT INTO events(device,boot,request,time,person,decision,reason,actor,score,runner_up,execution,candidate,profile,frame_digest,face_count)
+                      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (
                 ticket.device,
                 ticket.boot,
@@ -166,11 +197,23 @@ def verify(request: Request, body: bytes = Depends(bounded_body)):
                 result.candidate,
                 PROFILE,
                 sha256(body).hexdigest() if result.reason == "confirm_face" else None,
+                obs.count,
             ),
-        )
+        ).lastrowid
+        if faces:
+            db.executemany(
+                "INSERT INTO event_faces(event,position,person,reason) VALUES(?,?,?,?)",
+                [(event, i, face.person, face.reason) for i, face in enumerate(faces)],
+            )
         reply = response_text(device["secret"], ticket, result.status, result.reason, expires)
     if obs.reason not in ("invalid_jpeg", "ai_unavailable"):
-        request.app.state.preview[ticket.device] = (now_ms(), body, obs.boxes)
+        summary = dict(
+            faces=[vars(f) for f in faces], count=obs.count, reason=result.reason,
+            decision=result.status, enrolling=session is not None,
+        )
+        request.app.state.preview[ticket.device] = (now_ms(), body, obs.boxes, summary)
+    else:
+        request.app.state.preview.pop(ticket.device, None)
     return reply
 
 
@@ -209,6 +252,7 @@ def preview(device: str, request: Request, actor=Depends(current_admin)):
     if not frame or now_ms() - frame[0] > 3500:
         return Response(status_code=204, headers=headers)
     headers["X-Face-Boxes"] = json.dumps(frame[2])
+    headers["X-Face-Results"] = json.dumps(frame[3])
     return Response(frame[1], media_type="image/jpeg", headers=headers)
 
 
@@ -242,8 +286,11 @@ def manual(payload: DeviceChoice, request: Request, actor=Depends(current_admin)
 def health(request: Request, actor=Depends(current_admin)):
     with request.app.state.store.transaction(False) as db:
         rows = db.execute(
-            """SELECT d.id,simulated,last_seen,profile,e.person,e.target,
-            (SELECT COUNT(*) FROM drafts WHERE device=e.device) AS collected FROM devices d
+            """SELECT d.id,simulated,last_seen,d.profile,e.person,e.target,
+            (SELECT COUNT(*) FROM drafts WHERE device=e.device) AS collected,
+            g.execution, g.pulse_ms, g.time AS grant_time FROM devices d
+            LEFT JOIN events g ON g.id=(SELECT id FROM events WHERE device=d.id AND decision='GRANTED'
+                                        ORDER BY id DESC LIMIT 1)
             LEFT JOIN enrollments e ON e.device=d.id AND e.expires>? ORDER BY simulated DESC""",
             (now_ms(),),
         )
@@ -251,10 +298,46 @@ def health(request: Request, actor=Depends(current_admin)):
 
 
 @router.get("/access/events")
-def events(request: Request, actor=Depends(current_admin)):
+def events(
+    request: Request, actor=Depends(current_admin), device: str | None = None,
+    decision: str | None = None, reason: str | None = None, person: int | None = None,
+    before: int | None = None, since: int | None = None, until: int | None = None,
+    limit: int = Query(100, ge=1, le=100),
+):
+    clauses, args = [], []
+    for predicate, value in (
+        ("e.device=?", device), ("e.decision=?", decision), ("e.id<?", before),
+        ("e.time>=?", since), ("e.time<?", until),
+    ):
+        if value is not None:
+            clauses.append(predicate)
+            args.append(value)
+    if person is not None:
+        clauses.append("(e.person=? OR EXISTS (SELECT 1 FROM event_faces f WHERE f.event=e.id AND f.person=?))")
+        args.extend([person, person])
+    if reason:
+        owner = " AND f.person=?" if person is not None else ""
+        clauses.append(
+            f"(e.reason=? OR EXISTS (SELECT 1 FROM event_faces f WHERE f.event=e.id AND f.reason=?{owner}))"
+        )
+        args.extend([reason, reason])
+        if person is not None:
+            args.append(person)
+    where = " AND ".join(clauses) or "1"
     with request.app.state.store.transaction(False) as db:
-        return [
-            dict(r)
-            for r in db.execute("""SELECT e.*, p.name FROM events e LEFT JOIN people p ON p.id=e.person
-                                               ORDER BY e.id DESC LIMIT 100""")
-        ]
+        page = {
+            r["id"]: dict(r, faces=[])
+            for r in db.execute(
+                f"""SELECT e.*, p.name FROM events e LEFT JOIN people p ON p.id=e.person
+                    WHERE {where} ORDER BY e.id DESC LIMIT ?""", (*args, limit)
+            )
+        }
+        if page:
+            slots = ",".join("?" for _ in page)
+            for row in db.execute(
+                f"""SELECT f.event, f.position, f.person, f.reason, p.name, p.code FROM event_faces f
+                    LEFT JOIN people p ON p.id=f.person WHERE f.event IN ({slots})
+                    ORDER BY f.event, f.position""", tuple(page)
+            ):
+                page[row["event"]]["faces"].append(dict(row))
+        return list(page.values())

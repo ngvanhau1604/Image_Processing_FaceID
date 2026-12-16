@@ -38,7 +38,7 @@
         </div>
         <nav aria-label="Quản trị">
           <button data-page="users">Người dùng và quyền</button
-          ><button data-page="faces">Đăng ký khuôn mặt</button
+          ><button data-page="faces">Camera và đăng ký khuôn mặt</button
           ><button data-page="hardware">Thiết bị</button
           ><button data-page="history">Lịch sử truy cập</button>
         </nav>
@@ -76,10 +76,19 @@
           </div>
         </section>
         <section id="faces" class="panel" hidden>
-          <canvas id="preview" hidden style="max-width:100%" aria-label="Ảnh mới nhất từ thiết bị"></canvas>
+          <h1>Nhận diện trực tiếp</h1>
+          <div class="live">
+            <canvas id="preview" hidden aria-label="Ảnh mới nhất từ thiết bị"></canvas>
+            <div>
+              <strong id="frameStatus">Đang chờ ảnh</strong>
+              <ol id="faceList"></ol>
+              <p id="relayStatus"></p>
+              <p>Nếu phát hiện từ hai mặt, hệ thống giữ khóa dù cả hai người có quyền.</p>
+            </div>
+          </div>
           <h1>Đăng ký khuôn mặt</h1>
           <p>
-            Đứng trước camera của thiết bị đã chọn. Nhìn thẳng rồi nghiêng nhẹ
+            Chỉ một người đứng trong khung hình. Chỉ hồ sơ đã đồng ý mới có thể đăng ký. Nhìn thẳng rồi nghiêng nhẹ
             sang hai bên. Relay giữ tắt trong khi thu mẫu.
           </p>
           <form id="enrollForm">
@@ -93,7 +102,7 @@
                 max="10"
                 required
             /></label>
-            <button>Bắt đầu thu mẫu</button
+            <button id="startSession">Bắt đầu thu mẫu</button
             ><button id="cancelSession" type="button">Hủy phiên thu</button>
           </form>
           <p id="progress" role="status"></p>
@@ -107,13 +116,26 @@
         </section>
         <section id="history" class="panel" hidden>
           <h1>Lịch sử truy cập</h1>
+          <p>Mỗi dòng là một khung hình của thiết bị đang chọn. Quyền được ghi tại thời điểm nhận diện.</p>
+          <form id="filters">
+            <label>Người dùng<select id="filterPerson"></select></label>
+            <label>Quyết định<select id="filterDecision"></select></label>
+            <label>Lý do hoặc kết quả mặt<select id="filterReason"></select></label>
+            <label>Từ<input type="datetime-local" id="since" /></label>
+            <label>Đến trước<input type="datetime-local" id="until" /></label>
+            <button>Lọc</button><button id="resetFilters" type="button">Xóa lọc</button>
+          </form>
+          <div class="paging">
+            <button id="newest">Mới nhất</button><button id="older">Cũ hơn</button>
+            <span id="pageInfo" role="status"></span>
+          </div>
           <div class="scroll">
             <table>
               <thead>
                 <tr>
                   <th>Thời gian</th>
                   <th>Thiết bị</th>
-                  <th>Người dùng</th>
+                  <th>Kết quả từng mặt</th>
                   <th>Quyết định</th>
                   <th>Lý do</th>
                   <th>Relay</th>
