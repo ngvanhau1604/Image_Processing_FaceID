@@ -98,18 +98,18 @@ def recognize(db, device, obs):
         rank = next(valid)
         if not calibrated and not device["simulated"]:
             results.append(FaceResult("calibration_required"))
-        elif rank.student_id is None or rank.score < threshold or rank.score - rank.second_score < margin:
+        elif rank.person_id is None or rank.score < threshold or rank.score - rank.second_score < margin:
             results.append(FaceResult("unknown"))
         else:
             allowed = db.execute(
-                "SELECT 1 FROM permissions WHERE device=? AND person=?", (device["id"], rank.student_id)
+                "SELECT 1 FROM permissions WHERE device=? AND person=?", (device["id"], rank.person_id)
             ).fetchone()
-            results.append(FaceResult("permitted" if allowed else "permission_denied", rank.student_id))
+            results.append(FaceResult("permitted" if allowed else "permission_denied", rank.person_id))
     # Calibration consumes only a single-face frame's raw ranking.
     scores = {}
     if len(probes) == 1 and ranks:
         rank = ranks[0]
-        scores = dict(score=rank.score, runner_up=rank.second_score, candidate=rank.student_id)
+        scores = dict(score=rank.score, runner_up=rank.second_score, candidate=rank.person_id)
     return results, scores
 
 

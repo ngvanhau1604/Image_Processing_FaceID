@@ -56,6 +56,6 @@ if ($Mode -eq "ESP") {
 } elseif ($Mode -eq "Webcam") {
     Run-Python -m smartdoor.simulator --camera $Camera
 } else {
-    Write-Host "Smart Door: http://127.0.0.1:8000"
+    Write-Host "Smart Door IoT: http://127.0.0.1:8000"
     Run-Python scripts/run_web.py
 }

@@ -18,7 +18,7 @@ def create_app(folder=None):
         finally:
             app.state.store.engine.dispose()
 
-    app = FastAPI(title="Smart Door", lifespan=lifespan)
+    app = FastAPI(title="Smart Door IoT", lifespan=lifespan)
     app.include_router(admin.router)
     app.include_router(access.router)
     assets = ROOT / "smartdoor" / "web"

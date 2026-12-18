@@ -62,7 +62,7 @@ def test_euclidean_match_uses_best_of_multiple_pose_templates():
     )
 
     assert result.decision == "recognized"
-    assert result.student_id == 1
+    assert result.person_id == 1
     assert result.score > 0.95
 
 
@@ -81,4 +81,4 @@ def test_euclidean_match_rejects_ambiguous_people():
     )
 
     assert result.decision == "low_confidence"
-    assert result.student_id is None
+    assert result.person_id is None

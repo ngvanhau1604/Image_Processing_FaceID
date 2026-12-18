@@ -1,18 +1,9 @@
-"""Chạy web local từ .env hiện tại, tránh biến cũ do terminal IDE giữ lại."""
+"""Run Smart Door IoT on loopback or serve the LAN over TLS."""
 
 import argparse
 import os
 from pathlib import Path
 import sys
-
-
-def prepare_local_environment(project_root: Path) -> None:
-    from dotenv import load_dotenv
-
-    os.chdir(project_root)
-    # Chỉ launcher local chọn .env làm nguồn ưu tiên. Uvicorn triển khai trực tiếp
-    # vẫn giữ quy tắc environment > dotenv tiêu chuẩn của Pydantic Settings.
-    load_dotenv(project_root / ".env", override=True)
 
 
 def main():

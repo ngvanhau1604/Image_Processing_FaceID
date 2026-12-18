@@ -1,75 +1,92 @@
-# Smart Door · Xác thực khuôn mặt mở khóa cửa
+# Smart Door IoT
 
-Ứng dụng Windows nhận ảnh JPEG, dùng YuNet + SFace trên CPU, kiểm tra quyền theo thiết bị và ghi kết quả điều khiển relay. Bản demo dùng webcam laptop và relay giả lập. Thiết bị đích là **ESP32-S3 N16R8 CAM Kit của wmx88.vn, camera OV3660, relay và khóa LY-03 12 V**.
+**Hệ thống nhận dạng và xác thực khuôn mặt ứng dụng IoT để mở khóa cửa điện**
 
-## Thu ảnh và demo bằng OV3660
+Đồ án IoT cá nhân · Nguyễn Văn Hậu · N23DCCN018
 
-[Xem ảnh, thu từng phiên, chạy benchmark và bàn giao kết quả](docs/OV3660.md). Chế độ ESP dùng camera thật và relay giả lập, hoạt động với sketch JPEG GĐ2.
+Người dùng nhìn vào camera để yêu cầu mở cửa. Laptop xác định người trong ảnh rồi kiểm tra quyền tại **đúng thiết bị**. Quản trị viên dùng web để đăng ký mẫu khi có sự đồng ý, cấp hoặc thu hồi quyền, xem camera, mở thử và tra cứu từng lượt truy cập.
 
-## Chạy demo trên Windows
+Đây là mô hình trình diễn trên bàn. Hệ thống chưa có kiểm tra người sống hay cảm biến vị trí chốt. Không dùng để bảo vệ cửa thật.
 
-Cần Python 3.11, webcam và Internet cho lần đầu cài thư viện, tải mô hình. **Cách nhanh** từ thư mục repo, chạy hai lệnh trong hai cửa sổ PowerShell:
+## Từ ảnh đến quyết định
 
-    .\scripts\start_demo.ps1
-    .\scripts\start_demo.ps1 -Mode Webcam
-
-Lệnh đầu hỏi mật khẩu quản trị ở lần thiết lập đầu tiên và chạy giao diện tại http://127.0.0.1:8000. Lệnh thứ hai bật webcam giả lập thiết bị. Để kiểm tra cài đặt, dùng -Mode Check. Môi trường Python của cách này nằm trong Local AppData, ngoài thư mục OneDrive.
-
-**Cài từng bước** nếu bạn muốn tự quản lý môi trường Python:
-
-    py -3.11 -m venv .venv
-    .\.venv\Scripts\python.exe -m pip install -r requirements-smartdoor.txt
-    .\.venv\Scripts\python.exe -m smartdoor.setup
-    .\.venv\Scripts\python.exe -m smartdoor.models
-    .\.venv\Scripts\python.exe scripts/run_web.py
-
-Lệnh setup hỏi mật khẩu cho tài khoản admin. Mở [bảng điều khiển](http://127.0.0.1:8000) và đăng nhập. Trong **cửa sổ PowerShell thứ hai** tại repo:
-
-    .\.venv\Scripts\python.exe -m smartdoor.simulator
-
-Giữ cửa sổ này mở trong buổi demo. Để chọn webcam khác, thêm --camera 1. Ctrl+C dừng giả lập và trả camera cho ứng dụng khác. Sau khi tải mô hình, phần mềm chạy trong máy hoặc LAN.
-
-1. Chọn **Webcam · thiết bị giả lập**. Trong **Người dùng và quyền**, tạo mã và họ tên cho người đã đồng ý, đánh dấu đồng ý và cấp quyền cho thiết bị.
-2. Mở **Camera và đăng ký khuôn mặt**, chọn người, chọn 5–10 mẫu và bắt đầu. Nhìn thẳng rồi nghiêng nhẹ trong khi tiến độ tăng. Khi đủ mẫu, rời hẳn khung khoảng 2 giây rồi quay lại. Nếu báo mặt quá nhỏ, thiếu sáng hoặc mờ, điều chỉnh theo lý do trên màn hình.
-3. Xem **Lịch sử truy cập**. Người có quyền nhận lệnh mở 2 giây và xác nhận relay ngắt. Thử người chưa đăng ký. Thu hồi quyền của người đầu tiên, cho họ rời khung rồi quay lại để kiểm tra từ chối ngay lượt sau.
-4. Trong **Thiết bị**, quản trị viên có thể mở thử khi thiết bị trực tuyến. Rút đồng ý ở **Sửa** sẽ xóa mẫu đã lưu, mẫu đang thu và mọi quyền của người đó. Khi đăng ký lại có gián đoạn, bộ mẫu hoàn chỉnh trước đó vẫn có hiệu lực.
-
-### Cập nhật GĐ5 khi đã có hồ sơ
-
-Dừng simulator rồi dừng web bằng Ctrl+C trong từng cửa sổ. Dùng lại đúng tài khoản Windows, thư mục repo, `.venv` và `SMARTDOOR_HOME` cũ. Không cần chạy lại setup hoặc thu lại mẫu. Nếu muốn sao lưu, giữ bản sao riêng của thư mục dữ liệu ở ngoài Git và OneDrive, sau khi đã dừng cả hai tiến trình.
-
-```powershell
-Set-Location C:\IoT_SmartDoor\Image_Processing_FaceID
-git pull --ff-only origin main
-if ($LASTEXITCODE -ne 0) { throw 'Không cập nhật được. Giữ nguyên các thay đổi cục bộ.' }
-.\.venv\Scripts\python.exe scripts\run_web.py
+```mermaid
+flowchart TD
+    C["ESP32-S3 N16R8 và OV3660"] -->|"JPEG qua Wi-Fi LAN, HTTPS và HMAC"| B["FastAPI trên laptop"]
+    B --> V["YuNet phát hiện mặt, SFace trích đặc trưng"]
+    V --> P{"Đủ điều kiện mở tự động?"}
+    D[("SQLite · mẫu, quyền, ngưỡng")] --> P
+    P -->|"Có"| G["Ghi sự kiện GRANTED"]
+    P -->|"Không"| N["Ghi sự kiện từ chối hoặc lỗi"]
+    G --> R["ESP32 kiểm tra chữ ký và hạn lệnh"]
+    N --> K["Giữ khóa"]
+    R -->|"Lệnh hợp lệ và đã bật đầu ra"| L["Relay điều khiển LY-03 trong 2 giây"]
+    R -->|"Lệnh sai hoặc hết hạn"| K
+    L -->|"ACK bắt đầu và kết thúc"| B
 ```
 
-Ở cửa sổ PowerShell thứ hai chạy lệnh simulator như trên. Mở lại trang bằng Ctrl+F5. Kiểm tra số mẫu và quyền tại đúng thiết bị. Nếu thiếu hồ sơ, dừng và kiểm tra đường dẫn dữ liệu bên dưới trước khi tạo tài khoản hoặc đăng ký lại.
+- **Nhận dạng** dùng OpenCV trên CPU. YuNet phát hiện mặt và các điểm mốc. Hệ thống loại ảnh kém chất lượng, căn chỉnh, trích vector 128 chiều bằng SFace rồi so độ tương đồng cosine với mẫu đã đăng ký. Điểm cao nhất phải đạt ngưỡng và cách đủ xa ứng viên thứ hai.
+- **Xác thực tự động** cần đúng một mặt, cùng người có quyền trong hai JPEG khác nhau liên tiếp trong 3 giây, cùng lần khởi động thiết bị. Thiết bị thật phải được hiệu chỉnh trước. Sau khi mở, người dùng cần rời khung để bắt đầu lượt mới.
+- **Nhiều mặt** có thể hiện tên và quyền riêng của từng người. Khi phát hiện từ hai mặt, quyết định chung là giữ khóa, kể cả khi cả hai đều có quyền. Nếu camera bỏ sót một mặt thì quy tắc này không phát hiện được nhóm.
+- **Mở thử** là lệnh riêng của quản trị viên, có ghi nhật ký. ACK cho biết thiết bị báo đã điều khiển đầu ra. Muốn xác nhận chốt dịch chuyển phải quan sát trực tiếp.
 
-- **Camera và đăng ký khuôn mặt** hiện ảnh gần nhất, số thứ tự ứng với từng khung bao, tên và quyền của từng mặt đủ chất lượng. Để thử A+B, không bấm Bắt đầu thu mẫu. Đổi vị trí rồi thử A với người chưa đăng ký có đồng ý tham gia. Khi phát hiện nhiều mặt, kết quả chung phải là **Giữ khóa** ngay cả khi cả hai đều có quyền. Nếu chỉ hiện một khung, đó là vấn đề phát hiện mặt. Ghi lại số khung, ánh sáng và khoảng cách để kiểm tra tiếp.
-- **Người dùng và quyền** cho phép cấp riêng từng người trên cùng thiết bị. Khi thử hồ sơ thứ ba, thu lần lượt từng người đã đồng ý. Ảnh nhiều mặt khi thu sẽ không được lưu. Không rút đồng ý để thử thu hồi quyền, vì rút đồng ý sẽ xóa bộ mẫu.
-- **Lịch sử truy cập** lọc theo thiết bị đang chọn, người, thời gian địa phương, quyết định hoặc lý do. Nút **Cũ hơn** xem các khung trước đó. Một dòng tương ứng một ảnh. Quyền của từng mặt và quyết định chung được ghi riêng. Trạng thái relay là phản hồi thiết bị cho lệnh tương ứng. Các dòng cũ vẫn còn, không thể suy lại danh tính từng mặt từ nhật ký cũ.
+## Chọn chế độ
 
-### Dữ liệu cục bộ
+| Thiết bị trên web | Đường đi của ảnh | Đầu ra |
+| --- | --- | --- |
+| `webcam-demo` · dự phòng | Simulator đọc webcam laptop | Relay giả lập |
+| `esp-demo` · thử camera thật | Simulator lấy JPEG từ `/capture` của sketch GĐ2 rồi gửi đến backend | Relay giả lập |
+| `door-kit` · tích hợp | Firmware ESP32 gửi JPEG trực tiếp qua HTTPS và nhận quyết định có chữ ký | Mặc định vô hiệu hóa relay. Chỉ bật sau khi xác minh phần cứng |
 
-Setup in đường dẫn riêng cho người dùng hiện tại. Trên Windows, dữ liệu nằm dưới Local AppData. Bản Python Microsoft Store có thể dùng thư mục LocalCache của gói. Muốn xem đường dẫn thực, chạy:
+Cả ba dùng chung backend, mô hình và hồ sơ khuôn mặt. **Quyền cấp riêng theo thiết bị**. Xem [cách thử OV3660](docs/OV3660.md) và [cấu hình firmware, relay, khóa LY-03](firmware/README.md).
 
-    .\.venv\Scripts\python.exe -c "from smartdoor.storage import data_directory; print(data_directory())"
+## Chạy lần đầu trên Windows
 
-Cùng một bản Python và giá trị SMARTDOOR_HOME phải được dùng cho setup, tải mô hình, backend và simulator. Giữ thư mục này riêng tư. SQLite chứa vector mặt, dữ liệu vận hành và khóa thiết bị. JPEG được xử lý trong bộ nhớ. Máy chủ LAN yêu cầu HTTPS. Cấu hình mẫu cho Git không chứa mật khẩu hoặc khóa thực.
+Cần Git, Python 3.11 có lệnh `py -3.11` và Internet khi cài gói, tải hai mô hình. Nếu đã có repo, xem [cách cập nhật và giữ hồ sơ](docs/README.md). Với máy mới, mở PowerShell ở thư mục muốn lưu mã nguồn.
 
-### Firmware và nghiệm thu
+```powershell
+git clone https://github.com/ngvanhau1604/Image_Processing_FaceID.git
+Set-Location Image_Processing_FaceID
+.\scripts\start_demo.ps1
+```
 
-- [Cấu hình firmware, HTTPS và thử LY-03 trên bàn](firmware/README.md)
-- [Giao thức ký lệnh và quy tắc xử lý lỗi](docs/SMART_DOOR_PROTOCOL.md)
-- [Hiệu chỉnh và ghi số liệu nghiệm thu](docs/SMART_DOOR_EVALUATION.md)
-- [Mốc AttendAI gốc](https://github.com/ngvanhau1604/Image_Processing_FaceID/tree/e0fd6c910831c1dacd3af27aa1a3f67daf86a014). Tài liệu lớp học, seed và chuyển dữ liệu điểm danh trong lịch sử dự án áp dụng cho AttendAI.
+Lần đầu đặt mật khẩu cho `admin`, tối thiểu 10 ký tự. Chờ web sẵn sàng rồi mở [bảng điều khiển](http://127.0.0.1:8000). Giữ cửa sổ này chạy. Trong **PowerShell thứ hai tại thư mục repo**, chạy một nguồn ảnh.
 
-Để tái lập buổi demo tự động qua Chromium, hai mô hình ONNX thật và relay giả lập với hình vẽ tổng hợp:
+```powershell
+.\scripts\start_demo.ps1 -Mode Webcam
+```
 
-    .\.venv\Scripts\python.exe -m pip install -r requirements-browser.txt
-    .\.venv\Scripts\python.exe -m playwright install chromium
-    .\.venv\Scripts\python.exe -m pytest -q --run-door-browser
+Dùng `-Camera 1` nếu cần webcam thứ hai. Để thay webcam bằng OV3660 đang phục vụ JPEG, dừng simulator bằng Ctrl+C rồi chạy lệnh sau.
 
-Mục tiêu khi có bộ phần cứng là thử tối thiểu 5 người, p95 ≤ 5 giây và 30 chu trình điều khiển. Hiện chưa có kết quả đo trên kit, khóa hoặc người tham gia. YuNet và SFace không cung cấp chức năng kiểm tra người sống.
+```powershell
+$cam = Read-Host "IP ESP32 trên Serial Monitor"
+.\scripts\start_demo.ps1 -Mode ESP -Address $cam
+```
+
+Sau khi cài đủ thư viện và mô hình, demo có thể chạy cục bộ. Chế độ ESP cần mạng LAN. Dùng `.\scripts\start_demo.ps1 -Mode Check` để kiểm tra môi trường và mô hình. [Cài bằng .venv, cấu hình dữ liệu và xử lý lỗi](docs/README.md).
+
+## Kiểm tra trên web
+
+1. Chọn đúng thiết bị ở đầu trang. Trong **Người dùng và quyền**, tạo mã, nhập tên, ghi nhận đồng ý và cấp quyền.
+2. Vào **Camera và đăng ký khuôn mặt**, chọn người và thu 5–10 mẫu. Mỗi lần chỉ một người trong ảnh, nhìn thẳng rồi nghiêng nhẹ. Chờ đủ mẫu, rời khung khoảng 2 giây rồi quay lại.
+3. Trong **Lịch sử truy cập**, đối chiếu tên, quyền, lý do và phản hồi relay. Với giả lập, xem cửa sổ simulator để kiểm tra `confirm_face` rồi `GRANTED` với lý do `authorized`. Thử người lạ, hai người và người vừa bị thu hồi quyền. Các lượt đó phải giữ khóa.
+4. Dừng simulator rồi dừng web bằng Ctrl+C trong từng cửa sổ. **Rút đồng ý sẽ xóa mẫu và mọi quyền**. Chỉ thu hồi quyền tại thiết bị nếu muốn giữ bộ mẫu.
+
+## Trạng thái và bằng chứng
+
+| Phạm vi | Đã có | Cần xác minh tiếp |
+| --- | --- | --- |
+| Phần mềm | Web, API, nhận dạng, phân quyền, nhật ký, giả lập và kiểm thử Chromium với hình vẽ tổng hợp, ONNX thật | Đo độc lập với người thật trong điều kiện trình diễn |
+| Thử trực tiếp | Đã truyền JPEG từ OV3660 qua Wi-Fi. Người thực hiện xác nhận đăng ký hai người và thử lại nhận diện nhiều mặt ở GĐ5 | Chưa có báo cáo định lượng cho nhóm từ 5 người |
+| Firmware và khóa | Có firmware, bộ hẹn giờ ngắt, cấu hình HTTPS và bài biên dịch tự động | Chưa có bằng chứng nghiệm thu toàn tuyến AI → relay → chốt LY-03, kể cả khi mất mạng và reset |
+
+[Mục tiêu nghiệm thu](docs/SMART_DOOR_EVALUATION.md) gồm ít nhất 5 người, cấp đúng ≥ 90% lượt hợp lệ, không mở sai trong tập thử, p95 ≤ 5 giây và theo dõi 30 chu trình. Đây là các chỉ tiêu cần đo.
+
+## Tiếp quản và kiểm thử
+
+- [Bản đồ mã nguồn, cấu hình, lệnh kiểm thử và xử lý lỗi](docs/README.md)
+- [Giao thức thiết bị, quyết định truy cập và ACK](docs/SMART_DOOR_PROTOCOL.md)
+- [Thu ảnh, benchmark ngoại tuyến và so sánh kết quả](docs/OV3660.md)
+- [Hiệu chỉnh thiết bị và đo trên bàn](docs/SMART_DOOR_EVALUATION.md)
+
+Dữ liệu riêng nằm ngoài Git và OneDrive. Không đưa ảnh mặt, vector, SQLite, mật khẩu, khóa thiết bị hoặc sketch đã cấu hình lên GitHub. Repo này chỉ lưu sản phẩm và tài liệu kỹ thuật. Hồ sơ môn Quản lý dự án phần mềm được quản lý riêng.

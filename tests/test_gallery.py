@@ -19,16 +19,16 @@ def test_batch_gallery_preserves_reference_decisions_for_multiple_people(metric)
     for probe, reference, result in zip(probes, expected, actual):
         if np.shape(probe) != (128,):
             # A dimension-mismatched probe is rejected against the compiled model profile.
-            assert result.student_id is None and result.decision == "unknown"
+            assert result.person_id is None and result.decision == "unknown"
             continue
-        assert result.student_id == reference.student_id and result.decision == reference.decision
+        assert result.person_id == reference.person_id and result.decision == reference.decision
         assert result.score == pytest.approx(reference.score, abs=1e-6)
         assert result.second_score == pytest.approx(reference.second_score, abs=1e-6)
 
 
 def test_batch_gallery_rejects_ambiguous_identity_and_handles_empty_gallery():
     gallery = CompiledGallery({1: [np.zeros(128)], 2: [np.zeros(128)]}, 128)
-    assert gallery.match_many([np.zeros(128)], threshold=0.52, margin=0.04)[0].student_id is None
+    assert gallery.match_many([np.zeros(128)], threshold=0.52, margin=0.04)[0].person_id is None
     empty = CompiledGallery({}, 128)
     assert empty.match_many([], threshold=0.52, margin=0.04) == []
     assert empty.match_many([np.zeros(128)], threshold=0.52, margin=0.04)[0].decision == "unknown"

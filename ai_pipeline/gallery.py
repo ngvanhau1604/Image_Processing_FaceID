@@ -9,14 +9,14 @@ class CompiledGallery:
             raise ValueError("Unsupported distance metric")
         self.metric = metric
         self.dimension = dimension
-        vectors, self.students, self.starts, self.owners = [], [], [], []
-        for student_id, items in templates.items():
+        vectors, self.people, self.starts, self.owners = [], [], [], []
+        for person_id, items in templates.items():
             valid = [np.asarray(item, np.float64) for item in items
                      if np.shape(item) == (dimension,) and np.isfinite(item).all()]
             if valid:
                 self.starts.append(len(vectors))
-                self.students.append(student_id)
-                self.owners.extend([len(self.students) - 1] * len(valid))
+                self.people.append(person_id)
+                self.owners.extend([len(self.people) - 1] * len(valid))
                 vectors.extend(valid)
         self.matrix = np.asarray(vectors, np.float64).reshape(-1, dimension)
         if metric == "cosine" and len(self.matrix):
@@ -34,12 +34,12 @@ class CompiledGallery:
             if len(self.matrix):
                 if self.metric == "cosine":
                     probes /= np.maximum(np.linalg.norm(probes, axis=1, keepdims=True), 1e-12)
-                grouped = np.full((len(probes), len(self.students)),
+                grouped = np.full((len(probes), len(self.people)),
                                    np.inf if self.metric == "euclidean" else -np.inf)
                 for start in range(0, len(self.matrix), 512):
                     matrix = self.matrix[start:start + 512]
                     if self.metric == "euclidean":
-                        # Bound temporary memory even for a large roster.
+                        # Bound temporary memory even for a large gallery.
                         values = np.linalg.norm(probes[:, None, :] - matrix[None, :, :], axis=2)
                     else:
                         values = probes @ matrix.T
@@ -51,7 +51,7 @@ class CompiledGallery:
                         reduce.at(grouped, (np.arange(len(probes))[:, None],
                                             np.asarray(self.owners[start:start + 512])[None, :]), values)
             for index, ok in enumerate(valid):
-                if not ok or not self.students:
+                if not ok or not self.people:
                     outcomes.append(MatchResult(None, 0.0, 0.0, "unknown"))
                     continue
                 row = grouped[index]
@@ -64,6 +64,6 @@ class CompiledGallery:
                 else:
                     accepted = best >= threshold and best - second >= margin
                     score, second_score = best, second
-                outcomes.append(MatchResult(self.students[order[0]] if accepted else None, score, second_score,
+                outcomes.append(MatchResult(self.people[order[0]] if accepted else None, score, second_score,
                                             "recognized" if accepted else "low_confidence"))
         return outcomes

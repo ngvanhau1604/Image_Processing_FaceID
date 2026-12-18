@@ -1,10 +1,10 @@
 from hashlib import sha256
-from pathlib import Path
 
 import cv2
 import numpy as np
 
-from ai_pipeline.detection import FaceDetectionOptions, HybridFaceDetector, YUNET_SHA256
+from ai_pipeline.detection import FaceDetectionOptions, HybridFaceDetector, YUNET_FILENAME, YUNET_SHA256
+from smartdoor.storage import data_directory
 
 
 class Network:
@@ -83,9 +83,9 @@ def test_missing_or_tampered_artifact_retains_hog_without_loading_untrusted_mode
 def test_downloaded_detector_can_infer_when_available():
     import pytest
 
-    path = Path("storage/face-models/face_detection_yunet_2023mar.onnx")
+    path = data_directory() / "models" / YUNET_FILENAME
     if not path.exists():
-        pytest.skip("Run scripts/download_face_detector.py for local inference smoke test")
+        pytest.skip("Run python -m smartdoor.models for local inference smoke test")
     assert sha256(path.read_bytes()).hexdigest() == YUNET_SHA256
     network = HybridFaceDetector(FaceDetectionOptions(backend="hybrid", model_path=path))
     assert network.status()["yunet_ready"]

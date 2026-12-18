@@ -1,54 +1,75 @@
-# Bộ tài liệu dự án Face Attendance
+# Tiếp quản Smart Door IoT
 
-Cập nhật theo mã nguồn ngày 31/10/2026. Đây là tài liệu sản phẩm/kỹ thuật để làm
-căn cứ viết báo cáo, **không phải báo cáo môn học đã soạn sẵn**. Mã nguồn và
-OpenAPI của phiên bản đang chạy là căn cứ khi tài liệu và cấu hình local khác nhau.
-“V3” là phiên bản tiền xử lý ảnh, không phải model nhận diện tự huấn luyện mới.
+Bắt đầu bằng [demo webcam](../README.md). Khi demo ổn định, thử [JPEG từ OV3660](OV3660.md), sau đó [firmware tích hợp](../firmware/README.md) và [nghiệm thu trên bàn](SMART_DOOR_EVALUATION.md). Chỉ dùng dữ liệu của người đồng ý tham gia.
 
-## Thứ tự đọc
+## Tìm mã theo chức năng
 
-| Tài liệu | Nội dung và mục đích |
-| --- | --- |
-| [README dự án](../README.md) | Cài đặt, khởi động, dữ liệu demo, chuyển máy và lệnh test. |
-| [Hướng dẫn người dùng](USER_GUIDE.md) | Thao tác từ đăng nhập đến xem buổi đã đóng; xử lý lỗi thường gặp. |
-| [Mô tả hệ thống](SYSTEM.md) | Kiến trúc, phạm vi, phân quyền và các luồng chính. |
-| [Mô hình dữ liệu](DATA_MODEL.md) | ERD, bảng, ràng buộc, vòng đời dữ liệu và giới hạn lịch sử. |
-| [Thuật toán xử lý ảnh](IMAGE_PROCESSING.md) | Công thức, điều kiện áp dụng, đầu vào/đầu ra và nguồn học thuật. |
-| [Điều phối nhận diện](FACE_ANALYSIS.md) | Chế độ off/shadow/enforce, đăng ký năm góc và các client. |
-| [Stream nhiều mặt](STREAM_RECOGNITION.md) | Gallery lớp, track, xác nhận nhiều frame, overlay và hiệu năng. |
-| [API](API.md) | Xác thực, endpoint, payload, lỗi và hợp đồng tương thích. |
-| [Kiểm chứng phần mềm/UX](EVALUATION.md) | Những gì đã kiểm thử, sửa UX, giới hạn bằng chứng và phần cần đo. |
-| [Thực nghiệm đồ án](THU_NGHIEM_DO_AN.md) | Thu mẫu và ghi số liệu camera/người thật. |
-| [Benchmark tiền xử lý](PREPROCESSING_BENCHMARK.md) | Manifest, ablation, hiệu chỉnh validation và kiểm tra test. |
-| [Độ tin cậy điểm danh](ATTENDANCE_RELIABILITY.md) | Xác nhận track, đo stream ngoại tuyến và giới hạn suy luận. |
-| [Giả định](ASSUMPTIONS.md), [quyết định](DECISIONS.md) | Lý do chọn kiến trúc, cấu hình và phạm vi triển khai. |
-
-## Tài liệu thiết kế hoặc lịch sử
-
-- [Kế hoạch preprocessing](PREPROCESSING_UPGRADE_PLAN.md): kế hoạch gốc và bảng
-  trạng thái triển khai; phần đánh giá ban đầu nói về v1, không thay mô tả v3.
-- [Lựa chọn dữ liệu PAD](PAD_DATASET_SELECTION.md): nghiên cứu lịch sử; liveness,
-  công cụ train/evaluate PAD và model loader đã gỡ, không dùng để vận hành.
-- [Đặc tả gốc](../faceid-attendance-spec.md), [đề bài thiết kế](../prompt_solution.md):
-  nguồn yêu cầu trước đây, có chức năng/công nghệ/chỉ tiêu chưa triển khai.
-  Không coi các chỉ tiêu dự kiến là kết quả của sản phẩm hiện tại.
-
-## Cách sử dụng làm căn cứ báo cáo
-
-| Nội dung cần trình bày | Căn cứ nên dùng | Bằng chứng còn phải tự thu |
+| Khi cần kiểm tra | Tệp chính | Dữ liệu và kết quả |
 | --- | --- | --- |
-| Bài toán, use case, phạm vi | SYSTEM, USER_GUIDE | Ảnh chụp giao diện trên máy demo, đã ẩn thông tin cá nhân. |
-| Kiến trúc và CSDL | SYSTEM, DATA_MODEL, models.py | Phiên bản commit, cấu hình và sơ đồ phù hợp thực tế triển khai. |
-| Xử lý ảnh học thuật | IMAGE_PROCESSING, preprocessing.py, quality.py | Ảnh trước/sau được phép chia sẻ; histogram/chỉ số chất lượng nếu đo. |
-| Nhận diện và điểm danh | FACE_ANALYSIS, STREAM_RECOGNITION, API | Lượt người vào/rời camera, kết quả đúng/nhầm/bỏ sót và thời gian chờ. |
-| Kiểm thử phần mềm | EVALUATION, thư mục tests | Đầu ra lệnh test của đúng commit và môi trường. |
-| Đánh giá cải tiến v3 | THU_NGHIEM_DO_AN, PREPROCESSING_BENCHMARK | Bộ validation/test khác phiên và số liệu đối chiếu trên cùng dữ liệu. |
+| Khởi động và giao diện | [Launcher](../scripts/run_web.py), [FastAPI](../smartdoor/server.py), [web](../smartdoor/web/) | `/` phục vụ trang quản trị, `/assets` chứa JS và CSS. FastAPI tích hợp tài liệu API tại `/docs` |
+| Đăng nhập và cấp quyền | [admin.py](../smartdoor/admin.py), [storage.py](../smartdoor/storage.py) | Tài khoản quản trị khác hồ sơ người vào cửa. `permissions` nối người và thiết bị |
+| Thu mẫu | [enrollment.py](../smartdoor/enrollment.py) | Phiên 3 phút. Đủ 5–10 mẫu mới thay bộ vector cũ. Ảnh trùng hoặc có nhiều mặt bị loại |
+| Phân tích JPEG | [vision.py](../smartdoor/vision.py), [ai_pipeline](../ai_pipeline/) | YuNet, chất lượng, căn chỉnh và SFace. `CompiledGallery` xếp hạng theo từng người. Các thử nghiệm tiền xử lý trong thư viện không quyết định quyền |
+| Giao tiếp và quyết định | [access.py](../smartdoor/access.py), [protocol.py](../smartdoor/protocol.py), [đặc tả](SMART_DOOR_PROTOCOL.md) | Kiểm tra chữ ký, nhận dạng, tra quyền, lưu `events` và `event_faces`. Phân biệt quyết định chung với kết quả từng mặt |
+| Thiết bị | [simulator.py](../smartdoor/simulator.py), [hardware.py](../smartdoor/hardware.py), [sketch](../firmware/smart_door/smart_door.ino) | Simulator gửi ảnh và mô phỏng ACK. Firmware điều khiển chân relay khi đã cấu hình |
+| Đo lường | [capture.py](../smartdoor/capture.py), [replay.py](../smartdoor/replay.py), [evaluate.py](../smartdoor/evaluate.py) | Capture lưu ảnh cục bộ. Replay so cấu hình ngoại tuyến. Evaluate hiệu chỉnh theo sự kiện hoặc tổng hợp CSV nghiệm thu |
 
-Phân biệt ba loại dữ liệu: seed giả lập để minh họa nghiệp vụ; test tổng hợp để
-kiểm tra logic; dữ liệu camera thật để đánh giá chất lượng. Không thay thế chúng
-cho nhau. Không dùng số liệu công bố của dlib hoặc kết quả test logic để tuyên bố
-accuracy của toàn hệ thống. Repository không huấn luyện lại ResNet và không có PAD.
+## Cài thủ công bằng PowerShell
 
-Các ảnh, embedding, DB local và báo cáo đo trong `storage/` không theo Git. Khi
-trích kết quả đo local, lưu phiên bản mã, điều kiện, số người và phương pháp đo;
-nếu thiếu artifact hoặc không tái lập được thì chỉ ghi là quan sát cũ.
+Đây là cách thay thế cho `start_demo.ps1`. Chạy từ thư mục gốc sau khi clone. Dùng cùng môi trường cho cả hai cửa sổ.
+
+```powershell
+py -3.11 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements-smartdoor.txt
+.\.venv\Scripts\python.exe -m smartdoor.setup
+.\.venv\Scripts\python.exe -m smartdoor.models
+.\.venv\Scripts\python.exe scripts\run_web.py
+```
+
+Mở [web quản trị](http://127.0.0.1:8000). Cửa sổ thứ hai chạy `.\.venv\Scripts\python.exe -m smartdoor.simulator`. Có thể thêm `--camera 1` hoặc `--esp <IP>`. Các lệnh `python` trong tài liệu kỹ thuật dùng đúng Python của môi trường này.
+
+`requirements.txt` trỏ tới `requirements-smartdoor.txt`. Script nhanh tự quản lý môi trường Python riêng dưới Local AppData. Dùng một cách cài nhất quán để tránh nhầm phiên bản.
+
+## Dữ liệu và cập nhật
+
+Mặc định trên Windows, dữ liệu ở `%LOCALAPPDATA%\FaceID-SmartDoor`. Python Microsoft Store có thể chuyển đường dẫn này vào LocalCache. Có thể đặt `SMARTDOOR_HOME` trong môi trường hoặc tệp `.env` ở gốc repo, ưu tiên biến môi trường. Dùng đường dẫn tuyệt đối ngoài repo và OneDrive. Kiểm tra thư mục thực với `-Mode Check` hoặc trong môi trường thủ công bằng lệnh sau.
+
+```powershell
+.\.venv\Scripts\python.exe -c "from smartdoor.storage import data_directory; print(data_directory())"
+```
+
+Giữ riêng SQLite, `simulator.json`, thư mục TLS, sketch đã cấu hình, ảnh và báo cáo có mã người. Ảnh xem trực tiếp ở bộ nhớ tạm. Công cụ Capture chủ động lưu ảnh. Sao lưu riêng sau khi đã dừng simulator và web.
+
+Để cập nhật bản đang chạy, dừng hai tiến trình, xác nhận đang ở `main` và kiểm tra thay đổi cục bộ trước khi kéo mã.
+
+```powershell
+git status --short --branch
+git pull --ff-only origin main
+if ($LASTEXITCODE -ne 0) { throw 'Dừng cập nhật để kiểm tra nhánh và thay đổi cục bộ.' }
+```
+
+Mở lại bằng cách cài ban đầu. Với `.venv`, cập nhật thư viện theo lệnh pip ở trên. Giữ nguyên tài khoản Windows, đường dẫn dữ liệu và bộ mẫu. Tải lại web bằng Ctrl+F5. Không cần khởi tạo lại hồ sơ.
+
+| Hiện tượng | Kiểm tra trước |
+| --- | --- |
+| Cổng 8000 đã được sử dụng | Mở địa chỉ web hiện tại. Nếu đã có đúng server, chỉ chạy simulator. Dừng đúng tiến trình cũ trước khi đổi bản |
+| Đăng nhập sai hoặc thiếu người dùng | Đối chiếu thư mục dữ liệu và tài khoản. `setup` không đổi mật khẩu của tài khoản đã tồn tại |
+| Có tên nhưng không mở | Kiểm tra quyền trên thiết bị đang chọn, lý do từ chối, yêu cầu hiệu chỉnh và trạng thái chờ rời khung |
+| Hai người chỉ hiện một khung | Ghi ánh sáng, khoảng cách và kích thước ảnh. Kiểm tra phát hiện mặt trước khi đánh giá quyền |
+| Không nhận ảnh ESP | Phân biệt sketch HTTP `/capture` với firmware gửi HTTPS. Kiểm tra nguồn ảnh, địa chỉ LAN và trạng thái thiết bị |
+
+## Kiểm thử có thể lặp lại
+
+Sau khi cài thủ công và tải mô hình, chạy tại gốc repo. Bài Chromium dùng hình vẽ tổng hợp, máy chủ cục bộ và relay giả lập.
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements-browser.txt
+.\.venv\Scripts\python.exe -m playwright install chromium
+.\.venv\Scripts\python.exe -m ruff check .
+node --check smartdoor/web/app.js
+.\.venv\Scripts\python.exe -m pytest -q --run-door-browser
+```
+
+Node.js chỉ cần cho bước kiểm tra cú pháp JS. Khi không chạy trình duyệt, cài `requirements-dev.txt` và chạy `python -m pytest -q`. Xem [bộ test](../tests/) và [quy trình CI](../.github/workflows/smart-door.yml). Bài biên dịch cấu hình tích hợp dùng thông tin giả lập. Không dùng chân GPIO trong bài test để đấu mạch.
+
+Khi ghi kết quả, lưu mã commit (`git rev-parse HEAD`), thiết bị, phiên bản mô hình, điều kiện, số lượt và nguồn bằng chứng. Tách kết quả phần mềm, biên dịch, thử camera và quan sát chốt thật. Số lượt thử độc lập khác số dòng lịch sử do mỗi dòng ứng với một ảnh.

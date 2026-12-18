@@ -157,8 +157,8 @@ def test_only_enforced_preprocessing_changes_the_template_version(monkeypatch):
 def test_matching_ignores_malformed_templates_and_nonfinite_queries():
     query = np.array([0.1, 0.2], np.float32)
     templates = {1: [np.ones(3), np.array([np.nan, 0])], 2: [query.copy()]}
-    assert match_embedding(query, templates, threshold=0.5, margin=0.04, metric="euclidean").student_id == 2
-    assert match_embedding(np.array([np.nan, 1]), templates, threshold=0.5, margin=0.04).student_id is None
+    assert match_embedding(query, templates, threshold=0.5, margin=0.04, metric="euclidean").person_id == 2
+    assert match_embedding(np.array([np.nan, 1]), templates, threshold=0.5, margin=0.04).person_id is None
 
 
 def test_detector_lighting_rescue_still_uses_native_source_quality():

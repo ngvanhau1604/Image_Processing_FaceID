@@ -44,7 +44,7 @@ class FrameEmbeddingResult:
 
 @dataclass(frozen=True)
 class MatchResult:
-    student_id: int | None
+    person_id: int | None
     score: float
     second_score: float
     decision: str
@@ -195,7 +195,7 @@ class FaceRecognizer:
 
     def extract_frame_embeddings(self, image_bytes: bytes, *, max_faces: int = 8,
                                  offset: int = 0, num_jitters: int = 1) -> FrameEmbeddingResult:
-        """Attendance-only batch API; enrollment still rejects multiple faces."""
+        """Batch recognition API; enrollment still rejects multiple faces."""
         if max_faces < 1:
             raise ValueError("max_faces must be positive")
         frame = decode_bgr_image(image_bytes)
@@ -407,16 +407,16 @@ def match_embedding(
     if embedding.ndim != 1 or embedding.size == 0 or not np.isfinite(embedding).all():
         return MatchResult(None, 0.0, 0.0, "unknown")
     templates = {
-        student_id: valid
-        for student_id, items in templates.items()
+        person_id: valid
+        for person_id, items in templates.items()
         if (valid := [item for item in items if np.shape(item) == embedding.shape and np.isfinite(item).all()])
     }
     if not templates:
         return MatchResult(None, 0.0, 0.0, "unknown")
     if metric == "euclidean":
         distances = [
-            (student_id, min(float(np.linalg.norm(embedding - item)) for item in items))
-            for student_id, items in templates.items()
+            (person_id, min(float(np.linalg.norm(embedding - item)) for item in items))
+            for person_id, items in templates.items()
         ]
         distances.sort(key=lambda item: item[1])
         best_id, best_distance = distances[0]
@@ -427,8 +427,8 @@ def match_embedding(
         return MatchResult(None, score, second_score, "low_confidence")
 
     scores = [
-        (student_id, max(cosine_similarity(embedding, item) for item in items))
-        for student_id, items in templates.items()
+        (person_id, max(cosine_similarity(embedding, item) for item in items))
+        for person_id, items in templates.items()
     ]
     scores.sort(key=lambda item: item[1], reverse=True)
     best_id, best_score = scores[0]

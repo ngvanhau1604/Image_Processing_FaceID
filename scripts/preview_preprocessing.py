@@ -69,7 +69,7 @@ def render_previews(image, box, options, *, landmarks=None):
         "geometry_operations": list(prepared.operations), "enhancement_operations": list(operations),
         "profile": options.profile, "notes": [
             "Retinex, Tan-Triggs and Kirsch are diagnostic experiments, not dlib input.",
-            "The preview renders a selected face; it is not an attendance or recognition decision.",
+            "The preview renders a selected face; it is not an access decision.",
         ],
     }
     return stages, metadata

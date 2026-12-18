@@ -1,4 +1,4 @@
-"""PBKDF2 format shared with AttendAI's password verifier."""
+"""PBKDF2 password hashes for Smart Door IoT administrators."""
 
 import hashlib
 import hmac

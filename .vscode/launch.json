@@ -1,1 +1,1 @@
-{"version":"0.2.0","configurations":[{"name":"Smart Door","type":"debugpy","request":"launch","program":"${workspaceFolder}/scripts/run_web.py","cwd":"${workspaceFolder}","console":"integratedTerminal"}]}
+{"version":"0.2.0","configurations":[{"name":"Smart Door IoT","type":"debugpy","request":"launch","program":"${workspaceFolder}/scripts/run_web.py","cwd":"${workspaceFolder}","console":"integratedTerminal"}]}

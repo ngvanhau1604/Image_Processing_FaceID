@@ -2,12 +2,7 @@
 
 ESP32 chủ động gửi một JPEG tại một thời điểm. Simulator dùng cùng giao thức. Giới hạn mỗi ảnh 1 MB, tối đa 2048 pixel mỗi chiều. Kiểm tra quyền dựa trên người được nhận diện trong toàn bộ tập người đồng ý. Thiết bị thực chỉ được mở tự động sau khi hiệu chỉnh đúng thiết bị và phiên bản mô hình.
 
-    ESP32 / Webcam → JPEG + HMAC → FastAPI → YuNet → chất lượng → căn chỉnh SFace
-                                        ↓
-                         so cosine → kiểm tra quyền SQLite
-                                        ↓
-    Relay ← kiểm chữ ký, thời hạn ← quyết định đã ghi sự kiện
-      └── ACK đã kích / đã ngắt ──────────→ lịch sử trên giao diện
+Xem [sơ đồ luồng mở tự động](../README.md) và [phân công phần cứng](../firmware/README.md). Với `esp-demo`, simulator nhận ảnh từ sketch HTTP trước khi ký yêu cầu gửi đến backend. Với `door-kit`, chính firmware ký và gửi yêu cầu.
 
 ## Yêu cầu và phản hồi
 

@@ -108,7 +108,7 @@ def measure(root, vision, split, threshold, margin, confirmations, templates):
                     threshold=threshold,
                     margin=margin,
                 )[0]
-                result = rank.student_id
+                result = rank.person_id
             peak_sampled_rss = max(peak_sampled_rss, process.memory_info().rss)
             reasons[obs.reason] += 1
             counts["frames"] += 1
