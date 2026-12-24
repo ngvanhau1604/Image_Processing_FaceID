@@ -1170,3 +1170,29 @@ tbody tr:hover {
 @media (max-width: 760px) {
   .closed-session #attendanceStats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+
+.roster-bar {
+  display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px;
+  padding: 18px 22px; margin-bottom: 20px;
+}
+.roster-bar .field { flex: 1 1 300px; margin: 0; min-width: 0; }
+.roster-bar [hidden] { display: none; }
+#rosterTitle, #membersTitle, #studentsTable td { overflow-wrap: anywhere; }
+[data-page="students"] .table-wrap :is(td, th) { padding-inline: 10px; }
+#studentsTable .name-cell { min-width: 105px; }
+#studentsTable .student-actions { display: flex; flex-wrap: wrap; gap: 5px; }
+#studentsTable .courses { display: block; color: var(--accent-dark); margin-top: 3px; }
+.members-dialog { width: min(540px, calc(100vw - 32px)); }
+.member-choices { max-height: 45vh; overflow: auto; margin: 14px 0 20px; }
+.member-choices label {
+  display: flex; gap: 10px; align-items: center; cursor: pointer;
+  padding: 12px 8px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere;
+}
+.member-choices label:has(:checked) { background: var(--mint); }
+.member-choices input { accent-color: var(--accent); width: 17px; height: 17px; flex: none; }
+.member-choices small { display: block; color: var(--muted); }
+@media (max-width: 760px) {
+  .roster-bar { padding: 14px; gap: 8px; }
+  .roster-bar .field { flex-basis: 100%; }
+  .roster-bar .btn { flex: 1; padding-inline: 9px; }
+}

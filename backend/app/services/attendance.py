@@ -173,15 +173,17 @@ def update_attendance_manually(
             ClassEnrollment.student_id == student_id,
         )
     )
-    if enrollment is None:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Student is not enrolled in this class")
-
     attendance = db.scalar(
         select(AttendanceRecord).where(
             AttendanceRecord.session_id == session_id,
             AttendanceRecord.student_id == student_id,
         )
     )
+    if class_session.status == SessionStatus.CLOSED.value:
+        if attendance is None:
+            raise HTTPException(409, "Sinh viên không thuộc danh sách của buổi đã đóng.")
+    elif enrollment is None or student.deleted_at is not None:
+        raise HTTPException(409, "Sinh viên chưa ghi danh vào lớp học phần này.")
     before = None
     if attendance is None:
         attendance = AttendanceRecord(
@@ -224,7 +226,8 @@ def close_session(db: Session, *, session_id: int, actor_user_id: int) -> ClassS
     class_session = _get_open_session(db, session_id)
 
     enrolled_student_ids = db.scalars(
-        select(ClassEnrollment.student_id).where(ClassEnrollment.class_id == class_session.class_id)
+        select(Student.id).join(ClassEnrollment).where(
+            ClassEnrollment.class_id == class_session.class_id, Student.deleted_at.is_(None))
     ).all()
     existing_student_ids = set(
         db.scalars(select(AttendanceRecord.student_id).where(AttendanceRecord.session_id == session_id)).all()

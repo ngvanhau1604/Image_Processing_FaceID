@@ -145,17 +145,18 @@ def _save_attendance_evidence(
 
 
 def _build_attendance_board(db: Session, class_session: ClassSession) -> AttendanceBoardRead:
-    rows = db.execute(
-        select(Student, AttendanceRecord)
-        .join(ClassEnrollment, ClassEnrollment.student_id == Student.id)
-        .outerjoin(
-            AttendanceRecord,
-            (AttendanceRecord.student_id == Student.id) & (AttendanceRecord.session_id == class_session.id),
+    # Closing a session fills missing results. Later roster edits only affect open sessions.
+    query = select(Student, AttendanceRecord).select_from(Student)
+    if class_session.status == SessionStatus.CLOSED.value:
+        query = query.join(AttendanceRecord, AttendanceRecord.student_id == Student.id).where(
+            AttendanceRecord.session_id == class_session.id
         )
-        .where(ClassEnrollment.class_id == class_session.class_id)
-        .where(Student.deleted_at.is_(None))
-        .order_by(Student.student_code)
-    ).all()
+    else:
+        query = (query.join(ClassEnrollment, ClassEnrollment.student_id == Student.id)
+                 .outerjoin(AttendanceRecord, (AttendanceRecord.student_id == Student.id)
+                            & (AttendanceRecord.session_id == class_session.id))
+                 .where(ClassEnrollment.class_id == class_session.class_id, Student.deleted_at.is_(None)))
+    rows = db.execute(query.order_by(Student.student_code)).all()
     board_rows: list[AttendanceBoardRow] = []
     for student, attendance in rows:
         if attendance is None:
@@ -232,9 +233,12 @@ def _attendance_stats_from_board(board: AttendanceBoardRead) -> AttendanceStatsR
 
 def _attendance_request_read(db: Session, class_session: ClassSession) -> AttendanceRequestRead:
     class_ = db.get(Class, class_session.class_id)
-    student_count = db.scalar(
-        select(func.count(ClassEnrollment.id)).where(ClassEnrollment.class_id == class_session.class_id)
-    )
+    if class_session.status == SessionStatus.CLOSED.value:
+        student_count = db.scalar(select(func.count(AttendanceRecord.id)).where(
+            AttendanceRecord.session_id == class_session.id))
+    else:
+        student_count = db.scalar(select(func.count(Student.id)).join(ClassEnrollment).where(
+            ClassEnrollment.class_id == class_session.class_id, Student.deleted_at.is_(None)))
     return AttendanceRequestRead(
         session_id=class_session.id,
         class_id=class_session.class_id,
@@ -622,23 +626,46 @@ def revoke_device_class_access(class_id: int, user_id: int, db: Session = Depend
     return Response(status_code=204)
 
 
-@router.post(
-    "/classes/{class_id}/enrollments/{student_id}",
-    status_code=status.HTTP_204_NO_CONTENT,
-    dependencies=[Depends(require_teacher_or_admin)],
-)
-def enroll_student(class_id: int, student_id: int, db: Session = Depends(get_db)) -> Response:
+@router.post("/classes/{class_id}/enrollments", status_code=204, dependencies=[Depends(require_teacher_or_admin)])
+def enroll_students(class_id: int, student_ids: list[int], db: Session = Depends(get_db)) -> Response:
     if db.get(Class, class_id) is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Class not found")
-    if db.get(Student, student_id) is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Student not found")
-
-    db.add(ClassEnrollment(class_id=class_id, student_id=student_id))
+        raise HTTPException(404, "Không tìm thấy lớp học phần.")
+    requested = set(student_ids)
+    if not requested:
+        raise HTTPException(422, "Chọn sinh viên cần ghi danh.")
+    active = set(db.scalars(select(Student.id).where(Student.id.in_(requested), Student.deleted_at.is_(None))))
+    if active != requested:
+        raise HTTPException(404, "Có hồ sơ không còn hoạt động. Hãy tải lại danh sách.")
+    existing = set(db.scalars(select(ClassEnrollment.student_id).where(ClassEnrollment.class_id == class_id)))
+    db.add_all(ClassEnrollment(class_id=class_id, student_id=sid) for sid in requested - existing)
     try:
         db.commit()
-    except IntegrityError:
+    except IntegrityError as exc:
         db.rollback()
-    return Response(status_code=status.HTTP_204_NO_CONTENT)
+        raise HTTPException(409, "Danh sách đã thay đổi. Hãy tải lại lớp.") from exc
+    return Response(status_code=204)
+
+
+@router.post("/classes/{class_id}/enrollments/{student_id}", status_code=204,
+             dependencies=[Depends(require_teacher_or_admin)])
+def enroll_student(class_id: int, student_id: int, db: Session = Depends(get_db)) -> Response:
+    return enroll_students(class_id, [student_id], db)
+
+
+@router.delete("/classes/{class_id}/enrollments/{student_id}", status_code=204,
+               dependencies=[Depends(require_teacher_or_admin)])
+def unenroll_student(class_id: int, student_id: int, db: Session = Depends(get_db)) -> Response:
+    enrollment = db.scalar(select(ClassEnrollment).where(
+        ClassEnrollment.class_id == class_id, ClassEnrollment.student_id == student_id))
+    if enrollment is not None:
+        recorded = db.scalar(select(AttendanceRecord.id).join(ClassSession).where(
+            ClassSession.class_id == class_id, ClassSession.status == SessionStatus.OPEN.value,
+            AttendanceRecord.student_id == student_id))
+        if recorded is not None:
+            raise HTTPException(409, "Sinh viên đã có kết quả trong buổi đang mở. Hãy đóng buổi trước khi gỡ.")
+        db.delete(enrollment)
+        db.commit()
+    return Response(status_code=204)
 
 
 @router.post("/classes/{class_id}/sessions", response_model=SessionRead)
@@ -1015,9 +1042,10 @@ def _scan_frame(session_id: int, payload: FrameScanRequest, db: Session, *, dry_
         )
     )
     if existing_attendance is not None:
+        review = existing_attendance.status == "absent"
         return FrameScanResponse(
-            decision=match.decision,
-            message="Đã điểm danh trong buổi này",
+            decision="review" if review else match.decision,
+            message="Đã ghi vắng. Vui lòng liên hệ giảng viên." if review else "Đã điểm danh trong buổi này",
             already_recorded=True,
             student_id=match.student_id,
             student_code=student.student_code if student is not None else None,
@@ -1495,28 +1523,29 @@ def list_class_face_templates(class_id: int, db: Session = Depends(get_db)) -> l
     ]
 
 
+def _report_text(value):
+    if isinstance(value, str) and value.lstrip().startswith(("=", "+", "-", "@")):
+        return "'" + value
+    return value
+
+
 @router.get("/reports/attendance.csv")
 def export_attendance_csv(
     session_id: int,
     _user: User = Depends(require_teacher_or_admin),
     db: Session = Depends(get_db),
 ) -> Response:
-    rows = db.execute(
-        select(
-            Student.student_code,
-            Student.full_name,
-            AttendanceRecord.status,
-            AttendanceRecord.source,
-            AttendanceRecord.recorded_at,
-        )
-        .join(AttendanceRecord, AttendanceRecord.student_id == Student.id)
-        .where(AttendanceRecord.session_id == session_id)
-        .order_by(Student.student_code)
-    ).all()
+    class_session = db.get(ClassSession, session_id)
+    if class_session is None:
+        raise HTTPException(404, "Session not found")
+    board = _build_attendance_board(db, class_session)
     output = StringIO()
+    output.write("\ufeff")
     writer = csv.writer(output)
     writer.writerow(["student_code", "full_name", "status", "source", "recorded_at"])
-    writer.writerows(rows)
+    for row in board.rows:
+        writer.writerow([_report_text(row.student_code), _report_text(row.full_name), row.status,
+                         row.source or "", row.recorded_at.isoformat() if row.recorded_at else ""])
     return Response(
         content=output.getvalue(),
         media_type="text/csv",
@@ -1569,7 +1598,7 @@ def export_attendance_excel(
     ]
     for index, (label, value) in enumerate(metadata, start=3):
         sheet.cell(row=index, column=1, value=label).font = Font(bold=True)
-        sheet.cell(row=index, column=2, value=value)
+        sheet.cell(row=index, column=2, value=_report_text(value))
 
     summary_start = 3
     summary = [
@@ -1612,7 +1641,7 @@ def export_attendance_excel(
             row.evidence_image_url or "",
         ]
         for column, value in enumerate(values, start=1):
-            sheet.cell(row=row_index, column=column, value=value)
+            sheet.cell(row=row_index, column=column, value=_report_text(value))
 
     for column in range(1, len(headers) + 1):
         column_letter = get_column_letter(column)

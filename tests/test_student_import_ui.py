@@ -15,8 +15,8 @@ def serve_students(page, client):
     def handle(route):
         request = route.request
         url = urlsplit(request.url)
-        if url.path == "/demo/students":
-            route.fulfill(path=str(root / "students.html"), content_type="text/html")
+        if url.path in {"/demo/students", "/demo/sessions", "/demo/attendance"}:
+            route.fulfill(path=str(root / (url.path.split("/")[-1] + ".html")), content_type="text/html")
         elif url.path.startswith("/demo/assets/"):
             name = url.path.rsplit("/", 1)[1]
             route.fulfill(path=str(root / name), content_type="text/javascript" if name.endswith(".js") else "text/css")
@@ -84,3 +84,46 @@ def test_excel_template_download_and_file_errors_stay_inside_dialog(browser_page
     expect(page.locator("#confirmStudentImport")).to_be_disabled()
     expect(page.locator("#studentImportResults")).to_be_hidden()
     assert all(result.get("dry_run", True) for result in uploads)
+
+
+def test_course_roster_selection_and_session_navigation(browser_page, import_context):
+    page, expect = browser_page
+    client, db, first, _ = import_context
+    a, b, c = [Student(student_code=f"SV{i}", full_name=name, class_label="D23")
+               for i, name in enumerate(["An", "Bình", "Chi"], 1)]
+    db.add_all([a, b, c])
+    db.flush()
+    db.add(ClassEnrollment(student_id=b.id, class_id=first.id))
+    db.commit()
+    serve_students(page, client)
+    page.locator("#newClass").click()
+    page.locator("#classCode").fill("XLA01")
+    page.locator("#className").fill("Xử lý ảnh")
+    page.locator("#classForm button[type=submit]").click()
+    expect(page.locator("#rosterTitle")).to_contain_text("XLA01")
+    expect(page.locator("#studentCount")).to_have_text("0 / 0 sinh viên")
+    page.locator("#addMembers").click()
+    page.locator("#memberChoices label").filter(has_text="SV1").click()
+    page.locator("#memberSearch").fill("Bình")
+    page.locator("#memberChoices label").click()
+    expect(page.locator("#saveMembers")).to_have_text("Ghi danh (2)")
+    page.locator("#saveMembers").click()
+    expect(page.locator("#studentCount")).to_have_text("2 / 2 sinh viên")
+    expect(page.locator("#studentsTable")).not_to_contain_text("SV3")
+    course_id = page.locator("#rosterClass").input_value()
+    page.locator("#openClassSession").click()
+    expect(page.locator("#sessionClass")).to_have_value(course_id)
+    page.locator("#sessionForm button[type=submit]").click()
+    expect(page.locator("#sessionSubtitle")).to_contain_text("XLA01")
+    expect(page.locator("#attendanceTable tr")).to_have_count(2)
+    expect(page.locator("#attendanceTable")).not_to_contain_text("SV3")
+    page.goto(f"http://localhost/demo/students?class_id={course_id}")
+    page.once("dialog", lambda dialog: dialog.accept())
+    page.locator(f'[data-remove="{b.id}"]').click()
+    expect(page.locator("#studentCount")).to_have_text("1 / 1 sinh viên")
+    page.locator("#rosterClass").select_option(str(first.id))
+    expect(page.locator("#studentsTable")).to_contain_text("SV2")
+    page.locator("#rosterClass").select_option("none")
+    expect(page.locator("#studentsTable")).to_contain_text("SV3")
+    expect(page.locator("#studentCount")).to_have_text("1 / 1 sinh viên")
+    assert db.get(Student, b.id).deleted_at is None

@@ -876,3 +876,60 @@ def test_histogram_fallback_cannot_mark_attendance(api_context):
     recognizer.distance_metric = "cosine"
     assert post_stream(api_context, 0).status_code == 503
     assert db.scalar(select(AttendanceRecord)) is None
+
+
+def test_roster_changes_preserve_closed_results_and_match_csv(api_context):
+    import csv
+    from io import StringIO
+
+    client, db, teacher, student, course, session, _, _ = api_context
+    other = Student(student_code="SV002", full_name="Nguyễn An", class_label=course.code)
+    db.add(other)
+    db.commit()
+    enrollment = f"/classes/{course.id}/enrollments"
+    path = f"/sessions/{session.id}"
+    report = f"/reports/attendance.csv?session_id={session.id}"
+
+    def exported():
+        raw = client.get(report).content
+        assert raw.startswith(bytes.fromhex("efbbbf"))
+        return list(csv.DictReader(StringIO(raw.decode("utf-8-sig"))))
+
+    assert [row["status"] for row in exported()] == ["pending"]
+    assert not db.scalar(select(AttendanceRecord))
+    manual = {"status": "present", "reason": "Có mặt"}
+    assert client.put(f"{path}/attendance/{other.id}", json=manual).status_code == 409
+    assert client.post(enrollment, json=[other.id, 99999]).status_code == 404
+    assert len(exported()) == 1
+    assert client.post(enrollment, json=[other.id, student.id, other.id]).status_code == 204
+    assert client.put(f"{path}/attendance/{other.id}", json=manual).status_code == 200
+    assert client.delete(f"{enrollment}/{other.id}").status_code == 409
+    assert client.post(f"{path}/close").status_code == 200
+    assert client.delete(f"{enrollment}/{other.id}").status_code == 204
+    newcomer = Student(student_code="NEW", full_name="New")
+    db.add(newcomer)
+    db.commit()
+    assert client.post(f"{enrollment}/{newcomer.id}").status_code == 204
+    assert client.put(f"{path}/attendance/{newcomer.id}", json=manual).status_code == 409
+    assert client.put(f"{path}/attendance/{other.id}", json={**manual, "status": "late"}).status_code == 200
+    assert [r["student_id"] for r in client.get(f"{path}/attendance-board").json()["rows"]] == [student.id, other.id]
+    assert [(r["full_name"], r["status"]) for r in exported()] == [(student.full_name, "absent"), ("Nguyễn An", "late")]
+    new = open_session(db, class_id=course.id, opened_by=teacher.id)
+    assert [r.student_id for r in _build_attendance_board(db, new).rows] == [newcomer.id, student.id]
+
+
+def test_unenrolled_face_cannot_finish_confirmation_but_keeps_templates(api_context):
+    client, db, _, student, course, _, _, _ = api_context
+    add_pose_templates(db, student)
+    for frame in (0, 1):
+        assert post_stream(api_context, frame).json()["faces"][0]["decision"] == "pending"
+    path = f"/classes/{course.id}/enrollments/{student.id}"
+    assert client.delete(path).status_code == 204
+    for frame in (2, 3, 4):
+        face = post_stream(api_context, frame).json()["faces"][0]
+        assert face["student_id"] is None and face["attendance"] is None
+    assert not db.scalar(select(AttendanceRecord))
+    assert client.post(path).status_code == 204
+    for frame in (5, 6, 7):
+        face = post_stream(api_context, frame).json()["faces"][0]
+    assert face["attendance"]["student_id"] == student.id

@@ -104,6 +104,7 @@
         detail = body.detail || detail;
       } catch (_) {}
       const messages = {
+        "Class code already exists": "Mã lớp học phần đã tồn tại.",
         "Invalid credentials": "Tên đăng nhập hoặc mật khẩu không đúng.",
         "Student code already exists": "Mã sinh viên đã tồn tại. Hãy tìm hồ sơ cũ để chỉnh sửa.",
         "Session is not open": "Buổi điểm danh đã đóng. Mở buổi khác để tiếp tục quét.",
@@ -264,30 +265,128 @@
     classes = [];
   function resetStudentForm() {
     $("studentForm").reset();
+    $("enrollClass").value = selectedClass()?.id || "";
     $("editingId").value = "";
     $("formTitle").textContent = "Thêm sinh viên";
     $("consent").value = "pending";
   }
+  function selectedClass() {
+    return classes.find(c => String(c.id) === $("rosterClass").value);
+  }
+  const belongsTo = (student, course) => student.class_codes?.includes(course.code);
   function renderStudents() {
+    const course = selectedClass();
     const query = $("studentSearch").value.trim().toLocaleLowerCase("vi-VN");
     const consent = $("studentFilter").value;
-    const filtered = students.filter(
-      (item) =>
-        (!consent || item.consent_status === consent) &&
-        `${item.student_code} ${item.full_name}`
-          .toLocaleLowerCase("vi-VN")
-          .includes(query),
-    );
-    $("studentCount").textContent =
-      `${filtered.length} / ${students.length} sinh viên`;
-    $("studentsTable").innerHTML = filtered.length
-      ? filtered
-          .map(
-            (item) =>
-              `<tr><td class="name-cell"><strong>${esc(item.student_code)}</strong><small>${esc(item.full_name)}</small></td><td>${esc(item.class_label || "—")}</td><td>${badge(item.consent_status)}</td><td>${faceStatus(item)}</td><td><button class="btn secondary small" data-edit="${item.id}">Sửa</button> ${item.consent_status === "granted" ? `<a class="btn secondary small" href="/demo/faces?student=${item.id}">Quét Face ID</a>` : '<span class="muted">Cần đồng ý để quét</span>'} <button class="btn danger small" data-delete="${item.id}">Xóa</button></td></tr>`,
-          )
-          .join("")
-      : emptyRow(5, "Không tìm thấy sinh viên phù hợp.");
+    const roster = course ? students.filter(item => belongsTo(item, course))
+      : $("rosterClass").value === "none" ? students.filter(item => !item.class_codes?.length) : students;
+    const filtered = roster.filter(item => (!consent || item.consent_status === consent) &&
+      `${item.student_code} ${item.full_name}`.toLocaleLowerCase("vi-VN").includes(query));
+    $("rosterTitle").textContent = course ? `Thành viên lớp ${course.code}` : "Danh sách sinh viên";
+    $("studentCount").textContent = `${filtered.length} / ${roster.length} sinh viên`;
+    $("addMembers").disabled = !course;
+    $("openClassSession").hidden = !course;
+    if (course) $("openClassSession").href = `/demo/sessions?class_id=${course.id}`;
+    $("studentsTable").innerHTML = filtered.length ? filtered.map(item => `
+      <tr>
+        <td class="name-cell"><strong>${esc(item.student_code)}</strong><small>${esc(item.full_name)}</small></td>
+        <td>${esc(item.class_label || "—")}<small class="courses">${esc(item.class_codes?.join(", ") || "Chưa ghi danh")}</small></td>
+        <td>${badge(item.consent_status)}</td><td>${faceStatus(item)}</td>
+        <td><div class="student-actions">
+          <button class="btn secondary small" data-edit="${item.id}">Sửa</button>
+          ${item.consent_status === "granted" ? `<a class="btn secondary small" href="/demo/faces?student=${item.id}${course ? "&amp;class=" + encodeURIComponent(course.code) : ""}">Quét Face ID</a>` : '<span class="muted">Cần đồng ý để quét</span>'}
+          ${course ? `<button class="btn danger small" data-remove="${item.id}">Gỡ khỏi lớp</button>`
+            : `<button class="btn danger small" data-delete="${item.id}">Xóa hồ sơ</button>`}
+        </div></td>
+      </tr>`).join("") : emptyRow(5, course && !roster.length
+        ? "Lớp chưa có sinh viên. Chọn “Thêm vào lớp” để ghi danh." : "Không tìm thấy sinh viên phù hợp.");
+  }
+  function initRosters() {
+    const filter = $("rosterClass");
+    const option = c => new Option(`${c.code} · ${c.name}${c.term ? " · " + c.term : ""}`, c.id);
+    classes.forEach(c => filter.add(option(c)));
+    const initial = new URLSearchParams(location.search).get("class_id");
+    if (classes.some(c => String(c.id) === initial)) filter.value = initial;
+    function changeClass() {
+      clearNotice();
+      $("studentSearch").value = $("studentFilter").value = "";
+      $("enrollClass").value = $("editingId").value ? "" : selectedClass()?.id || "";
+      history.replaceState(null, "", selectedClass() ? `/demo/students?class_id=${filter.value}` : "/demo/students");
+      renderStudents();
+    }
+    filter.addEventListener("change", changeClass);
+    changeClass();
+    for (const dialog of [$("classDialog"), $("membersDialog")]) {
+      dialog.querySelector("[data-cancel]").onclick = () => {
+        if (!dialog.querySelector("[aria-busy]")) dialog.close();
+      };
+      dialog.oncancel = event => { if (dialog.querySelector("[aria-busy]")) event.preventDefault(); };
+    }
+    $("newClass").onclick = () => {
+      clearNotice();
+      $("classForm").reset();
+      $("classDialog").showModal();
+    };
+    $("classForm").onsubmit = run(async event => {
+      event.preventDefault();
+      const code = $("classCode").value.trim(), name = $("className").value.trim();
+      if (!code || !name) throw new Error("Nhập mã và tên lớp học phần.");
+      const course = await json("POST", "/classes", {
+        code, name, teacher_id: account.user_id, term: $("classTerm").value.trim() || null,
+      });
+      classes.push(course);
+      for (const select of [filter, $("enrollClass"), $("studentImportClass")]) select.add(option(course));
+      filter.value = course.id;
+      $("classDialog").close();
+      changeClass();
+      notify(`Đã tạo lớp ${course.code}.`);
+    });
+
+    const selected = new Set();
+    function showCount() {
+      $("saveMembers").textContent = `Ghi danh (${selected.size})`;
+      $("saveMembers").disabled = !selected.size || pendingForms.has($("membersForm"));
+    }
+    function renderChoices() {
+      const query = $("memberSearch").value.trim().toLocaleLowerCase("vi-VN");
+      const course = selectedClass();
+      const choices = students.filter(s => !belongsTo(s, course) &&
+        `${s.student_code} ${s.full_name}`.toLocaleLowerCase("vi-VN").includes(query));
+      $("memberChoices").innerHTML = choices.map(s => `
+        <label><input type="checkbox" value="${s.id}" ${selected.has(s.id) ? "checked" : ""}>
+        <span>${esc(s.full_name)}<small>${esc(s.student_code)} · ${esc(s.class_label || "Chưa có lớp hành chính")}</small></span></label>
+      `).join("") || '<p class="muted">Không có sinh viên phù hợp để thêm.</p>';
+      showCount();
+    }
+    $("addMembers").onclick = () => {
+      clearNotice();
+      selected.clear();
+      $("memberSearch").value = "";
+      $("membersTitle").textContent = `Thêm sinh viên vào lớp ${selectedClass().code}`;
+      renderChoices();
+      $("membersDialog").showModal();
+    };
+    $("memberSearch").oninput = renderChoices;
+    $("memberChoices").onchange = ({target}) => {
+      if (target.checked) selected.add(Number(target.value));
+      else selected.delete(Number(target.value));
+      showCount();
+    };
+    $("membersForm").onsubmit = run(async event => {
+      event.preventDefault();
+      const course = selectedClass(), ids = [...selected];
+      if (!ids.length) throw new Error("Chọn sinh viên cần ghi danh.");
+      $("memberChoices").inert = $("memberSearch").disabled = true;
+      try {
+        await json("POST", `/classes/${course.id}/enrollments`, ids);
+      } finally {
+        $("memberChoices").inert = $("memberSearch").disabled = false;
+      }
+      $("membersDialog").close();
+      changeClass();
+      await reloadStudents();
+      notify(`Đã ghi danh ${ids.length} sinh viên vào lớp ${course.code}.`);
+    });
   }
   async function reloadStudents() {
     students = await getFaces();
@@ -305,6 +404,7 @@
         .join("");
     await reloadStudents();
     initStudentImport();
+    initRosters();
     $("studentSearch").addEventListener("input", renderStudents);
     $("studentFilter").addEventListener("change", renderStudents);
     $("newStudent").addEventListener("click", () => {
@@ -317,6 +417,17 @@
       run(async (event) => {
         const edit = event.target.closest("[data-edit]");
         const del = event.target.closest("[data-delete]");
+        const remove = event.target.closest("[data-remove]");
+        if (remove) {
+          const course = selectedClass(), item = students.find(s => s.id === Number(remove.dataset.remove));
+          if (!course || !item || !confirm(
+            `Gỡ ${item.student_code} · ${item.full_name} khỏi lớp ${course.code}? Hồ sơ, Face ID và kết quả các buổi đã đóng vẫn được giữ.`
+          )) return;
+          await api(`/classes/${course.id}/enrollments/${item.id}`, { method: "DELETE" });
+          await reloadStudents();
+          notify(`Đã gỡ ${item.student_code} khỏi lớp ${course.code}.`);
+          return;
+        }
         if (edit) {
           const item = students.find((x) => x.id === Number(edit.dataset.edit));
           if (!item) return;
@@ -759,7 +870,7 @@
     } else if (!student.class_codes?.length) {
       status.textContent = "Sinh viên chưa ghi danh vào lớp học nào; Face ID sẽ chưa dùng được để điểm danh.";
     } else if (class_ && !student.class_codes.includes(class_.code)) {
-      status.textContent = `Face ID đã lưu nhưng ${student.student_code} chưa thuộc lớp ${class_.code}. Bấm “Ghi danh vào lớp”.`;
+      status.textContent = `${student.student_code} chưa thuộc lớp ${class_.code}. Bấm “Ghi danh vào lớp”.`;
     } else {
       status.textContent = `Đã ghi danh: ${student.class_codes.join(", ")}. Chọn đúng buổi của lớp này khi điểm danh.`;
     }
@@ -971,6 +1082,14 @@
             `<option value="${x.id}">${esc(x.code)} · ${esc(x.name)}</option>`,
         )
         .join("");
+    const initialClass = new URLSearchParams(location.search).get("class_id");
+    if (classList.some(c => String(c.id) === initialClass)) $("sessionClass").value = initialClass;
+    function updateRosterLink() {
+      const id = $("sessionClass").value;
+      $("manageRoster").href = id ? `/demo/students?class_id=${id}` : "/demo/students";
+    }
+    $("sessionClass").addEventListener("change", updateRosterLink);
+    updateRosterLink();
     const setDefault = () => {
       const date = new Date();
       date.setHours($("period").value === "morning" ? 7 : 13, 0, 0, 0);
@@ -1172,6 +1291,9 @@
   function renderBoard(board) {
     latestBoard = board;
     const rows = board.rows;
+    if (activeSession) {
+      $("sessionSubtitle").textContent = `${activeSession.class_code} · ${activeSession.class_name} · Sĩ số ${rows.length}${activeSession.status === "closed" ? " · Đã đóng" : ""}`;
+    }
     const closedPending = activeSession?.status === "closed" && rows.some(row => row.status === "pending");
     $("closedRosterHint").hidden = !closedPending;
     $("closedRosterHint").textContent = closedPending
@@ -1213,7 +1335,12 @@
     try {
       const result = await api(`/sessions/${sessionId}/face-readiness`);
       if (activeSession?.session_id !== sessionId) return;
-      if (!result.engine_ready) {
+      if (result.total === 0) {
+        const link = document.createElement("a");
+        link.href = `/demo/students?class_id=${activeSession.class_id}`;
+        link.textContent = "Quản lý thành viên lớp";
+        hint.replaceChildren(document.createTextNode("Lớp chưa có sinh viên được ghi danh. "), link);
+      } else if (!result.engine_ready) {
         hint.textContent = "Engine Face ID chưa sẵn sàng. Vẫn có thể điểm danh thủ công.";
       } else if (result.ready < result.total) {
         hint.replaceChildren(document.createTextNode(`Lớp ${activeSession.class_code}: ${result.ready}/${result.total} sinh viên có Face ID hợp lệ. Face ID chỉ nhận sinh viên đã ghi danh đúng lớp. `));
@@ -1222,7 +1349,7 @@
         link.textContent = "Kiểm tra Face ID và ghi danh vào lớp";
         hint.append(link, document.createTextNode("; vẫn có thể điểm danh thủ công."));
       } else {
-        hint.textContent = result.total ? `Đã sẵn sàng: ${result.ready}/${result.total} sinh viên có Face ID hợp lệ.` : "Lớp chưa có sinh viên được ghi danh.";
+        hint.textContent = `Đã sẵn sàng: ${result.ready}/${result.total} sinh viên có Face ID hợp lệ.`;
       }
     } catch (_) {
       if (activeSession?.session_id === sessionId) hint.textContent = "Chưa kiểm tra được Face ID của lớp. Có thể thử lại hoặc điểm danh thủ công.";
@@ -1277,11 +1404,10 @@
     $("activeSession").value = String(id);
     $("policyStart").value = localInput(activeSession.expected_start_time);
     $("policyGrace").value = activeSession.late_grace_minutes;
-    $("sessionSubtitle").textContent =
-      `${activeSession.class_code} · ${activeSession.class_name}${closed ? " · Đã đóng (có thể xem, xuất và điều chỉnh thủ công)" : ""}`;
+    $("sessionSubtitle").textContent = `${selected.class_code} · ${selected.class_name}`;
     if (!closed) refreshReadiness(activeSession.session_id);
     await refreshBoard();
-    history.replaceState(null, "", `/demo/attendance?session=${id}`);
+    if (epoch === selectionEpoch) history.replaceState(null, "", `/demo/attendance?session=${id}`);
   }
   function handleCameraLoss(stream) {
     if (stream !== scanStream) return;
@@ -1508,7 +1634,7 @@
           $("scanBadge").className = "badge open";
         } finally {
           scanStarting = false;
-          $("scanToggle").disabled = false;
+          $("scanToggle").disabled = !activeSession || activeSession.status === "closed";
         }
       }),
     );
@@ -1520,7 +1646,8 @@
       "click",
       run(async () => {
         if (!activeSession) throw new Error("Chọn buổi điểm danh.");
-        const path = `/reports/attendance.csv?session_id=${activeSession.session_id}`;
+        const sessionId = activeSession.session_id;
+        const path = `/reports/attendance.csv?session_id=${sessionId}`;
         const response = await fetch(path, {
           headers: { Authorization: `Bearer ${account.access_token}` },
         });
@@ -1528,7 +1655,7 @@
         const url = URL.createObjectURL(await response.blob());
         const link = document.createElement("a");
         link.href = url;
-        link.download = `attendance-${activeSession.session_id}.csv`;
+        link.download = `attendance-${sessionId}.csv`;
         link.click();
         setTimeout(() => URL.revokeObjectURL(url), 1000);
       }),
