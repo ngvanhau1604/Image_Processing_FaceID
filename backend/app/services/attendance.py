@@ -61,6 +61,7 @@ def create_recognition_event(
     *,
     session_id: int,
     payload: RecognitionEventCreate,
+    pad_status: str | None = None,
 ) -> tuple[RecognitionEvent, AttendanceRecord | None]:
     class_session = _get_open_session(db, session_id)
 
@@ -100,6 +101,9 @@ def create_recognition_event(
             event.decision = RecognitionDecision.LOW_CONFIDENCE.value
         else:
             attendance = _create_auto_attendance(db, event)
+            if pad_status is not None and attendance is not None:
+                write_audit(db, actor_user_id=None, action="attendance.pad", entity_type="recognition_event",
+                            entity_id=event.id, after={"pad_status": pad_status})
 
     try:
         db.commit()

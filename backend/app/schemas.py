@@ -294,6 +294,8 @@ class StreamScanRequest(BaseModel):
 
 class StreamFaceResult(FrameScanResponse):
     track_id: str
+    pad_status: str = "idle"
+    pad_remaining_ms: int = 0
     confirmation_hits: int = 0
     confirmation_required: int = 3
 

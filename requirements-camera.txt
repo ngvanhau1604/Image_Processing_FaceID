@@ -1,3 +1,4 @@
 opencv-python>=4.12.0.88,<5.0.0
 numpy>=2.2.6
 requests>=2.32.5
+onnxruntime>=1.20,<2

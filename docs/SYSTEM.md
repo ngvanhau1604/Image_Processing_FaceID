@@ -12,10 +12,11 @@ AttendAI là bản demo điểm danh sinh viên bằng khuôn mặt chạy local
 quản lý sinh viên, lớp, sự đồng ý và buổi học; đăng ký Face ID năm góc qua camera;
 quét nhiều khuôn mặt trong cùng khung; xem/sửa kết quả và xuất báo cáo. Bản demo
 có web, desktop và camera worker; web là luồng được mô tả chi tiết dưới đây.
-Web hiện dành cho admin; teacher/user có phân quyền API và client phù hợp,
-chưa có web riêng đầy đủ. Tạo lớp/tài khoản mới chưa có form web chuyên biệt.
+Admin quản trị sinh viên và lớp, giảng viên quản lý buổi và quét lớp được giao,
+thiết bị chỉ có giao diện quét. API kiểm tra quyền độc lập với điều hướng web.
 
-Hệ thống **không kiểm tra liveness/PAD**: không thể tuyên bố chống ảnh in, video
+Máy chủ chạy [PAD thụ động](STREAM_RECOGNITION.md) với thời hạn mặc định 3 giây.
+Khi hết hạn vẫn cho phép danh tính đủ điều kiện. Hệ thống chưa bảo đảm phát hiện ảnh in, video
 phát lại hoặc camera ảo. Không nhận diện/điểm danh giảng viên bằng khuôn mặt.
 Không có bằng chứng nghiệm thu độ chính xác trên tập người thật trong repository;
 các kết quả thử nhỏ phải được ghi kèm điều kiện và giới hạn mẫu.
@@ -105,13 +106,15 @@ trước khi hủy, mẫu tạm có thể còn trong DB đến lần xử lý ti
    theo mặc định, các box vượt ngân sách được luân phiên xử lý ở frame sau.
 3. Dlib trích embedding 128D. Gallery chỉ gồm sinh viên thuộc lớp, chưa xóa,
    còn đồng ý và có đủ năm góc cùng `model_version`. Mỗi người dùng khoảng cách
-   Euclidean nhỏ nhất đến các template của họ; kiểm tra ngưỡng mặc định 0,52 và
-   khoảng cách tới ứng viên thứ hai qua margin 0,04.
+   Euclidean nhỏ nhất đến các template của họ; ngưỡng mặc định 0,48, khoảng cách tới ứng viên thứ hai
+   tối thiểu 0,06 và ít nhất hai góc trong khoảng 0,52.
 4. Tracker ghép box dựa trên IoU, dự đoán chuyển động và embedding, rồi yêu cầu
    các lần so khớp mới cho từng track. Mặc định ba lần, cách nhau tối thiểu 0,25 s,
    kéo dài tối thiểu 0,5 s, cửa sổ 30 s; quá 10 s không quan sát phải xác nhận lại.
    Các số này là cấu hình, không chứng minh xác suất nhận sai.
-5. Với nhận diện đã xác nhận, server tạo sự kiện và bản ghi điểm danh theo quy tắc
+5. MiniFASNet chạy nền. Khi phát hiện giả mạo, máy chủ chặn lượt. Khi đã xác nhận
+   danh tính và PAD kết luận người thật hoặc hết hạn mà chưa kết luận,
+   server tạo sự kiện và bản ghi điểm danh theo quy tắc
    trùng; có thể lưu crop ảnh minh chứng. Giao diện hiển thị khung xanh + tên khi
    đã có bản ghi, khung vàng khi chờ và tiếp tục xử lý người khác. Kiểm tra thay
    đổi pixel chỉ ẩn overlay cũ, không xác nhận danh tính hay chống giả mạo.
@@ -132,10 +135,11 @@ Mặc định trong [config.py](../backend/app/config.py) và
 | Cấu hình | Mặc định | Ý nghĩa |
 | --- | --- | --- |
 | PREPROCESSING_MODE / VERSION | enforce / v3 | Cùng profile khi đăng ký và nhận diện. |
-| FACE_DETECTION_BACKEND | hog | YuNet/hybrid là lựa chọn sau khi tải model riêng. |
+| FACE_DETECTION_BACKEND | yunet | HOG dự phòng nếu thiếu model hoặc không thấy mặt. |
+| PAD_TIMEOUT_SECONDS | 3 | Thời hạn chờ kết luận mặt sống. |
 | PREPROCESSING_V2_ALIGN_EYES / DENOISE_METHOD | false / off | Giữ căn chip nội bộ dlib, không lọc sạch ảnh mặc định. |
 | ENROLLMENT_NUM_JITTERS | 1 | Số lần jitter khi trích mẫu, không phải số góc. |
-| FACE_DISTANCE_THRESHOLD / MARGIN | 0,52 / 0,04 | Khoảng cách tốt nhất và độ cách biệt với người thứ hai. |
+| FACE_DISTANCE_THRESHOLD / MARGIN | 0,48 / 0,06 | Khoảng cách tốt nhất và độ cách biệt với người thứ hai. |
 | ATTENDANCE_MIN_HITS | 3 | Ba lần khớp mới trong track. |
 | STREAM_CONFIRMATION_WINDOW_SECONDS / MAX_OBSERVATION_GAP_SECONDS | 30 / 10 | Cửa sổ bằng chứng và gián đoạn tối đa. |
 | STREAM_MAX_FACES_PER_FRAME | 8 | Giới hạn encode mỗi frame; không phải FPS hoặc số người nghiệm thu. |
@@ -143,7 +147,7 @@ Mặc định trong [config.py](../backend/app/config.py) và
 
 V3 là tên profile tiền xử lý; OpenAPI vẫn có phiên bản ứng dụng `1.0.0-demo`.
 
-Detector HOG là mặc định; `hybrid`/`yunet` là lựa chọn nếu có model YuNet. Chất
+YuNet là mặc định, có thể đổi sang `hybrid` hoặc `hog`. Chất
 lượng kiểm tra kích thước tối thiểu 80 px, độ sáng và phương sai Laplacian; v2 đo
 thêm tương phản, vùng tối/cháy, gradient và chỉ số nhiễu. Các ngưỡng là heuristic,
 cần thử trên camera đích. Xem [quality.py](../ai_pipeline/quality.py).

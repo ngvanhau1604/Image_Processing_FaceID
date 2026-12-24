@@ -157,10 +157,18 @@ def test_face_scan_records_each_student_once_per_session(monkeypatch):
 
     monkeypatch.setattr("backend.app.api.build_default_recognizer", FakeRecognizer)
     monkeypatch.setattr("backend.app.api._save_attendance_evidence", lambda *_args, **_kwargs: None)
-    image = base64.b64encode(b"frame").decode()
-    first = scan_frame(session.id, FrameScanRequest(image_base64=image, idempotency_key="first"), teacher, db)
-    second = scan_frame(session.id, FrameScanRequest(image_base64=image, idempotency_key="second"), teacher, db)
-
+    from concurrent.futures import Future
+    from backend.app.services.stream_recognition import stream_states
+    stream_states.cache_clear()
+    job = Future()
+    job.set_result("live")
+    monkeypatch.setattr("ai_pipeline.liveness.submit_check", lambda *_: job)
+    monkeypatch.setattr("backend.app.services.stream_recognition.monotonic", iter(range(10, 16)).__next__)
+    def scan(i):
+        image = base64.b64encode(f"frame-{i}".encode()).decode()
+        return scan_frame(session.id, FrameScanRequest(image_base64=image), teacher, db)
+    assert scan(0).decision == scan(1).decision == "low_confidence"
+    first, second = scan(2), scan(3)
     assert first.decision == second.decision == "recognized"
     assert first.already_recorded is False
     assert second.already_recorded is True
@@ -371,7 +379,7 @@ def api_context(monkeypatch):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
     from sqlalchemy.pool import StaticPool
-    from backend.app.api import router, _camera_confirmations
+    from backend.app.api import router
     from backend.app.config import Settings
     from backend.app.database import get_db
 
@@ -388,6 +396,12 @@ def api_context(monkeypatch):
 
     from backend.app.security import issue_session
     credentials = issue_session(db, teacher)
+    from concurrent.futures import Future
+    def live(*_):
+        future = Future()
+        future.set_result("live")
+        return future
+    monkeypatch.setattr("ai_pipeline.liveness.submit_check", live)
     clock = [100.0]
 
     def tick():
@@ -416,7 +430,6 @@ def api_context(monkeypatch):
     app = FastAPI()
     app.include_router(router)
     app.dependency_overrides[get_db] = lambda: db
-    _camera_confirmations.cache_clear()
     from backend.app.services.stream_recognition import stream_states
     stream_states.cache_clear()
     with TestClient(app) as client:
@@ -424,7 +437,6 @@ def api_context(monkeypatch):
         yield client, db, teacher, student, class_, session, settings, recognizer
     db.close()
     engine.dispose()
-    _camera_confirmations.cache_clear()
     stream_states.cache_clear()
 
 
@@ -458,7 +470,10 @@ def test_policy_offset_is_normalized_to_utc_and_lateness_is_unchanged_on_roundtr
 def test_face_readiness_uses_enrolled_consented_students_and_current_model(api_context):
     client, db, _, student, _, session, _, _ = api_context
     url = f"/sessions/{session.id}/face-readiness"
-    assert client.get(url).json() == {"ready": 0, "total": 1, "engine_ready": True}
+    status = client.get(url).json()
+    assert isinstance(status.pop("pad_ready"), bool)
+    assert status.pop("pad_timeout") == 3
+    assert status == {"ready": 0, "total": 1, "engine_ready": True}
     add_pose_templates(db, student, version="old-model")
     assert client.get(url).json()["ready"] == 0
     add_pose_templates(db, student)
@@ -508,16 +523,16 @@ def test_faceid_requires_class_enrollment_even_when_student_has_all_five_poses(a
     db.commit()
     other_session = open_session(db, class_id=other_class.id, opened_by=teacher.id)
     add_pose_templates(db, student)
-    assert client.get(f"/sessions/{other_session.id}/face-readiness").json() == {
+    assert client.get(f"/sessions/{other_session.id}/face-readiness").json().items() >= {
         "ready": 0, "total": 0, "engine_ready": True,
-    }
+    }.items()
     summary = list_students_with_faces(teacher, db)[0].model_dump()
     assert summary["enrollment_complete"] is True
     assert summary["class_codes"] == ["C001"]
     assert client.post(f"/classes/{other_class.id}/enrollments/{student.id}").status_code == 204
-    assert client.get(f"/sessions/{other_session.id}/face-readiness").json() == {
+    assert client.get(f"/sessions/{other_session.id}/face-readiness").json().items() >= {
         "ready": 1, "total": 1, "engine_ready": True,
-    }
+    }.items()
 
 
 def test_camera_routes_require_camera_token(api_context):
@@ -561,19 +576,22 @@ def test_both_scan_routes_hide_identity_and_write_nothing_after_source_rejection
     assert db.scalar(select(AttendanceRecord)) is None
 
 
-def test_camera_dry_run_confirms_without_writes_and_real_scan_records_once(api_context):
+def test_camera_dry_run_does_not_contribute_votes_to_real_scan(api_context):
     client, db, _, student, _, session, _, _ = api_context
     add_pose_templates(db, student)
     headers = {"X-Camera-Token": "test-camera-token"}
     url = f"/sessions/{session.id}/camera-scan-frame"
     body = {"image_base64": base64.b64encode(b"frame").decode(), "idempotency_key": "camera-test"}
-    for index in range(3):
-        result = client.post(url, params={"dry_run": "true", "stream_id": "one"}, headers=headers, json=body).json()
-        assert result["decision"] == ("recognized" if index == 2 else "low_confidence")
-    assert db.scalar(select(RecognitionEvent)) is None
-    assert db.scalar(select(AttendanceRecord)) is None
-    result = client.post(url, params={"stream_id": "one"}, headers=headers, json=body).json()
-    assert result["decision"] == "recognized" and result["attendance"] is not None
+    for dry in ("true", "false"):
+        for index in range(3):
+            body["image_base64"] = base64.b64encode(f"frame-{index}".encode()).decode()
+            result = client.post(url, params={"dry_run": dry, "stream_id": "one"}, headers=headers, json=body).json()
+            assert result["decision"] == ("recognized" if index == 2 else "low_confidence")
+        if dry == "true":
+            assert db.scalar(select(RecognitionEvent)) is None
+            assert db.scalar(select(AttendanceRecord)) is None
+    assert result["attendance"] is not None
+    body["image_base64"] = "bmV4dA=="
     again = client.post(url, params={"stream_id": "one"}, headers=headers, json=body).json()
     assert again["already_recorded"] is True
     assert len(db.scalars(select(AttendanceRecord)).all()) == 1
@@ -608,7 +626,7 @@ def test_reenrollment_keeps_previous_templates_until_five_new_poses_are_saved(ap
     assert client.post(scan_url, json=body).status_code == 409
     body["enrollment_id"] = new_id
     for index, pose in enumerate(("front", "left", "right", "up", "down")):
-        recognizer.result = EmbeddingResult(True, np.full(128, index + 1, np.float32),
+        recognizer.result = EmbeddingResult(True, np.full(128, 0.01 * (index + 1), np.float32),
                                             pose=PoseResult(pose, 0, 0), face_box=(10, 20, 90, 100))
         body["target_pose"] = pose
         if index == 4:
@@ -672,18 +690,19 @@ def test_mixed_preprocessing_versions_cannot_complete_enrollment_or_reach_worker
 
 
 @pytest.mark.parametrize("legacy_fields", [{}, {"challenge_id": "obsolete", "step_token": "obsolete", "sequence": 0}])
-def test_web_scan_records_without_challenge_pose_or_pad(api_context, legacy_fields):
+def test_single_face_api_also_requires_fresh_frames_and_passive_check(api_context, legacy_fields):
     client, db, teacher, student, _, session, _, recognizer = api_context
     assert recognizer.result.pose is None and recognizer.result.diagnostics is None
     add_pose_templates(db, student)
-    response = client.post(f"/sessions/{session.id}/scan-frame", headers={"Authorization": client.headers["Authorization"]},
-                           json={"image_base64": base64.b64encode(b"frame").decode(), **legacy_fields})
-    assert response.status_code == 200
-    result = response.json()
+    url = f"/sessions/{session.id}/scan-frame"
+    def post(index):
+        return client.post(url, json={"image_base64": base64.b64encode(f"frame-{index}".encode()).decode(), **legacy_fields})
+    assert post(0).json()["decision"] == "low_confidence"
+    assert post(0).status_code == 409
+    assert post(1).json()["attendance"] is None
+    result = post(2).json()
     assert result["decision"] == "recognized" and result["attendance"] is not None
-    assert "liveness" not in result
-    again = client.post(f"/sessions/{session.id}/scan-frame", headers={"Authorization": client.headers["Authorization"]},
-                        json={"image_base64": base64.b64encode(b"frame").decode()}).json()
+    again = post(3).json()
     assert again["already_recorded"] is True
     assert len(db.scalars(select(RecognitionEvent)).all()) == 1
 
@@ -933,3 +952,67 @@ def test_unenrolled_face_cannot_finish_confirmation_but_keeps_templates(api_cont
     for frame in (5, 6, 7):
         face = post_stream(api_context, frame).json()["faces"][0]
     assert face["attendance"]["student_id"] == student.id
+
+
+@pytest.mark.parametrize("vote,expected", [("spoof", "spoof"), ("uncertain", "timeout"),
+                                            ("unavailable", "timeout"), ("live", "live")])
+def test_passive_decision_does_not_bypass_identity_or_record_twice(api_context, monkeypatch, vote, expected):
+    from concurrent.futures import Future
+    from backend.app.models import AuditLog
+    import json
+
+    _, db, _, student, _, _, _, recognizer = api_context
+    add_pose_templates(db, student)
+    now = [100.0]
+    monkeypatch.setattr("backend.app.services.stream_recognition.monotonic", lambda: now[0])
+    def submit(*_):
+        future = Future()
+        future.set_result(vote)
+        return future
+    monkeypatch.setattr("ai_pipeline.liveness.submit_check", submit)
+    for index, elapsed in enumerate([0, .3, .65, 2.99, 3, 4]):
+        now[0] = 100 + elapsed
+        face = post_stream(api_context, index).json()["faces"][0]
+        if index < 2 or (expected == "timeout" and elapsed < 3):
+            assert face["decision"] == "pending" and face["student_id"] is None
+            assert not db.scalar(select(AttendanceRecord))
+        elif expected == "spoof":
+            assert face["decision"] == "spoof" and face["full_name"] is None
+            assert not db.scalar(select(AttendanceRecord))
+        else:
+            assert face["pad_status"] == expected and face["attendance"]["student_id"] == student.id
+    events = db.scalars(select(AuditLog).where(AuditLog.action == "attendance.pad")).all()
+    assert [json.loads(e.after_json)["pad_status"] for e in events] == ([] if vote == "spoof" else [expected])
+    recognizer.result = EmbeddingResult(True, np.full(128, .08, np.float32), face_box=(10, 20, 90, 100))
+    now[0] += 4
+    face = post_stream(api_context, 7).json()["faces"][0]
+    assert face["student_id"] is None and face["pad_status"] == "idle"
+
+
+def test_mixed_group_has_separate_passive_checks(api_context, monkeypatch):
+    from concurrent.futures import Future
+    _, db, _, student, _, _, _, recognizer = api_context
+    add_pose_templates(db, student)
+    _, vector = add_stream_student(api_context, 1)
+    def submit(_directory, _frame, box):
+        future = Future()
+        future.set_result("spoof" if box[0] > 100 else "live")
+        return future
+    monkeypatch.setattr("ai_pipeline.liveness.submit_check", submit)
+    recognizer.stream_faces = [recognizer.result, EmbeddingResult(True, vector, face_box=(240, 30, 90, 100))]
+    for index in range(4):
+        faces = post_stream(api_context, index).json()["faces"]
+    assert [f["pad_status"] for f in faces] == ["live", "spoof"]
+    assert [r.student_id for r in db.scalars(select(AttendanceRecord))] == [student.id]
+
+
+def test_inconsistent_enrollment_pose_keeps_previous_draft(api_context):
+    from ai_pipeline.recognition import PoseResult
+    client, _, _, student, _, _, _, recognizer = api_context
+    url = f"/students/{student.id}/face-enrollment"
+    body = {"image_base64": "ZnJhbWU=", "enrollment_id": client.post(url + "/start").json()["enrollment_id"]}
+    for pose, value in (("front", 0), ("left", 1)):
+        recognizer.result = EmbeddingResult(True, np.full(128, value, np.float32), pose=PoseResult(pose, 0, 0))
+        result = client.post(url + "/scan", json={**body, "target_pose": pose}).json()
+        assert result["accepted"] == (pose == "front")
+        assert result["captured_poses"] == ["front"]

@@ -119,7 +119,7 @@ def evaluate(data, recognizer, *, partition="test", threshold=0.52, margin=0.04,
             batch = recognizer.extract_frame_embeddings(raw, max_faces=max_faces, offset=frame_id * max_faces)
             faces = [face for face in batch.faces if face.face_box is not None]
             matches = gallery.match_many([face.embedding if face.accepted else np.empty(0) for face in faces],
-                                         threshold=threshold, margin=margin)
+                                         threshold=threshold, margin=margin, require_support=True)
             observations = [FaceObservation(face.face_box, match.student_id,
                                             processed=face.reason != "Waiting for face processing",
                                             embedding=(face.embedding if face.accepted and face.embedding.shape == (128,)

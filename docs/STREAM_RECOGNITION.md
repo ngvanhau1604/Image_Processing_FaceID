@@ -1,5 +1,26 @@
 # Điểm danh stream nhiều khuôn mặt
 
+## Điều kiện ghi nhận
+
+- Đối sánh dlib 128 chiều trong lớp đã chọn. Mặc định khoảng cách nhỏ nhất ≤ 0,48,
+  cách ứng viên thứ hai ≥ 0,06 và ít nhất hai góc cùng người nằm trong 0,52.
+  Ba lần khớp cách nhau tối thiểu 250 ms, kéo dài ít nhất 500 ms. Mẫu được lưu
+  trong RAM theo luồng, kiểm tra lại quyền, phiên bản và bộ mẫu mỗi ảnh.
+- Từ lần khớp hợp lệ đầu tiên, mỗi khuôn mặt có đồng hồ riêng. Hai mạng MiniFASNet
+  chạy nền trên ảnh gốc ở hai tỉ lệ. Hai lần liên tiếp cả hai mạng cho điểm sống
+  ≥ 0,90 thì cho qua sớm, cả hai ≤ 0,05 hai lần liên tiếp thì chặn lượt đó.
+  Người rời khung hoặc đổi ứng viên phải xây dựng lại bằng chứng.
+- Nếu chưa kết luận (kể cả thiếu mô hình hoặc quá tải), tại ảnh hợp lệ đầu tiên
+  từ mốc PAD_TIMEOUT_SECONDS (mặc định 3 giây) chỉ cho qua khi đủ bằng chứng
+  danh tính. Mốc này không bao gồm thời gian lấy và xử lý ảnh tiếp theo.
+  Quy tắc này có thể bỏ lọt ảnh hoặc video. Chỉ dùng để trình diễn có giám sát.
+- API stream trả pad_status (idle, checking, live, spoof, timeout) và
+  pad_remaining_ms. Khi ghi mới, nhật ký attendance.pad lưu live hoặc timeout
+  theo mã sự kiện. Khung đỏ báo nghi giả mạo, không công bố danh tính.
+- scripts/evaluate_stream.py đo riêng nhận diện và theo dõi. Kiểm thử camera thật
+  phải đo thêm thời gian chờ PAD, số người lạ được ghi nhầm và ảnh/video lọt qua.
+  API nhận sự kiện trực tiếp từ worker tin cậy và điểm danh thủ công là luồng riêng.
+
 ## Trải nghiệm
 
 Bấm “Bắt đầu quét” một lần. Video tiếp tục chạy; A/B/C có thể cùng đứng trước

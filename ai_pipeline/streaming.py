@@ -10,6 +10,7 @@ from uuid import uuid4
 import numpy as np
 
 from ai_pipeline.detection import box_iou
+from ai_pipeline.liveness import PassiveCheck
 
 
 class StaleFrameError(ValueError):
@@ -33,6 +34,7 @@ class FaceConfirmation:
     track_id: str
     hits: int
     confirmed: bool
+    evidence: PassiveCheck | None = None
 
 
 @dataclass
@@ -42,6 +44,7 @@ class _Track:
     candidate: int | None = None
     hits: deque = field(default_factory=deque)
     embedding: np.ndarray | None = None
+    evidence: PassiveCheck | None = None
     velocity: tuple = (0.0, 0.0)
 
 
@@ -139,6 +142,8 @@ class MultiFaceTracker:
                 track.candidate = candidate
                 track.hits.clear()
             if candidate is not None:
+                if not track.hits:
+                    track.evidence = PassiveCheck(now)
                 if not track.hits or now - track.hits[-1] >= self.min_interval_seconds:
                     track.hits.append(now)
                 while len(track.hits) > max(self.min_hits, int(self.window_seconds / self.min_interval_seconds) + 1):
@@ -147,7 +152,8 @@ class MultiFaceTracker:
                     track.embedding = item.embedding.copy()
             confirmations.append(FaceConfirmation(track_id, min(len(track.hits), self.min_hits),
                                                   candidate is not None and len(track.hits) >= self.min_hits
-                                                  and now - track.hits[0] >= self.min_confirmation_seconds))
+                                                  and now - track.hits[0] >= self.min_confirmation_seconds,
+                                                  track.evidence if candidate is not None else None))
         return confirmations
 
 
@@ -158,6 +164,8 @@ class StreamState:
     last_frame_id: int = -1
     dimensions: tuple[int, int] | None = None
     busy: bool = False
+    gallery_key: tuple | None = None
+    gallery: object | None = None
     frame_digests: deque = field(default_factory=lambda: deque(maxlen=128))
 
 

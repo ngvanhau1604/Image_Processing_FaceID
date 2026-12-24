@@ -10,12 +10,15 @@
     sessionStorage.removeItem(accountKey);
     account = null;
   }
+  const home = role => role === "teacher" ? "/demo/sessions" : role === "user" ? "/demo/attendance" : "/demo";
+  const device = account?.role === "user", admin = account?.role === "admin";
+  const allowed = key => admin || key === "attendance" || (account?.role === "teacher" && key === "sessions");
   if (page !== "login" && !account) {
     location.replace("/demo/login");
     return;
   }
-  if (page === "login" && account) {
-    location.replace("/demo");
+  if (account && (page === "login" || !allowed(page))) {
+    location.replace(home(account.role));
     return;
   }
 
@@ -163,10 +166,10 @@
           username,
           password,
         });
-        if (result.role !== "admin")
-          throw new Error("Giao diện demo dành cho tài khoản quản trị.");
+        if (!["admin", "teacher", "user"].includes(result.role)) throw new Error("Vai trò không hợp lệ.");
+        sessionStorage.removeItem("face-attendance-session");
         sessionStorage.setItem(accountKey, JSON.stringify(result));
-        location.assign("/demo");
+        location.assign(home(result.role));
       }),
     );
     return;
@@ -197,7 +200,10 @@
       ],
     },
   ];
+  document.body.dataset.role = account.role;
   const navHtml = navGroups
+    .map(group => ({ ...group, items: group.items.filter(([key]) => allowed(key)) }))
+    .filter(group => group.items.length)
     .map((group) => {
       const items = group.items
         .map(
@@ -211,13 +217,14 @@
     .join("");
   $("shell").insertAdjacentHTML(
     "afterbegin",
-    `<aside class="sidebar" id="sidebar"><a class="brand" href="/demo"><span class="brand-mark">FA</span><span><strong>Face Attendance</strong><small>Hệ thống điểm danh</small></span></a><button class="mobile-menu" id="menuToggle" aria-label="Mở menu" aria-expanded="false" aria-controls="sideNav">☰</button><nav class="side-nav" id="sideNav" aria-label="Điều hướng chính">${navHtml}</nav><div class="side-bottom"><small>Đang đăng nhập</small><strong>${esc(account.full_name)}</strong><button class="logout" id="logout">Đăng xuất</button></div></aside>`,
+    `<aside class="sidebar" id="sidebar"><a class="brand" href="${home(account.role)}"><span class="brand-mark">FA</span><span><strong>Face Attendance</strong><small>Hệ thống điểm danh</small></span></a><button class="mobile-menu" id="menuToggle" aria-label="Mở menu" aria-expanded="false" aria-controls="sideNav">☰</button><nav class="side-nav" id="sideNav" aria-label="Điều hướng chính">${navHtml}</nav><div class="side-bottom"><small>Đang đăng nhập</small><strong>${esc(account.full_name)}</strong><button class="logout" id="logout">Đăng xuất</button></div></aside>`,
   );
   $("topbar").className = "topbar";
   $("topbar").innerHTML =
-    `<span class="crumb">Face Attendance &nbsp;/&nbsp; <strong>${labels[page]}</strong></span><span class="system-pill">Hệ thống nội bộ</span>`;
+    `<span class="crumb">Face Attendance &nbsp;/&nbsp; <strong>${labels[page]}</strong></span><span class="system-pill">${admin ? "Quản trị viên" : device ? "Thiết bị điểm danh" : "Giảng viên"}</span>`;
   $("logout").addEventListener("click", run(async () => {
     await json("POST", "/auth/logout", {});
+    sessionStorage.removeItem("face-attendance-session");
     sessionStorage.removeItem(`student-filters-${account.user_id}`);
     sessionStorage.removeItem(accountKey);
     location.assign("/demo/login");
@@ -853,10 +860,14 @@
     $("poseList").innerHTML = poses
       .map(
         (pose, index) =>
-          `<span class="pose-step ${index < enrollIndex ? "done" : index === enrollIndex ? "active" : ""}" title="${pose.title}" aria-label="${pose.title}: ${index < enrollIndex ? "đã quét" : index === enrollIndex ? "đang quét" : "chưa quét"}">${index < enrollIndex ? "✓" : index + 1}</span>`,
+          `<span class="pose-step ${index < enrollIndex ? "done" : index === enrollIndex ? "active" : ""}" title="${pose.title}" aria-label="${pose.title}: ${index < enrollIndex ? "đã quét" : index === enrollIndex ? "đang quét" : "chưa quét"}">${index < enrollIndex ? "✓" : ["●", "←", "→", "↑", "↓"][index]}</span>`,
       )
       .join("");
+    $("progressBar").parentElement.setAttribute("role", "progressbar");
+    $("progressBar").parentElement.setAttribute("aria-label", "Tiến độ đăng ký Face ID");
+    $("progressBar").parentElement.setAttribute("aria-valuenow", String(Math.min(enrollIndex, 5) * 20));
     $("progressBar").style.width = `${Math.min(enrollIndex, 5) * 20}%`;
+    $("poseList").setAttribute("aria-label", "Đã quét " + Math.min(enrollIndex, 5) + " trên 5 góc");
     const current = poses[enrollIndex];
     const title = current?.title || "Đăng ký hoàn tất";
     const feedback =
@@ -1076,8 +1087,12 @@
   }
   function frameBlob(video, canvas) {
     if (!video.videoWidth) throw new Error("Camera chưa sẵn sàng.");
-    canvas.width = video.videoWidth;
-    canvas.height = video.videoHeight;
+    const scale = Math.min(1, 960 / Math.max(video.videoWidth, video.videoHeight));
+    const width = Math.round(video.videoWidth * scale), height = Math.round(video.videoHeight * scale);
+    if (canvas.width !== width || canvas.height !== height) {
+      canvas.width = width;
+      canvas.height = height;
+    }
     canvas.getContext("2d").drawImage(video, 0, 0, canvas.width, canvas.height);
     return new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.88));
   }
@@ -1119,7 +1134,7 @@
           renderEnrollment("Đã tắt camera. Mẫu Face ID đã hoàn tất vẫn được giữ.");
         } else {
           await startFaceCamera();
-          notify("Camera đã bật.");
+          renderScanFeedback("Camera đã bật. Bấm Bắt đầu quét để điểm danh.");
         }
       }),
     );
@@ -1342,7 +1357,10 @@
     if (changed && repaint) renderScanFaces(lastScanResult);
   }
   function renderScanFeedback(message) {
-    if ($("scanFeedback")) $("scanFeedback").textContent = message;
+    if ($("scanFeedback")) {
+      $("scanFeedback").textContent = message;
+      $("scanFeedback").dataset.state = "idle";
+    }
   }
   function clearScanFaces() {
     clearTimeout(overlayTimer);
@@ -1407,13 +1425,19 @@
       Object.assign(box.style, { left: `${left}px`, top: `${top}px`, width: `${width * scale}px`, height: `${height * scale}px` });
       const recognized = face.decision === "recognized" && face.attendance && face.full_name && face.live_valid !== false;
       box.classList.toggle("recognized", Boolean(recognized));
+      box.classList.toggle("blocked", face.decision === "spoof");
+      const checking = face.pad_status === "checking" && face.confirmation_hits >= face.confirmation_required;
       const label = box.querySelector(".scan-face-label");
       box.querySelector(".scan-face-name").textContent = recognized ? face.full_name
+        : face.decision === "spoof" ? "Từ chối điểm danh"
+        : checking ? "Kiểm tra mặt sống"
+        : face.decision === "low_confidence" ? "Chưa xác định"
         : face.decision === "pending" && face.confirmation_hits > 0
           ? `Đang xác nhận ${face.confirmation_hits}/${face.confirmation_required}` : "Đang nhận diện";
       box.querySelector(".scan-face-code").textContent = recognized ? face.student_code || "Đã điểm danh"
         : face.live_valid === false ? "Giữ mặt rõ trong camera"
-        : shortFaceHint(face.message);
+        : checking ? "Còn tối đa " + Math.ceil(face.pad_remaining_ms / 1000) + " giây"
+        : face.decision === "spoof" ? "Nghi ảnh hoặc video" : shortFaceHint(face.message);
       box.title = face.message || "";
       label.title = recognized ? face.full_name : face.message || "";
       labels.push({ box, label, left, top, width: width * scale, center: left + width * scale / 2 });
@@ -1436,6 +1460,8 @@
     clearTimeout(scanTimer);
     scanTimer = null;
     scanActive = false;
+    $("scanLatency").textContent = "";
+    enrollmentAudio.stop();
     scanEpoch += 1;
     scanAbort?.abort();
     scanAbort = null;
@@ -1445,7 +1471,7 @@
     clearScanFaces();
     if ($("scanToggle")) $("scanToggle").textContent = "Bắt đầu quét";
     if ($("scanBadge")) {
-      $("scanBadge").textContent = "Đã dừng";
+      $("scanBadge").textContent = scanStream ? "Đã dừng" : "Chưa quét";
       $("scanBadge").className = "badge pending";
     }
     renderScanFeedback(scanStream ? "Đã dừng quét. Camera vẫn bật; bấm Tắt camera nếu không dùng." : "Đã dừng quét và camera đang tắt.");
@@ -1497,11 +1523,16 @@
     try {
       const result = await api(`/sessions/${sessionId}/face-readiness`);
       if (activeSession?.session_id !== sessionId) return;
+      hint.classList.toggle("ready", Boolean(result.engine_ready && result.total && result.ready === result.total));
+      $("padInfo").textContent = result.pad_ready === false
+        ? "Thiếu mô hình kiểm tra mặt sống · chỉ đối chiếu danh tính sau " + result.pad_timeout + " giây"
+        : result.pad_ready ? "Kiểm tra mặt sống · tối đa " + result.pad_timeout + " giây" : "";
+      $("padInfo").classList.toggle("warning", result.pad_ready === false);
       if (result.total === 0) {
         const link = document.createElement("a");
         link.href = `/demo/students?class_id=${activeSession.class_id}`;
         link.textContent = "Quản lý thành viên lớp";
-        hint.replaceChildren(document.createTextNode("Lớp chưa có sinh viên được ghi danh. "), link);
+        hint.replaceChildren(document.createTextNode("Lớp chưa có sinh viên được ghi danh. "), ...(admin ? [link] : []));
       } else if (!result.engine_ready) {
         hint.textContent = "Engine Face ID chưa sẵn sàng. Vẫn có thể điểm danh thủ công.";
       } else if (result.ready < result.total) {
@@ -1509,7 +1540,7 @@
         const link = document.createElement("a");
         link.href = `/demo/faces?class=${encodeURIComponent(activeSession.class_code)}`;
         link.textContent = "Kiểm tra Face ID và ghi danh vào lớp";
-        hint.append(link, document.createTextNode("; vẫn có thể điểm danh thủ công."));
+        if (admin) hint.append(link, document.createTextNode("; vẫn có thể điểm danh thủ công."));
       } else {
         hint.textContent = `Đã sẵn sàng: ${result.ready}/${result.total} sinh viên có Face ID hợp lệ.`;
       }
@@ -1524,6 +1555,9 @@
     $("scanLog").innerHTML = '<li class="muted">Chưa có lượt quét trong phiên này.</li>';
     ["countPresent", "countLate", "countPending", "countAbsent"].forEach(id => { $(id).textContent = "—"; });
     $("sessionSubtitle").textContent = "Chọn buổi để xem thống kê.";
+    $("idleHint").textContent = "Chọn buổi để bắt đầu quét";
+    $("faceReadiness").classList.remove("ready");
+    $("padInfo").textContent = "";
     $("faceReadiness").hidden = true;
     $("closedRosterHint").hidden = true;
     $("attendanceLayout").classList.remove("closed-session");
@@ -1543,6 +1577,7 @@
     const selected = items.find((x) => x.session_id === Number(id)) || await api(`/sessions/${Number(id)}`);
     if (epoch !== selectionEpoch) return;
     activeSession = selected;
+    $("idleHint").textContent = "Bấm Bắt đầu quét để bật camera và điểm danh";
     const closed = selected.status === "closed";
     $("attendanceLayout").classList.toggle("closed-session", closed);
     $("scanActivity").hidden = closed;
@@ -1560,6 +1595,7 @@
       scanStream.getTracks().forEach(track => track.stop());
       scanStream = null;
       $("scanVideo").srcObject = null;
+      $("cameraIdle").hidden = false;
       $("scanCamera").textContent = "Bật camera";
     }
     sessionStorage.setItem("face-attendance-session", String(id));
@@ -1577,12 +1613,14 @@
     stopScan();
     scanStream = null;
     $("scanVideo").srcObject = null;
+    $("cameraIdle").hidden = false;
     $("scanCamera").textContent = "Bật camera";
     renderScanFeedback("Camera đã ngắt kết nối. Vui lòng bật lại camera để tiếp tục.");
   }
   async function startScanCamera() {
     const stream = await openCamera("scanVideo");
     scanStream = stream;
+    $("cameraIdle").hidden = true;
     $("scanCamera").textContent = "Tắt camera";
     stream.getVideoTracks().forEach(track => track.addEventListener("ended", () => {
       handleCameraLoss(stream);
@@ -1632,7 +1670,16 @@
       if (!scanActive || scanEpoch !== epoch || activeSession?.session_id !== sessionId || result.frame_id !== frameId) return;
       scanErrors = 0;
       delay = Math.max(50, Math.min(1000, result.next_frame_delay_ms || 100));
-      renderScanFeedback(result.message);
+      const faces = result.faces || [];
+      const saved = faces.filter(face => face.decision === "recognized" && face.attendance);
+      const blocked = faces.some(face => face.decision === "spoof");
+      const waiting = faces.find(face => face.pad_status === "checking" && face.confirmation_hits >= face.confirmation_required);
+      renderScanFeedback(blocked ? "Nghi ngờ ảnh hoặc video. Hãy đứng trực tiếp trước camera."
+        : waiting ? "Đang kiểm tra khuôn mặt sống · còn tối đa " + Math.ceil(waiting.pad_remaining_ms / 1000) + " giây"
+        : saved.length === 1 && faces.length === 1 ? (saved[0].already_recorded ? "Đã điểm danh trong buổi này" : "Điểm danh thành công")
+        : result.message);
+      $("scanFeedback").dataset.state = blocked ? "blocked" : waiting ? "waiting" : saved.length ? "saved" : "idle";
+      $("scanLatency").textContent = Number.isFinite(result.processing_ms) ? Math.round(result.processing_ms) + " ms / ảnh" : "";
       lastScanResult = result;
       analyzedPixels = streamPixels($("scanCanvas"));
       auditLiveFaces(false);
@@ -1651,7 +1698,9 @@
         loggedAttendances.add(key);
         recorded = true;
         if (log.querySelector(".muted")) log.innerHTML = "";
-        const message = `${face.student_code} · ${face.full_name}: ${face.message}`;
+        const note = face.pad_status === "timeout" && !face.already_recorded ? " · Chưa xác định mặt sống" : "";
+        const message = `${face.student_code} · ${face.full_name}: ${face.message}${note}`;
+        if (!face.already_recorded && $("scanSound").checked) enrollmentAudio.captured();
         log.insertAdjacentHTML("afterbegin", `<li>${esc(message)}<time>${new Date().toLocaleTimeString("vi-VN")}</time></li>`);
       }
       while (log.children.length > 12) log.lastElementChild.remove();
@@ -1678,6 +1727,24 @@
     }
   }
   async function initAttendance() {
+    $("policyToggle").addEventListener("click", () => {
+      const expanded = document.querySelector(".session-tools").classList.toggle("expanded");
+      $("policyToggle").setAttribute("aria-expanded", String(expanded));
+      $("policyToggle").textContent = expanded ? "Thu gọn quy định" : "Quy định và đóng buổi";
+    });
+    $("scanSound").addEventListener("change", () => {
+      if ($("scanSound").checked) enrollmentAudio.unlock();
+      else enrollmentAudio.stop();
+    });
+    $("focusMode").addEventListener("click", () => {
+      const focus = document.body.classList.toggle("focus-scan");
+      $("focusMode").textContent = focus ? "Thu gọn" : "Phóng to";
+      $("focusMode").setAttribute("aria-pressed", String(focus));
+      if (scanActive) renderScanFaces(lastScanResult);
+    });
+    document.addEventListener("keydown", event => {
+      if (event.key === "Escape" && document.body.classList.contains("focus-scan")) $("focusMode").click();
+    });
     resetAttendanceView();
     renderScanFeedback("Quét liên tục nhiều khuôn mặt. Khung xanh là đã điểm danh; khung vàng tiếp tục chờ.");
     window.addEventListener("resize", () => {
@@ -1700,7 +1767,8 @@
       try { await chooseSession(query); }
       catch (error) { $("activeSession").value = ""; notify(error.message, "error"); }
     }
-    if (!items.length && !activeSession) notify("Chưa có buổi đang mở. Vào Quản lý buổi học để mở buổi mới hoặc xem lịch sử.", "warn");
+    if (!query && items.length === 1) await chooseSession(items[0].session_id);
+    if (!items.length && !activeSession) notify(device ? "Chưa có buổi đang mở cho thiết bị này. Liên hệ giảng viên." : "Chưa có buổi đang mở. Vào Quản lý buổi học để mở buổi mới hoặc xem lịch sử.", "warn");
     $("activeSession").addEventListener(
       "change",
       run(async () => {
@@ -1757,11 +1825,12 @@
           scanStream.getTracks().forEach(track => track.stop());
           scanStream = null;
           $("scanVideo").srcObject = null;
+          $("cameraIdle").hidden = false;
           $("scanCamera").textContent = "Bật camera";
           renderScanFeedback("Đã dừng quét và tắt camera.");
         } else {
           await startScanCamera();
-          notify("Camera đã bật.");
+          renderScanFeedback("Camera đã bật. Bấm Bắt đầu quét để điểm danh.");
         }
       }),
     );
@@ -1779,10 +1848,14 @@
         $("scanToggle").disabled = true;
         const epoch = scanEpoch, sessionId = activeSession.session_id;
         try {
+          if ($("scanSound").checked) enrollmentAudio.unlock();
           if (!scanStream) await startScanCamera();
           if (epoch !== scanEpoch || activeSession?.session_id !== sessionId) return;
           stopScan();
           scanActive = true;
+          if (!document.body.classList.contains("focus-scan")) {
+            $("scanCameraCard").scrollIntoView({block: "center", behavior: "instant"});
+          }
           scanStreamId = crypto.randomUUID();
           scanFrameId = 0;
           lastScanVideoTime = -1;

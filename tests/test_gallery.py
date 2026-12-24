@@ -32,3 +32,13 @@ def test_batch_gallery_rejects_ambiguous_identity_and_handles_empty_gallery():
     empty = CompiledGallery({}, 128)
     assert empty.match_many([], threshold=0.52, margin=0.04) == []
     assert empty.match_many([np.zeros(128)], threshold=0.52, margin=0.04)[0].decision == "unknown"
+
+
+def test_one_accidentally_close_pose_does_not_identify_a_stranger():
+    probe = np.zeros(128)
+    def template(d):
+        return np.array([d] + [0.] * 127)
+    gallery = CompiledGallery({1: [template(d) for d in (.35, .56, .65, .70, .75)]}, 128)
+    assert gallery.match_many([probe], threshold=.48, margin=.06, require_support=True)[0].student_id is None
+    gallery = CompiledGallery({1: [template(d) for d in (.35, .48, .65, .70, .75)]}, 128)
+    assert gallery.match_many([probe], threshold=.48, margin=.06, require_support=True)[0].student_id == 1

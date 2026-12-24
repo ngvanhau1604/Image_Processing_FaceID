@@ -24,8 +24,9 @@
           </div>
           <div id="notice" class="notice" hidden role="status"></div>
           <p id="faceReadiness" class="readiness-hint" role="status" hidden></p>
-          <div class="card card-pad" style="margin-bottom: 20px">
-            <div class="grid cols-3" style="align-items: end">
+          <div class="card card-pad session-tools">
+            <button id="policyToggle" class="btn secondary small" type="button" aria-expanded="false">Quy định và đóng buổi</button>
+            <div class="grid cols-3 session-fields" style="align-items: end">
               <div class="field" style="margin: 0">
                 <label for="activeSession">Buổi điểm danh</label
                 ><select id="activeSession">
@@ -52,25 +53,30 @@
               <div class="card-head">
                 <div>
                   <h2>Camera nhận diện</h2>
-                  <p>
-                    Nhận diện nhiều người liên tục. Người đã có khung xanh có thể rời camera;
-                    những người còn lại tiếp tục chờ trong khung hình.
-                  </p>
+                  <p id="padInfo"></p>
                 </div>
-                <span id="scanBadge" class="badge pending">Chưa quét</span>
+                <div class="actions"><span id="scanBadge" class="badge pending">Chưa quét</span>
+                  <button type="button" class="btn secondary small" id="focusMode" aria-pressed="false">Phóng to</button></div>
+              </div>
+              <div class="actions scan-actions">
+                <button id="scanToggle" class="btn">Bắt đầu quét</button>
+                <button id="scanCamera" class="btn secondary">Bật camera</button>
+                <label class="sound-toggle"><input type="checkbox" id="scanSound"/> Âm báo</label>
+                <small id="scanLatency"></small>
               </div>
               <div class="camera-box attendance-camera" id="attendanceCamera">
+                <div id="cameraIdle"><span class="viewfinder" aria-hidden="true"></span>
+                  <strong>Camera đang tắt</strong>
+                  <span id="idleHint">Chọn buổi để bắt đầu quét</span>
+                </div>
                 <video id="scanVideo" autoplay muted playsinline></video>
                 <div id="scanGuide" class="scan-face-box scan-guide" aria-label="Vùng quét nhiều khuôn mặt" hidden></div>
                 <div id="scanFaces" class="scan-faces" aria-label="Kết quả từng khuôn mặt"></div>
-                <span class="camera-hint">Camera có thể nhận diện nhiều người cùng lúc</span>
+                <span class="camera-hint">Giữ mặt trong khung đến khi thấy viền xanh</span>
               </div>
               <canvas id="scanCanvas" width="640" height="480" hidden></canvas>
               <p id="scanFeedback" class="scan-feedback" role="status" aria-live="polite">Bật quét liên tục. Giữ khuôn mặt đủ rõ cho đến khi khung chuyển xanh.</p>
-              <div class="actions" style="margin-top: 15px">
-                <button id="scanCamera" class="btn secondary">Bật camera</button
-                ><button id="scanToggle" class="btn">Bắt đầu quét</button>
-              </div>
+
             </section>
             <aside class="card card-pad">
               <div class="card-head">

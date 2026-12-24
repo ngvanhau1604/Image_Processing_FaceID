@@ -22,7 +22,7 @@ class CompiledGallery:
         if metric == "cosine" and len(self.matrix):
             self.matrix = self.matrix / np.maximum(np.linalg.norm(self.matrix, axis=1, keepdims=True), 1e-12)
 
-    def match_many(self, embeddings, *, threshold, margin):
+    def match_many(self, embeddings, *, threshold, margin, require_support=False):
         from ai_pipeline.recognition import MatchResult
 
         outcomes = []
@@ -60,6 +60,11 @@ class CompiledGallery:
                 second = float(row[order[1]]) if len(order) > 1 else (1.0 if self.metric == "euclidean" else 0.0)
                 if self.metric == "euclidean":
                     accepted = best <= threshold and second - best >= margin
+                    if accepted and require_support:
+                        start = self.starts[order[0]]
+                        stop = self.starts[order[0] + 1] if order[0] + 1 < len(self.starts) else len(self.matrix)
+                        distances = np.linalg.norm(self.matrix[start:stop] - probes[index], axis=1)
+                        accepted = np.count_nonzero(distances <= threshold + 0.04) >= 2
                     score, second_score = max(0.0, 1 - best), max(0.0, 1 - second)
                 else:
                     accepted = best >= threshold and best - second >= margin

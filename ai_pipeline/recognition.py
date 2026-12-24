@@ -40,6 +40,7 @@ class FrameEmbeddingResult:
     width: int
     height: int
     reason: str | None = None
+    source: np.ndarray | None = None
 
 
 @dataclass(frozen=True)
@@ -206,7 +207,7 @@ class FaceRecognizer:
             faces = (analysis.analyze_many(frame, max_faces=max_faces, offset=offset, num_jitters=num_jitters)
                      if analysis is not None else self._extract_many(frame, None, max_faces=max_faces,
                                                                    offset=offset, num_jitters=num_jitters))
-        return FrameEmbeddingResult(tuple(faces), frame.shape[1], frame.shape[0], None if faces else "No face detected")
+        return FrameEmbeddingResult(tuple(faces), frame.shape[1], frame.shape[0], None if faces else "No face detected", frame)
 
     def _extract_many(self, frame, options, *, max_faces, offset, num_jitters):
         from ai_pipeline.preprocessing import orient_image, rotate_roll, source_box
@@ -218,7 +219,11 @@ class FaceRecognizer:
         else:
             prepared, attempts, elapsed = orient_image(frame), 1, 0
             boxes = self.detect_faces(frame)
-        if options is not None and options.version == "v3" and options.v3_multi_face_rescue:
+        # Extra rotated views are expensive on CPU. Recheck periodically even in a group.
+        sweep = getattr(self, "_stream_sweep", 0)
+        self._stream_sweep = sweep + 1
+        if (options is not None and options.version == "v3" and options.v3_multi_face_rescue
+                and (sweep % 4 == 0 or getattr(self, "_needs_roll_rescue", False))):
             candidates = []
             for box in boxes:
                 native_box = source_box(prepared, box, frame.shape)
@@ -248,6 +253,7 @@ class FaceRecognizer:
                                                                   -item[2][2] * item[2][3])):
                 if not any(same_face(candidate[2], existing[2]) for existing in unique):
                     unique.append(candidate)
+            self._needs_roll_rescue = any(view is not prepared for view, _, _ in unique)
             unique.sort(key=lambda item: (item[2][0], item[2][1], item[2][2], item[2][3]))
             selected = {(offset + index) % len(unique) for index in range(min(max_faces, len(unique)))} if unique else set()
             results = []

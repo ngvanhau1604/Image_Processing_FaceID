@@ -63,3 +63,14 @@ def test_v2_settings_reach_the_shared_recognizer_without_changing_v3_default():
     assert build_preprocessing_options(Settings(_env_file=None)).profile == PreprocessingOptions(version="v3").profile
     with pytest.raises(ValidationError):
         Settings(_env_file=None, preprocessing_max_detection_attempts=9)
+
+
+def test_upgrade_changes_only_old_face_defaults_and_preserves_local_data(tmp_path):
+    from scripts.upgrade_faceid import migrate_defaults
+    env = tmp_path / ".env"
+    env.write_bytes(b"FACE_DISTANCE_THRESHOLD=0.52\r\nFACE_DISTANCE_MARGIN=0.07\r\n"
+                    b"FACE_DETECTION_BACKEND=hog # old\r\nDATABASE_URL=sqlite:///./demo.db\r\n")
+    assert migrate_defaults(env) == ["FACE_DETECTION_BACKEND", "FACE_DISTANCE_THRESHOLD"]
+    assert env.read_bytes() == (b"FACE_DISTANCE_THRESHOLD=0.48\r\nFACE_DISTANCE_MARGIN=0.07\r\n"
+                                b"FACE_DETECTION_BACKEND=yunet # old\r\nDATABASE_URL=sqlite:///./demo.db\r\n")
+    assert not migrate_defaults(env)

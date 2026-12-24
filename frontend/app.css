@@ -1239,3 +1239,86 @@ tbody tr:hover {
   .roster-bar .field { flex-basis: 100%; }
   .roster-bar .btn { flex: 1; padding-inline: 9px; }
 }
+
+/* Keep the camera, feedback and controls in view at laptop and kiosk sizes. */
+:focus-visible { outline: 3px solid #279b94; outline-offset: 3px; }
+[hidden] { display: none !important; }
+body[data-page="attendance"] .page { padding-top: 18px; }
+body[data-page="attendance"] .page-head { margin-bottom: 12px; align-items: center; }
+body[data-page="attendance"] .eyebrow { display: none; }
+.session-tools { margin: 0 0 16px; padding: 14px 18px; }
+.session-tools .actions { margin-top: 0 !important; align-items: center; }
+#scanCameraCard { padding: 16px; }
+#scanCameraCard .card-head { margin-bottom: 12px; flex-wrap: wrap; }
+#scanCameraCard .card-head h2 { margin: 0; }
+#padInfo:empty { display: none; }
+#padInfo.warning { color: #964310; font-weight: 600; }
+.scan-actions { margin: 0 0 12px; gap: 10px; align-items: center; }
+.sound-toggle { display: inline-flex; gap: 6px; align-items: center; cursor: pointer; margin: 0; }
+.sound-toggle input { width: 17px; height: 17px; accent-color: var(--accent); margin: 0; }
+#scanLatency { margin-left: auto; color: var(--muted); font-variant-numeric: tabular-nums; }
+#scanFeedback { margin: 10px 0 0; padding: 10px 14px; font-weight: 600; }
+#scanFeedback[data-state="saved"] { background: #e4f7ed; border-color: #abdecd; color: #056648; }
+#scanFeedback[data-state="waiting"] { background: #fffae8; border-color: #f6da90; color: #855410; }
+#scanFeedback[data-state="blocked"] { background: #fff0f0; border-color: #ebbaba; color: #a12a32; }
+.scan-face-box.blocked { border-color: #ff7979; box-shadow: 0 0 0 2px #410b19a3; }
+.scan-face-box.blocked .scan-face-label { background: #8f1d30; color: white; }
+#countPresent { color: #06715c; }
+#countLate { color: #935713; }
+#countAbsent { color: #aa3038; }
+#scanLog li:not(.muted) { border-left: 3px solid var(--accent); padding: 9px 10px; background: #f2faf7; margin-bottom: 6px; border-radius: 5px; overflow-wrap: anywhere; }
+body[data-role="teacher"] #manageRoster, body[data-role="user"] .session-fields .field:not(:first-child),
+body[data-role="user"] .session-tools .actions, body[data-role="user"] .page-head a,
+body[data-role="user"] #exportCsv, body[data-role="user"] #attendanceTable td:last-child,
+body[data-role="user"] table th:last-child { display: none; }
+body[data-role="user"] .session-fields { grid-template-columns: 1fr; }
+.focus-scan { overflow: hidden; }
+.focus-scan #scanCameraCard { position: fixed; inset: 0; z-index: 100; border-radius: 0; overflow: auto;
+  display: grid; grid-template-rows: auto auto minmax(180px, 1fr) auto; }
+.focus-scan #attendanceCamera { width: 100%; height: 100%; aspect-ratio: auto !important; }
+.focus-scan #attendanceCamera video { min-height: 0; }
+.focus-scan #scanFeedback { text-align: center; font-size: 18px; }
+#poseList { position: relative; isolation: isolate; }
+#poseList::before { content: ""; position: absolute; left: 10px; right: 10px; top: 50%; z-index: -1; border-top: 2px solid var(--line); }
+.pose-step { background: white; }
+.pose-step.active { background: #e9faf5; font-weight: 700; }
+@media (min-width: 1150px) {
+  .session-tools { display: flex; align-items: end; gap: 14px; }
+  .session-tools .session-fields { flex: 1; grid-template-columns: minmax(160px, 1.6fr) minmax(192px, 1.2fr) minmax(112px, .8fr); }
+  .session-tools .actions { flex-wrap: nowrap; }
+  #attendanceLayout:not(.closed-session) { grid-template-columns: minmax(0, 2fr) minmax(310px, 1fr); }
+}
+@media (max-width: 1149px) {
+  .session-tools .actions { margin-top: 10px !important; }
+}
+@media (max-width: 660px) {
+  .session-tools, #scanCameraCard { padding: 12px; }
+  .scan-actions { gap: 8px; }
+  .scan-actions .btn { flex: 1; white-space: nowrap; }
+  #scanLatency { font-size: 11px; }
+  .focus-scan #scanFeedback { font-size: 14px; }
+}
+
+#attendanceStats .metric::before { display: none; }
+#attendanceStats .metric .value { font-variant-numeric: tabular-nums; margin-top: 5px; }
+#faceReadiness.ready { background: #def4ed; color: #086151; }
+#attendanceCamera { background: radial-gradient(ellipse at center, #20484b, #10282f 85%); }
+#cameraIdle { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+  flex-direction: column; text-align: center; gap: 6px; padding: 16px; font-size: 13px; color: #c1dcd8; }
+#cameraIdle strong { color: white; font-size: 18px; }
+#cameraIdle:not([hidden]) ~ .camera-hint { display: none; }
+.viewfinder { width: 66px; height: 52px; border: 2px solid #8adfcf; border-radius: 14px;
+  display: grid; place-items: center; margin-bottom: 12px; position: relative; }
+.viewfinder::after { content: ""; height: 22px; width: 22px; border: 2px solid #8adfcf; border-radius: 50%; }
+.viewfinder::before { content: ""; position: absolute; right: 7px; top: 7px; width: 5px; height: 5px;
+  background: #8adfcf; border-radius: 50%; }
+#policyToggle { display: none; }
+@media (max-width: 860px) {
+  body[data-page="attendance"] .page-head .lede { display: none; }
+  body[data-page="attendance"] .page-head { gap: 8px; flex-wrap: wrap; }
+  body[data-page="attendance"] .page-head h1 { font-size: 23px; margin: 0; }
+  .session-tools { display: flex; flex-direction: column; gap: 8px; }
+  .session-tools .session-fields { grid-template-columns: 1fr; }
+  body:not([data-role="user"]) #policyToggle { display: inline-flex; order: 1; align-self: flex-start; }
+  .session-tools:not(.expanded) .field:not(:first-child), .session-tools:not(.expanded) .actions { display: none; }
+}

@@ -4,7 +4,7 @@ import uuid
 import logging
 from datetime import datetime, time, timezone
 from io import BytesIO, StringIO
-from functools import lru_cache
+from itertools import count
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile, status
@@ -89,11 +89,7 @@ router = APIRouter()
 logger = logging.getLogger(__name__)
 
 
-@lru_cache(maxsize=4)
-def _camera_confirmations(min_hits: int, window_seconds: int):
-    from ai_pipeline.temporal import CameraConfirmationStore
-
-    return CameraConfirmationStore(min_hits, window_seconds)
+_legacy_sequence = count()
 
 
 def _localized_face_error(reason: str | None) -> str:
@@ -860,7 +856,11 @@ def session_face_readiness(session_id: int, user: User = Depends(require_user_or
     if recognizer.distance_metric != "euclidean":
         return {"ready": 0, "total": total, "engine_ready": False}
     templates, _ = _gallery(db, session.class_id, recognizer.model_version, 128)
-    return {"ready": len(templates), "total": total, "engine_ready": True}
+    from ai_pipeline.minifasnet import load_minifasnet_detector
+    settings = get_settings()
+    return {"ready": len(templates), "total": total, "engine_ready": True,
+            "pad_ready": load_minifasnet_detector(settings.pad_model_dir).ready,
+            "pad_timeout": settings.pad_timeout_seconds}
 
 
 @router.get("/sessions/{session_id}/attendance-stats", response_model=AttendanceStatsRead)
@@ -897,7 +897,7 @@ def scan_frame(
     _user: User = Depends(require_user_or_admin),
     db: Session = Depends(get_db),
 ) -> FrameScanResponse:
-    return _scan_frame(session_id, payload, db)
+    return _scan_frame(session_id, payload, db, owner=("single-user", _user.id))
 
 
 @router.post("/sessions/{session_id}/scan-stream", response_model=StreamScanResponse)
@@ -943,174 +943,26 @@ def scan_camera_frame(
     if len(stream_id) > 80 or len(payload.camera_id) > 80:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Camera identifier is too long")
     return _scan_frame(session_id, payload, db, dry_run=dry_run,
-                       confirmation_key=(session_id, payload.camera_id, stream_id))
+                       owner=("single-camera",), stream_id=stream_id or "default")
 
 
-def _scan_frame(session_id: int, payload: FrameScanRequest, db: Session, *, dry_run: bool = False,
-                confirmation_key=None) -> FrameScanResponse:
-    settings = get_settings()
-    confirmations = _camera_confirmations(settings.attendance_min_hits, settings.attendance_window_seconds)
-    class_session = db.get(ClassSession, session_id)
-    if class_session is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found")
-    if class_session.status != SessionStatus.OPEN.value:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Session is not open")
+def _scan_frame(session_id, payload, db, *, owner, dry_run=False, stream_id="default"):
+    """Legacy clients still submit one face at a time. Use the same evidence gates."""
+    from backend.app.services.stream_recognition import scan_stream_frame
 
-    recognizer = build_default_recognizer()
-    if recognizer.distance_metric != "euclidean":
-        raise HTTPException(503, "Thiếu engine Face ID. Cài engine theo README trong môi trường backend.")
-    image_base64 = payload.image_base64
-    if "," in image_base64:
-        image_base64 = image_base64.split(",", 1)[1]
-    try:
-        image_bytes = base64.b64decode(image_base64, validate=True)
-    except ValueError as exc:
-        confirmations.reset(confirmation_key)
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid image data") from exc
-
-    result = recognizer.extract_single_embedding(image_bytes)
-    if not result.accepted:
-        confirmations.reset(confirmation_key)
-        return FrameScanResponse(
-            decision="unknown", message=_localized_face_error(result.reason), face_box=result.face_box,
-        )
-
-    try:
-        import numpy as np
-        from ai_pipeline.recognition import match_embedding
-    except ModuleNotFoundError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Camera recognition dependencies are not installed. Install requirements-camera.txt.",
-        ) from exc
-
-    template_rows = db.execute(
-        select(FaceTemplate)
-        .join(ClassEnrollment, ClassEnrollment.student_id == FaceTemplate.student_id)
-        .where(
-            ClassEnrollment.class_id == class_session.class_id,
-            FaceTemplate.student_id.in_(select(Student.id).where(Student.consent_status == ConsentStatus.GRANTED.value)),
-            FaceTemplate.is_active.is_(True),
-            FaceTemplate.model_version == recognizer.model_version,
-            FaceTemplate.student_id.in_(_completed_face_students(recognizer.model_version)),
-        )
-    ).scalars()
-    templates: dict[int, list[np.ndarray]] = {}
-    for template in template_rows:
-        if len(template.embedding) != template.embedding_dim * 4 or template.embedding_dim != result.embedding.size:
-            continue
-        vector = np.frombuffer(template.embedding, dtype=np.float32)
-        if np.isfinite(vector).all():
-            templates.setdefault(template.student_id, []).append(vector)
-
-    if not templates:
-        confirmations.reset(confirmation_key)
-        return FrameScanResponse(
-            decision="unknown", message="Lớp học chưa có đủ 5 góc Face ID cùng phiên bản đang chạy. Vui lòng đăng ký lại nếu vừa đổi cấu hình xử lý ảnh.",
-            face_box=result.face_box,
-        )
-
-    settings = get_settings()
-    match = match_embedding(
-        result.embedding,
-        templates,
-        threshold=(
-            settings.face_distance_threshold
-            if recognizer.distance_metric == "euclidean"
-            else settings.attendance_threshold
-        ),
-        margin=(
-            settings.face_distance_margin
-            if recognizer.distance_metric == "euclidean"
-            else settings.attendance_margin
-        ),
-        metric=recognizer.distance_metric,
-    )
-    if match.student_id is None:
-        confirmations.reset(confirmation_key)
-        return FrameScanResponse(
-            decision=match.decision,
-            message="Độ tin cậy chưa đủ, vui lòng nhìn thẳng vào camera",
-            candidate_score=match.score,
-            second_score=match.second_score,
-            face_box=result.face_box,
-        )
-
-    if confirmation_key is not None and not confirmations.observe(confirmation_key, match.student_id):
-        return FrameScanResponse(
-            decision="low_confidence", message="Đang xác nhận khuôn mặt qua nhiều khung hình",
-            face_box=result.face_box,
-        )
-
-    student = db.get(Student, match.student_id)
-    existing_attendance = db.scalar(
-        select(AttendanceRecord).where(
-            AttendanceRecord.session_id == session_id,
-            AttendanceRecord.student_id == match.student_id,
-        )
-    )
-    if existing_attendance is not None:
-        review = existing_attendance.status == "absent"
-        return FrameScanResponse(
-            decision="review" if review else match.decision,
-            message="Đã ghi vắng. Vui lòng liên hệ giảng viên." if review else "Đã điểm danh trong buổi này",
-            already_recorded=True,
-            student_id=match.student_id,
-            student_code=student.student_code if student is not None else None,
-            full_name=student.full_name if student is not None else None,
-            class_label=student.class_label if student is not None else None,
-            class_name=class_session.class_.name if class_session.class_ is not None else None,
-            candidate_score=match.score,
-            second_score=match.second_score,
-            attendance=existing_attendance,
-            face_box=result.face_box,
-        )
-
-    if dry_run:
-        return FrameScanResponse(
-            decision=match.decision, message="Chạy thử: không ghi điểm danh",
-            student_id=match.student_id,
-            student_code=student.student_code if student else None,
-            full_name=student.full_name if student else None,
-            class_label=student.class_label if student else None,
-            class_name=class_session.class_.name if class_session.class_ else None,
-            candidate_score=match.score, second_score=match.second_score, face_box=result.face_box,
-        )
-
-    event_payload = RecognitionEventCreate(
-        camera_id=payload.camera_id,
-        student_id=match.student_id,
-        candidate_score=match.score,
-        second_score=match.second_score,
-        decision=match.decision,
-        model_version=recognizer.model_version,
-        idempotency_key=payload.idempotency_key or str(uuid.uuid4()),
-    )
-    _event, attendance = create_recognition_event(db, session_id=session_id, payload=event_payload)
-    if attendance is None:
-        return FrameScanResponse(decision="unknown", message="Chưa lưu được điểm danh. Vui lòng kiểm tra danh sách lớp hoặc liên hệ giảng viên.",
-                                 face_box=result.face_box)
-    try:
-        _save_attendance_evidence(db, attendance=attendance, image_bytes=image_bytes, face_box=result.face_box)
-    except (OSError, ValueError):
-        logger.warning("Attendance saved but face evidence could not be stored")
-    message = "Đúng giờ"
-    if attendance is not None and attendance.status == "late":
-        message = f"Trễ {attendance.late_minutes} phút"
-
-    return FrameScanResponse(
-        decision=match.decision,
-        message=message,
-        student_id=student.id if student is not None else match.student_id,
-        student_code=student.student_code if student is not None else None,
-        full_name=student.full_name if student is not None else None,
-        class_label=student.class_label if student is not None else None,
-        class_name=class_session.class_.name if class_session.class_ is not None else None,
-        candidate_score=match.score,
-        second_score=match.second_score,
-        attendance=attendance,
-        face_box=result.face_box,
-    )
+    request = StreamScanRequest(camera_id=payload.camera_id or "browser-camera",
+                                image_base64=payload.image_base64, stream_id=stream_id,
+                                frame_id=next(_legacy_sequence) % 2_147_483_648)
+    batch = scan_stream_frame(db, session_id=session_id, payload=request, owner=owner,
+                              recognizer=build_default_recognizer(), save_evidence=_save_attendance_evidence,
+                              localize_reason=_localized_face_error, dry_run=dry_run, single=True,
+                              idempotency_key=payload.idempotency_key)
+    if not batch.faces:
+        return FrameScanResponse(decision="unknown", message=batch.message)
+    face = batch.faces[0]
+    if face.decision == "pending":
+        return FrameScanResponse(decision="low_confidence", message=face.message, face_box=face.face_box)
+    return FrameScanResponse.model_validate(face.model_dump())
 
 
 @router.put("/sessions/{session_id}/attendance/{student_id}", response_model=AttendanceRead)
@@ -1352,6 +1204,13 @@ def scan_face_enrollment(
         )
 
     if payload.enrollment_id:
+        if drafts and payload.target_pose not in captured:
+            import numpy as np
+            distances = [np.linalg.norm(result.embedding - np.frombuffer(item.embedding, np.float32))
+                         for item in drafts if len(item.embedding) == result.embedding.size * 4]
+            if not distances or not np.isfinite(distances).all() or np.median(distances) > 0.58:
+                return FaceEnrollmentProgress(accepted=False,
+                    message="Góc này khác các mẫu trước. Chỉ giữ một người trong khung và thử lại.", **base_response)
         if payload.target_pose not in captured:
             db.add(FaceEnrollmentDraft(student_id=student_id, enrollment_id=payload.enrollment_id,
                 owner_id=_user.id, pose_label=payload.target_pose, model_name=recognizer.model_name,

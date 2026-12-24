@@ -1,6 +1,6 @@
 # API camera và nhận diện điểm danh
 
-OpenAPI đầy đủ ở /docs hoặc /openapi.json. Liveness đã được gỡ; endpoint
+OpenAPI đầy đủ ở /docs hoặc /openapi.json. PAD thụ động chạy trên máy chủ. Thử thách chủ động cũ đã gỡ, endpoint
 /sessions/{id}/liveness-challenge và schema WebLivenessState không còn tồn tại.
 
 ## Nhóm endpoint nghiệp vụ
@@ -178,7 +178,8 @@ Các trường challenge_id, step_token, sequence cũ không còn trong schema;
 nếu client cũ vẫn gửi thì Pydantic bỏ qua như các trường thừa thông thường.
 
 Response giữ decision, message, face_box (xywh theo ảnh đã giải mã/áp EXIF), student_id,
-student_code, full_name, attendance và already_recorded. Không còn trường liveness.
+student_code, full_name, attendance và already_recorded. API ảnh đơn yêu cầu nhiều ảnh mới liên tiếp, trả low_confidence khi chờ
+và 409 nếu gửi lại ảnh trùng. Dùng scan-stream để xem pad_status và pad_remaining_ms.
 
 - Ảnh nguồn không đạt chất lượng, nhiều mặt hoặc không tìm được mẫu phù hợp:
   không ghi DB và không trả danh tính.
@@ -193,9 +194,9 @@ student_code, full_name, attendance và already_recorded. Không còn trường 
 
 POST /sessions/{id}/camera-scan-frame?stream_id=...&dry_run=true dùng cùng body
 và camera token. stream_id tối đa 80 ký tự; worker dùng một UUID cho mỗi luồng.
-Backend xác nhận đủ nhiều frame theo ATTENDANCE_MIN_HITS/WINDOW_SECONDS,
-reset khi frame bị từ chối hoặc đổi ứng viên. Đây là ổn định nhận diện, không
-phải kiểm tra chống ảnh in/video. dry_run không ghi sự kiện, điểm danh hoặc ảnh.
+Các API scan-frame, camera-scan-frame và hai API stream đều kiểm tra danh tính
+qua nhiều ảnh và chạy PAD theo [quy tắc stream](STREAM_RECOGNITION.md).
+dry_run có trạng thái tách riêng và không ghi sự kiện, điểm danh hoặc ảnh.
 
 POST /sessions/{id}/recognition-events vẫn dành cho worker tin cậy có token.
 Không còn điều kiện PAD, nhưng quyền, consent và các quy tắc nghiệp vụ giữ nguyên.

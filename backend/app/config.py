@@ -15,15 +15,17 @@ class Settings(BaseSettings):
     attendance_margin: float = 0.05
     attendance_min_hits: int = Field(default=3, ge=1, le=20)
     attendance_window_seconds: int = Field(default=4, ge=1, le=60)
-    face_distance_threshold: float = 0.52
-    face_distance_margin: float = 0.04
+    face_distance_threshold: float = Field(default=0.48, gt=0, le=1)
+    face_distance_margin: float = Field(default=0.06, ge=0, lt=1)
+    pad_timeout_seconds: float = Field(default=3, ge=1, le=5)
+    pad_model_dir: Path = Path("storage/pad-models/minifasnet-v1")
     enrollment_num_jitters: int = Field(default=1, ge=1, le=20)
     stream_max_faces_per_frame: int = Field(default=8, ge=1, le=32)
     stream_confirmation_window_seconds: int = Field(default=30, ge=4, le=120)
     stream_min_observation_interval_seconds: float = Field(default=0.25, ge=0.1, le=5)
     stream_min_confirmation_seconds: float = Field(default=0.5, ge=0.2, le=10)
     stream_max_observation_gap_seconds: float = Field(default=10, ge=1, le=120)
-    face_detection_backend: Literal["hog", "hybrid", "yunet"] = "hog"
+    face_detection_backend: Literal["hog", "hybrid", "yunet"] = "yunet"
     face_detection_model_path: Path = Path("storage/face-models/face_detection_yunet_2023mar.onnx")
     face_detection_score_threshold: float = Field(default=0.9, ge=0.5, lt=1)
     face_detection_max_side: int = Field(default=640, ge=320, le=1280)
@@ -61,7 +63,7 @@ class Settings(BaseSettings):
     @model_validator(mode="before")
     @classmethod
     def ignore_retired_liveness_settings(cls, values):
-        # Old .env files must still boot; retired switches cannot reactivate PAD.
+        # Old .env files must still boot; ignore retired challenge switches. Passive PAD uses pad_* only.
         if isinstance(values, dict):
             return {key: value for key, value in values.items()
                     if not key.lower().startswith(("liveness_", "web_liveness_"))}

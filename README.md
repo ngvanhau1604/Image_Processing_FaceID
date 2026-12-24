@@ -4,9 +4,26 @@ Bản demo học thuật chạy local: quản lý sinh viên/lớp/buổi học,
 năm góc, nhận diện nhiều người liên tục qua camera, điều chỉnh điểm danh và xuất
 báo cáo. Backend FastAPI + SQLite; nhận diện dùng `face_recognition`/dlib 128D.
 
-**Phạm vi:** hệ thống không có liveness/PAD và chưa chứng minh chống ảnh in hay
-video phát lại. Kết quả tự động cần người giám sát; độ chính xác và hiệu năng phải
-đo với camera và người tham gia thực tế. Không đưa ảnh hay vector khuôn mặt vào Git.
+**Bản demo có giám sát.** MiniFASNet đánh giá ảnh giả song song với đối sánh
+danh tính. Khi chưa kết luận sau 3 giây, hệ thống vẫn ghi điểm danh nếu xác nhận
+đủ danh tính và đúng lớp. Ảnh in hoặc video có thể vượt qua bước này. Chưa có
+số đo độ chính xác thực địa. Không đưa ảnh hay vector khuôn mặt lên Git.
+
+### Nâng cấp máy đã có Face ID
+
+Dừng server cũ rồi chạy từ thư mục AttendAI trên nhánh `spm/attendai-final`.
+
+```powershell
+git pull --ff-only origin spm/attendai-final
+.\.venv\Scripts\python.exe scripts/upgrade_faceid.py
+.\.venv\Scripts\python.exe scripts/run_web.py
+```
+
+Cần Internet lần đầu để tải YuNet và hai model MiniFASNet vào storage. Script
+kiểm tra SHA-256, cài ONNX Runtime nếu thiếu và đổi đúng các giá trị mặc định cũ
+trong .env (hog → yunet, 0.52 → 0.48, 0.04 → 0.06). Các giá trị tùy chỉnh khác
+được giữ nguyên. Không cần seed lại. HOG dự phòng nếu YuNet chưa sẵn sàng.
+Ngưỡng mới là cấu hình thử nghiệm. Chạy lại đánh giá trên camera mục tiêu.
 
 ## Cài đặt và chạy demo trên Windows
 
@@ -23,8 +40,8 @@ if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 
 Mở `http://127.0.0.1:8000/demo`. Tài khoản mới do seed tạo: `admin/admin123`,
 `teacher/teacher123`, `device01/device123`. Nếu tài khoản đã tồn tại, seed giữ
-nguyên mật khẩu hiện có. Web hiện dành cho admin; các vai trò khác dùng API/client
-phù hợp. Các mật khẩu này chỉ dành cho demo local. Đổi cổng bằng
+nguyên mật khẩu hiện có. Admin quản trị toàn bộ, teacher quản lý các buổi thuộc
+lớp được giao, device01 (role user) mở trực tiếp trang quét của lớp được cấp. Các mật khẩu này chỉ dành cho demo local. Đổi cổng bằng
 `scripts/run_web.py --port 8765` thì mở `http://127.0.0.1:8765/demo`.
 
 Seed tạo dữ liệu giả lập có tiền tố `[DEMO]`/`DEMO`: ba lớp, 12 sinh viên, ba
@@ -47,6 +64,7 @@ Sau khi tạo `.venv`, chạy trong PowerShell:
 ```powershell
 .\.venv\Scripts\Activate.ps1
 powershell -ExecutionPolicy Bypass -File scripts\install_faceid.ps1
+.\.venv\Scripts\python.exe scripts/upgrade_faceid.py
 ```
 
 Script cài `dlib-bin`, model và `face_recognition`, rồi kiểm tra engine. Trên macOS
@@ -107,8 +125,8 @@ Không có mẫu nhận diện trên máy đích; phải đăng ký lại để 
 ## Cấu hình và kiểm thử
 
 `.env.example` mặc định bật `PREPROCESSING_MODE=enforce` và
-`PREPROCESSING_VERSION=v3`. Detector HOG là mặc định trên máy mới; có thể dùng
-`hybrid`/YuNet khi đã tải model. Mẫu Face ID của v1/v2 không được ghép với
+`PREPROCESSING_VERSION=v3`. YuNet là mặc định trên máy mới, HOG dự phòng khi
+không có trọng số hoặc không phát hiện được mặt. Mẫu Face ID của v1/v2 không được ghép với
 embedding v3; cần đăng ký đủ năm góc trên máy mới. `run_web.py` đọc `.env` ở
 thư mục dự án; khởi động lại sau khi chỉnh.
 
@@ -152,7 +170,7 @@ lưu kết quả, phiên bản Git và cấu hình máy vào hồ sơ nghiệm t
   [benchmark tiền xử lý](docs/PREPROCESSING_BENCHMARK.md),
   [đánh giá stream](docs/ATTENDANCE_RELIABILITY.md).
 - [Giả định](docs/ASSUMPTIONS.md); [lịch sử quyết định](docs/DECISIONS.md).
-  Một số tài liệu lịch sử còn nhắc PAD đã gỡ và không mô tả runtime hiện tại.
+  Quy tắc kiểm tra mặt sống hiện hành nằm trong tài liệu luồng stream.
 
 V3 hiện là profile hoạt động cho đăng ký và điểm danh. Công cụ xuất ảnh từng
 bước cùng [benchmark tiền xử lý](docs/PREPROCESSING_BENCHMARK.md) hỗ trợ kiểm tra

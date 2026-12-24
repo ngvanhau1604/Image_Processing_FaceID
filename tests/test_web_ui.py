@@ -757,3 +757,40 @@ def test_idle_camera_disconnect_allows_immediate_restart_and_manual_entry(browse
     assert page.evaluate("document.querySelector('#scanVideo').srcObject.active")
     page.locator('[data-manual="1"]').click()
     expect(page.locator("#manualDialog")).to_be_visible()
+
+
+@pytest.mark.parametrize("role,links", [("teacher", 2), ("user", 1)])
+def test_role_scoped_controls_and_focus_mode(browser_page, role, links):
+    page, expect = browser_page
+    serve_ui(page)
+    # The fixture seeds the admin account on each navigation. Replace it after page load
+    # by injecting the desired role immediately before app initialization.
+    page.route("**/demo/assets/app.js", lambda route: route.fulfill(
+        body="sessionStorage.setItem('face-attendance-account', JSON.stringify({role:'" + role
+        + "',user_id:2,access_token:'test-token'}));" +
+        (Path(__file__).resolve().parents[1] / "frontend/app.js").read_text(encoding="utf-8"),
+        content_type="text/javascript"))
+    page.reload()
+    expect(page.locator(".nav-link")).to_have_count(links)
+    expect(page.locator("#activeSession")).to_have_value("1")
+    if role == "user":
+        expect(page.locator("#savePolicy")).to_be_hidden()
+        expect(page.locator("[data-manual]")).to_be_hidden()
+        expect(page.locator("#exportCsv")).to_be_hidden()
+    else:
+        expect(page.locator("#savePolicy")).to_be_visible()
+    page.locator("#focusMode").click()
+    expect(page.locator("#focusMode")).to_have_attribute("aria-pressed", "true")
+    page.keyboard.press("Escape")
+    expect(page.locator("#focusMode")).to_have_attribute("aria-pressed", "false")
+
+
+def test_pad_warning_does_not_show_identity_or_log_success(browser_page):
+    page, expect = browser_page
+    serve_ui(page, scene=lambda _: [{"track_id": "one", "decision": "spoof", "pad_status": "spoof",
+                                      "face_box": [120, 140, 110, 130], "full_name": "Never Show"}])
+    start_scan(page)
+    expect(page.locator(".scan-face-box.blocked")).to_be_visible()
+    expect(page.locator("#scanFeedback")).to_contain_text("Nghi ngờ")
+    expect(page.locator("#scanFaces")).not_to_contain_text("Never Show")
+    expect(page.locator("#scanLog .muted")).to_be_visible()

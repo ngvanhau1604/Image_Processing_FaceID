@@ -12,10 +12,11 @@ Mở `http://127.0.0.1:8765/demo`. Không chỉ định `--port` thì dùng cổ
 Tên môi trường `.venv` là ví dụ; nếu đã cài trong `.venv313` thì dùng đúng môi
 trường đó. Giữ terminal backend hoạt động. Đổi `.env` cần khởi động lại server.
 
-Giao diện web hiện dành cho **admin**. Seed mới tạo `admin/admin123`; seed không
-đổi mật khẩu tài khoản có sẵn. Tài khoản teacher/device dùng API hoặc client phù
-hợp, chưa có giao diện web riêng cho mọi vai trò. Phiên đăng nhập có hạn;
-hết hạn sẽ chuyển về đăng nhập. Camera cần localhost hoặc HTTPS và được cấp quyền.
+Admin có toàn bộ các trang. Giảng viên vào Buổi học và Quét điểm danh của lớp
+được phân công. Tài khoản thiết bị vào thẳng trang quét các lớp đã được cấp.
+Nút Phóng to mở chế độ tập trung, Esc để thoát. Bật Âm báo nếu cần tín hiệu sau
+khi ghi nhận mới. Trên điện thoại, mở Quy định và đóng buổi để chỉnh giờ.
+Phiên đăng nhập có hạn, hết hạn sẽ chuyển về đăng nhập. Camera cần localhost hoặc HTTPS và được cấp quyền.
 
 ## 2. Chuẩn bị dữ liệu
 
@@ -62,7 +63,7 @@ Các trạng thái:
 | Cần quét lại · mẫu cũ | Có mẫu ở profile khác; đăng ký lại, không đổi nhãn vector cũ. |
 | Chưa có engine Face ID | Cài engine theo README và khởi động lại backend; quản lý/thủ công vẫn dùng được. |
 
-Quét nhiều góc là thu mẫu, **không phải liveness**. Hệ thống chưa chống ảnh in/video.
+Quét nhiều góc là thu mẫu, **không phải liveness**. MiniFASNet kiểm tra lúc điểm danh, chưa bảo đảm nhận ra mọi ảnh in/video.
 
 ## 4. Mở buổi và quét điểm danh
 
