@@ -33,7 +33,7 @@
     );
   const labels = {
     overview: "Tổng quan",
-    students: "Danh sách sinh viên",
+    students: "Sinh viên và lớp",
     faces: "Đăng ký Face ID",
     sessions: "Buổi học",
     attendance: "Quét điểm danh",
@@ -218,6 +218,7 @@
     `<span class="crumb">Face Attendance &nbsp;/&nbsp; <strong>${labels[page]}</strong></span><span class="system-pill">Hệ thống nội bộ</span>`;
   $("logout").addEventListener("click", run(async () => {
     await json("POST", "/auth/logout", {});
+    sessionStorage.removeItem(`student-filters-${account.user_id}`);
     sessionStorage.removeItem(accountKey);
     location.assign("/demo/login");
   }));
@@ -267,62 +268,163 @@
     $("studentForm").reset();
     $("enrollClass").value = selectedClass()?.id || "";
     $("editingId").value = "";
-    $("formTitle").textContent = "Thêm sinh viên";
+    $("formTitle").textContent = "Tạo hồ sơ sinh viên";
+    $("currentMemberships").hidden = true;
+    for (const option of $("enrollClass").options) option.disabled = false;
     $("consent").value = "pending";
   }
-  function selectedClass() {
-    return classes.find(c => String(c.id) === $("rosterClass").value);
-  }
+  const picked = new Set();
+  const courseOption = c => new Option(`${c.code} · ${c.name}${c.term ? " · " + c.term : ""}`, c.id);
+  const courseById = id => classes.find(c => String(c.id) === String(id));
+  const selectedClass = () => courseById($("rosterClass").value);
   const belongsTo = (student, course) => student.class_codes?.includes(course.code);
+  const searchable = text => text.toLocaleLowerCase("vi-VN").normalize("NFD").replace(/\p{M}/gu, "").replaceAll("đ", "d").trim();
+  const matches = (item, query) => searchable(`${item.student_code} ${item.full_name} ${item.class_label || ""}`).includes(query);
+
+  function updateSelection() {
+    const boxes = [...$("studentsTable").querySelectorAll("[data-pick]")];
+    const checked = boxes.filter(box => box.checked).length;
+    $("selectVisible").disabled = !boxes.length;
+    $("selectVisible").checked = !!checked && checked === boxes.length;
+    $("selectVisible").indeterminate = checked > 0 && checked < boxes.length;
+    $("clearSelection").hidden = !picked.size;
+    $("assignSelected").disabled = !picked.size;
+    const action = selectedClass() ? "Thêm vào lớp khác" : "Thêm vào lớp";
+    $("assignSelected").textContent = picked.size ? `${action} (${picked.size})` : action;
+  }
+
+  function renderCourses() {
+    const query = searchable($("courseSearch").value);
+    const visible = classes.filter(c => searchable(`${c.code} ${c.name} ${c.term || ""}`).includes(query));
+    $("courseCount").textContent = `${visible.length} lớp học phần`;
+    $("courseList").innerHTML = visible.map(c => `
+      <div class="course-row">
+        <button class="course-name" data-course="${c.id}">${esc(c.name)}
+          <small>${esc(c.code)}${c.term ? " · " + esc(c.term) : ""} · ${students.filter(s => belongsTo(s, c)).length} sinh viên</small>
+        </button>
+        <div class="actions">
+          <button class="btn secondary small" data-course="${c.id}">Thành viên</button>
+          <button class="btn small" data-add-course="${c.id}">Thêm sinh viên có sẵn</button>
+          <a class="btn secondary small" href="/demo/sessions?class_id=${c.id}">Mở buổi</a>
+        </div>
+      </div>`).join("") || `<p class="empty">${classes.length ? "Không tìm thấy lớp phù hợp." : "Chọn “Tạo lớp” để bắt đầu ghi danh."}</p>`;
+  }
+
   function renderStudents() {
     const course = selectedClass();
-    const query = $("studentSearch").value.trim().toLocaleLowerCase("vi-VN");
+    const query = searchable($("studentSearch").value);
     const consent = $("studentFilter").value;
     const roster = course ? students.filter(item => belongsTo(item, course))
       : $("rosterClass").value === "none" ? students.filter(item => !item.class_codes?.length) : students;
-    const filtered = roster.filter(item => (!consent || item.consent_status === consent) &&
-      `${item.student_code} ${item.full_name}`.toLocaleLowerCase("vi-VN").includes(query));
+    const filtered = roster.filter(item => (!consent || item.consent_status === consent) && matches(item, query));
     $("rosterTitle").textContent = course ? `Thành viên lớp ${course.code}` : "Danh sách sinh viên";
     $("studentCount").textContent = `${filtered.length} / ${roster.length} sinh viên`;
+    $("addMembers").hidden = !course;
     $("addMembers").disabled = !course;
     $("openClassSession").hidden = !course;
     if (course) $("openClassSession").href = `/demo/sessions?class_id=${course.id}`;
     $("studentsTable").innerHTML = filtered.length ? filtered.map(item => `
       <tr>
+        <td><input type="checkbox" data-pick="${item.id}" aria-label="Chọn ${esc(item.student_code)}" ${picked.has(item.id) ? "checked" : ""}></td>
         <td class="name-cell"><strong>${esc(item.student_code)}</strong><small>${esc(item.full_name)}</small></td>
-        <td>${esc(item.class_label || "—")}<small class="courses">${esc(item.class_codes?.join(", ") || "Chưa ghi danh")}</small></td>
+        <td>${esc(item.class_label || "—")}</td>
+        <td class="courses">${esc(item.class_codes?.join(", ") || "Chưa ghi danh")}</td>
         <td>${badge(item.consent_status)}</td><td>${faceStatus(item)}</td>
         <td><div class="student-actions">
           <button class="btn secondary small" data-edit="${item.id}">Sửa</button>
-          ${item.consent_status === "granted" ? `<a class="btn secondary small" href="/demo/faces?student=${item.id}${course ? "&amp;class=" + encodeURIComponent(course.code) : ""}">Quét Face ID</a>` : '<span class="muted">Cần đồng ý để quét</span>'}
+          ${item.consent_status === "granted" ? `<a class="btn secondary small" href="/demo/faces?student=${item.id}${course ? "&amp;class=" + encodeURIComponent(course.code) : ""}&amp;from=students">Quét Face ID</a>` : ""}
           ${course ? `<button class="btn danger small" data-remove="${item.id}">Gỡ khỏi lớp</button>`
             : `<button class="btn danger small" data-delete="${item.id}">Xóa hồ sơ</button>`}
         </div></td>
-      </tr>`).join("") : emptyRow(5, course && !roster.length
-        ? "Lớp chưa có sinh viên. Chọn “Thêm vào lớp” để ghi danh." : "Không tìm thấy sinh viên phù hợp.");
+      </tr>`).join("") : emptyRow(7, course && !roster.length
+        ? "Lớp chưa có sinh viên. Chọn “Thêm sinh viên có sẵn” để ghi danh." : "Không tìm thấy sinh viên phù hợp.");
+    updateSelection();
   }
+
+  async function reloadStudents() {
+    students = await getFaces();
+    const ids = new Set(students.map(s => s.id));
+    for (const id of picked) if (!ids.has(id)) picked.delete(id);
+    renderStudents();
+    renderCourses();
+  }
+
   function initRosters() {
     const filter = $("rosterClass");
-    const option = c => new Option(`${c.code} · ${c.name}${c.term ? " · " + c.term : ""}`, c.id);
-    classes.forEach(c => filter.add(option(c)));
-    const initial = new URLSearchParams(location.search).get("class_id");
-    if (classes.some(c => String(c.id) === initial)) filter.value = initial;
-    function changeClass() {
-      clearNotice();
-      $("studentSearch").value = $("studentFilter").value = "";
-      $("enrollClass").value = $("editingId").value ? "" : selectedClass()?.id || "";
-      history.replaceState(null, "", selectedClass() ? `/demo/students?class_id=${filter.value}` : "/demo/students");
-      renderStudents();
+    const params = new URLSearchParams(location.search);
+    const addOption = course => {
+      for (const id of ["rosterClass", "enrollClass", "studentImportClass", "targetClass"]) $(id).add(courseOption(course));
+    };
+    classes.forEach(addOption);
+    const requested = params.get("class_id");
+    if (requested === "none" || courseById(requested)) filter.value = requested;
+    const filtersKey = `student-filters-${account.user_id}`;
+    const remember = () => sessionStorage.setItem(filtersKey, JSON.stringify({
+      roster: filter.value, search: $("studentSearch").value, consent: $("studentFilter").value,
+    }));
+    if (params.has("resume")) {
+      const saved = JSON.parse(sessionStorage.getItem(filtersKey) || "null");
+      if (saved && saved.roster === filter.value) {
+        $("studentSearch").value = saved.search;
+        $("studentFilter").value = saved.consent;
+      }
     }
-    filter.addEventListener("change", changeClass);
-    changeClass();
-    for (const dialog of [$("classDialog"), $("membersDialog")]) {
-      dialog.querySelector("[data-cancel]").onclick = () => {
+    function showDirectory(courses) {
+      clearNotice();
+      $("courseDirectory").hidden = !courses;
+      $("studentDirectory").hidden = courses;
+      $("showStudents").setAttribute("aria-pressed", String(!courses));
+      $("showCourses").setAttribute("aria-pressed", String(courses));
+      const query = courses ? "?view=classes" : filter.value ? `?class_id=${filter.value}` : "";
+      history.replaceState(null, "", `/demo/students${query}`);
+      if (courses) renderCourses();
+      else renderStudents();
+    }
+    function changeClass(id) {
+      filter.value = id;
+      picked.clear();
+      $("studentSearch").value = $("studentFilter").value = "";
+      showDirectory(false);
+    }
+    filter.onchange = () => changeClass(filter.value);
+    $("showStudents").onclick = () => showDirectory(false);
+    $("showCourses").onclick = () => showDirectory(true);
+    $("courseSearch").oninput = renderCourses;
+    $("courseList").onclick = event => {
+      const button = event.target.closest("[data-course],[data-add-course]");
+      if (!button) return;
+      changeClass(button.dataset.course || button.dataset.addCourse);
+      if (button.dataset.addCourse) openMembers(false);
+    };
+    $("studentSearch").oninput = renderStudents;
+    $("studentFilter").onchange = renderStudents;
+    $("studentsTable").addEventListener("click", e => {
+      if (e.target.closest("a")) remember();
+    });
+    $("studentsTable").onchange = ({target}) => {
+      if (!target.matches("[data-pick]")) return;
+      if (target.checked) picked.add(Number(target.dataset.pick));
+      else picked.delete(Number(target.dataset.pick));
+      updateSelection();
+    };
+    $("selectVisible").onchange = ({target}) => {
+      for (const box of $("studentsTable").querySelectorAll("[data-pick]")) {
+        if (target.checked) picked.add(Number(box.dataset.pick));
+        else picked.delete(Number(box.dataset.pick));
+      }
+      renderStudents();
+    };
+    $("clearSelection").onclick = () => { picked.clear(); renderStudents(); };
+    showDirectory(params.get("view") === "classes");
+
+    for (const dialog of [$("classDialog"), $("membersDialog"), $("studentDialog")]) {
+      const cancel = dialog.querySelector("[data-cancel]") || $("resetStudent");
+      cancel.onclick = () => {
         if (!dialog.querySelector("[aria-busy]")) dialog.close();
       };
       dialog.oncancel = event => { if (dialog.querySelector("[aria-busy]")) event.preventDefault(); };
     }
-    $("newClass").onclick = () => {
+    $("newClass").onclick = $("createForSelection").onclick = () => {
       clearNotice();
       $("classForm").reset();
       $("classDialog").showModal();
@@ -335,37 +437,66 @@
         code, name, teacher_id: account.user_id, term: $("classTerm").value.trim() || null,
       });
       classes.push(course);
-      for (const select of [filter, $("enrollClass"), $("studentImportClass")]) select.add(option(course));
-      filter.value = course.id;
+      addOption(course);
       $("classDialog").close();
-      changeClass();
-      notify(`Đã tạo lớp ${course.code}.`);
+      if ($("membersDialog").open) {
+        $("targetClass").value = course.id;
+        resetChoices();
+      } else {
+        changeClass(course.id);
+        notify(`Đã tạo lớp ${course.code}. Chọn “Thêm sinh viên có sẵn” để ghi danh.`);
+      }
     });
 
     const selected = new Set();
+    let fromList = false;
+    const targetCourse = () => fromList ? courseById($("targetClass").value) : selectedClass();
     function showCount() {
       $("saveMembers").textContent = `Ghi danh (${selected.size})`;
-      $("saveMembers").disabled = !selected.size || pendingForms.has($("membersForm"));
+      $("saveMembers").disabled = !targetCourse() || !selected.size || pendingForms.has($("membersForm"));
     }
     function renderChoices() {
-      const query = $("memberSearch").value.trim().toLocaleLowerCase("vi-VN");
-      const course = selectedClass();
-      const choices = students.filter(s => !belongsTo(s, course) &&
-        `${s.student_code} ${s.full_name}`.toLocaleLowerCase("vi-VN").includes(query));
-      $("memberChoices").innerHTML = choices.map(s => `
-        <label><input type="checkbox" value="${s.id}" ${selected.has(s.id) ? "checked" : ""}>
-        <span>${esc(s.full_name)}<small>${esc(s.student_code)} · ${esc(s.class_label || "Chưa có lớp hành chính")}</small></span></label>
-      `).join("") || '<p class="muted">Không có sinh viên phù hợp để thêm.</p>';
+      const query = searchable($("memberSearch").value);
+      const course = targetCourse();
+      const pool = fromList ? students.filter(s => picked.has(s.id)) : students;
+      const choices = pool.filter(s => matches(s, query));
+      const count = course ? pool.filter(s => belongsTo(s, course)).length : 0;
+      $("membershipSummary").textContent = course
+        ? `${pool.length - count} có thể thêm · ${count} đã ghi danh`
+        : `Đã chọn ${pool.length} sinh viên. Chọn lớp hoặc tạo lớp mới.`;
+      $("memberChoices").innerHTML = choices.map(s => {
+        const member = course && belongsTo(s, course);
+        return `<label class="${member ? "enrolled" : ""}">
+          <input type="checkbox" value="${s.id}" ${selected.has(s.id) || member ? "checked" : ""} ${member || !course ? "disabled" : ""}>
+          <span>${esc(s.full_name)}<small>${esc(s.student_code)} · ${esc(s.class_label || "Chưa có lớp hành chính")}</small></span>
+          ${member ? '<span class="badge granted">Đã ghi danh</span>' : ""}</label>`;
+      }).join("") || '<p class="muted">Không có sinh viên phù hợp.</p>';
       showCount();
     }
-    $("addMembers").onclick = () => {
-      clearNotice();
+    function resetChoices() {
       selected.clear();
+      const course = targetCourse();
+      if (fromList && course) {
+        for (const student of students) {
+          if (picked.has(student.id) && !belongsTo(student, course)) selected.add(student.id);
+        }
+      }
       $("memberSearch").value = "";
-      $("membersTitle").textContent = `Thêm sinh viên vào lớp ${selectedClass().code}`;
       renderChoices();
+    }
+    function openMembers(useSelection) {
+      clearNotice();
+      fromList = useSelection;
+      $("targetField").hidden = !fromList;
+      $("targetClass").value = "";
+      for (const option of $("targetClass").options) option.disabled = !!option.value && option.value === filter.value;
+      $("membersTitle").textContent = fromList ? "Thêm sinh viên đã chọn vào lớp" : `Thêm sinh viên vào lớp ${selectedClass().code}`;
+      resetChoices();
       $("membersDialog").showModal();
-    };
+    }
+    $("addMembers").onclick = () => openMembers(false);
+    $("assignSelected").onclick = () => openMembers(true);
+    $("targetClass").onchange = resetChoices;
     $("memberSearch").oninput = renderChoices;
     $("memberChoices").onchange = ({target}) => {
       if (target.checked) selected.add(Number(target.value));
@@ -374,44 +505,58 @@
     };
     $("membersForm").onsubmit = run(async event => {
       event.preventDefault();
-      const course = selectedClass(), ids = [...selected];
-      if (!ids.length) throw new Error("Chọn sinh viên cần ghi danh.");
-      $("memberChoices").inert = $("memberSearch").disabled = true;
+      const course = targetCourse(), ids = [...selected];
+      if (!course || !ids.length) throw new Error("Chọn lớp và sinh viên cần ghi danh.");
+      $("membersForm").inert = true;
       try {
         await json("POST", `/classes/${course.id}/enrollments`, ids);
       } finally {
-        $("memberChoices").inert = $("memberSearch").disabled = false;
+        $("membersForm").inert = false;
       }
       $("membersDialog").close();
-      changeClass();
+      picked.clear();
+      if (!fromList) $("studentSearch").value = $("studentFilter").value = "";
       await reloadStudents();
       notify(`Đã ghi danh ${ids.length} sinh viên vào lớp ${course.code}.`);
     });
   }
-  async function reloadStudents() {
-    students = await getFaces();
-    renderStudents();
-  }
+
   async function initStudents() {
-    classes = await getClasses();
-    $("enrollClass").innerHTML =
-      '<option value="">Chưa chọn lớp</option>' +
-      classes
-        .map(
-          (item) =>
-            `<option value="${item.id}">${esc(item.code)} · ${esc(item.name)}</option>`,
-        )
-        .join("");
-    await reloadStudents();
+    [classes, students] = await Promise.all([getClasses(), getFaces()]);
     initStudentImport();
     initRosters();
-    $("studentSearch").addEventListener("input", renderStudents);
-    $("studentFilter").addEventListener("change", renderStudents);
-    $("newStudent").addEventListener("click", () => {
+    $("newStudent").onclick = () => {
+      clearNotice();
       resetStudentForm();
+      if (!$("courseDirectory").hidden) $("enrollClass").value = "";
+      $("studentDialog").showModal();
       $("studentCode").focus();
+    };
+
+    function currentCourses(item) {
+      $("currentMemberships").hidden = false;
+      const courses = classes.filter(c => belongsTo(item, c));
+      $("currentCourses").innerHTML = courses.map(c =>
+        `<div><span>${esc(c.code)} · ${esc(c.name)}</span><button class="btn danger small" type="button" data-drop="${c.id}">Gỡ khỏi lớp</button></div>`
+      ).join("") || '<span class="muted">Chưa ghi danh lớp nào</span>';
+      for (const option of $("enrollClass").options) {
+        option.disabled = courses.some(c => String(c.id) === option.value);
+      }
+    }
+    async function removeMember(item, course) {
+      if (!item || !course || !confirm(
+        `Gỡ ${item.student_code} · ${item.full_name} khỏi lớp ${course.code}? Hồ sơ, Face ID và kết quả các buổi đã đóng vẫn được giữ.`
+      )) return;
+      await api(`/classes/${course.id}/enrollments/${item.id}`, { method: "DELETE" });
+      picked.delete(item.id);
+      await reloadStudents();
+      if ($("studentDialog").open) currentCourses(students.find(s => s.id === item.id));
+      notify(`Đã gỡ ${item.student_code} khỏi lớp ${course.code}.`);
+    }
+    $("currentCourses").onclick = run(async event => {
+      const button = event.target.closest("[data-drop]");
+      if (button) await removeMember(students.find(s => s.id === Number($("editingId").value)), courseById(button.dataset.drop));
     });
-    $("resetStudent").addEventListener("click", resetStudentForm);
     $("studentsTable").addEventListener(
       "click",
       run(async (event) => {
@@ -419,13 +564,7 @@
         const del = event.target.closest("[data-delete]");
         const remove = event.target.closest("[data-remove]");
         if (remove) {
-          const course = selectedClass(), item = students.find(s => s.id === Number(remove.dataset.remove));
-          if (!course || !item || !confirm(
-            `Gỡ ${item.student_code} · ${item.full_name} khỏi lớp ${course.code}? Hồ sơ, Face ID và kết quả các buổi đã đóng vẫn được giữ.`
-          )) return;
-          await api(`/classes/${course.id}/enrollments/${item.id}`, { method: "DELETE" });
-          await reloadStudents();
-          notify(`Đã gỡ ${item.student_code} khỏi lớp ${course.code}.`);
+          await removeMember(students.find(s => s.id === Number(remove.dataset.remove)), selectedClass());
           return;
         }
         if (edit) {
@@ -438,10 +577,8 @@
           $("consent").value = item.consent_status;
           $("enrollClass").value = "";
           $("formTitle").textContent = "Chỉnh sửa sinh viên";
-          $("studentForm").scrollIntoView({
-            behavior: "smooth",
-            block: "center",
-          });
+          currentCourses(item);
+          $("studentDialog").showModal();
           $("studentCode").focus();
         }
         if (del) {
@@ -492,6 +629,7 @@
             return;
           }
         }
+        $("studentDialog").close();
         resetStudentForm();
         await reloadStudents();
         notify(`Đã lưu sinh viên ${item.student_code}.`);
@@ -506,8 +644,12 @@
     const previewButton = $("previewStudentImport");
     const confirmButton = $("confirmStudentImport");
     let preview = null, busy = false;
-    targetClass.innerHTML += classes.map((item) =>
-      `<option value="${item.id}">${esc(item.code)} · ${esc(item.name)}</option>`).join("");
+    const includeExisting = $("importExisting");
+    function updateImportMode() {
+      $("existingOption").hidden = !targetClass.value;
+      includeExisting.checked = false;
+      invalidate();
+    }
     function invalidate() {
       preview = null;
       confirmButton.disabled = true;
@@ -532,8 +674,13 @@
       $("studentImportSummary").textContent = result.dry_run
         ? `${result.total} dòng · ${result.valid} hợp lệ · ${result.skipped} trùng · ${result.failed} lỗi`
         : `Đã thêm ${result.imported} sinh viên · ${result.skipped} trùng đã bỏ qua · ${result.failed} dòng lỗi`;
+      if (includeExisting.checked) {
+        const existing = result.existing_count;
+        $("studentImportSummary").textContent = (result.dry_run ? "Dự kiến" : "Đã xử lý") +
+          ` · ${result.valid - existing} hồ sơ mới · ${existing} hồ sơ có sẵn · ${result.skipped} bỏ qua · ${result.failed} lỗi`;
+      }
       $("studentImportRows").innerHTML = result.rows.map((item) =>
-        `<tr><td>${item.row_number}</td><td class="name-cell"><strong>${esc(item.student_code || "—")}</strong><small>${esc(item.full_name || "—")}</small></td><td>${esc(item.class_label || "—")}</td><td>${badge(item.consent_status)}</td><td class="${item.status === "error" ? "import-error" : item.status === "imported" ? "import-success" : ""}">${esc(item.message)}</td></tr>`).join("");
+        `<tr><td>${item.row_number}</td><td class="name-cell"><strong>${esc(item.student_code || "—")}</strong><small>${esc(item.full_name || "—")}</small></td><td>${esc(item.class_label || "—")}</td><td>${badge(item.consent_status)}</td><td class="${item.status === "error" ? "import-error" : ["imported", "enrolled"].includes(item.status) ? "import-success" : ""}">${esc(item.message)}</td></tr>`).join("");
     }
     async function upload(dryRun) {
       if (busy) return;
@@ -545,6 +692,7 @@
       form.append("file", file);
       form.append("dry_run", String(dryRun));
       if (targetClass.value) form.append("class_id", targetClass.value);
+      if (includeExisting.checked) form.append("enroll_existing", "true");
       if (!dryRun) form.append("expected_digest", preview.digest);
       $("studentImportNotice").hidden = true;
       $("studentImportResults").hidden = true;
@@ -563,20 +711,23 @@
         showError(error.message);
       } finally {
         previewButton.textContent = "Xem trước dữ liệu";
-        confirmButton.textContent = preview?.valid ? `Nhập ${preview.valid} sinh viên hợp lệ` : "Nhập sinh viên hợp lệ";
+        confirmButton.textContent = preview?.valid
+          ? includeExisting.checked ? `Xác nhận ghi danh ${preview.valid} sinh viên` : `Nhập ${preview.valid} sinh viên hợp lệ`
+          : "Nhập sinh viên hợp lệ";
         setBusy(false);
       }
     }
     $("openStudentImport").addEventListener("click", () => {
       $("studentImportForm").reset();
-      targetClass.value = $("enrollClass").value;
-      invalidate();
+      targetClass.value = $("courseDirectory").hidden ? selectedClass()?.id || "" : "";
+      updateImportMode();
       dialog.showModal();
     });
     $("closeStudentImport").addEventListener("click", () => { if (!busy) dialog.close(); });
     dialog.addEventListener("cancel", (event) => { if (busy) event.preventDefault(); });
     input.addEventListener("change", invalidate);
-    targetClass.addEventListener("change", invalidate);
+    targetClass.addEventListener("change", updateImportMode);
+    includeExisting.onchange = invalidate;
     $("studentImportForm").addEventListener("submit", (event) => { event.preventDefault(); upload(true); });
     confirmButton.addEventListener("click", () => upload(false));
     dialog.querySelectorAll("[data-student-template]").forEach((button) => {
@@ -865,6 +1016,15 @@
     const student = faceStudents.find((item) => item.id === Number($("faceStudent").value));
     const class_ = faceClasses.find((item) => item.id === Number($("faceClass").value));
     const status = $("faceClassStatus");
+    const back = new URLSearchParams();
+    if (class_) back.set("class_id", class_.id);
+    if (new URLSearchParams(location.search).get("from") === "students") {
+      back.set("resume", "1");
+      const saved = JSON.parse(sessionStorage.getItem(`student-filters-${account.user_id}`) || "null");
+      if (!class_ && saved?.roster === "none") back.set("class_id", "none");
+    }
+    $("backToRoster").href = "/demo/students?" + back;
+    $("backToRoster").textContent = class_ ? `Thành viên lớp ${class_.code}` : "Quản lý sinh viên";
     if (!student) {
       status.textContent = "Chọn sinh viên để xem lớp học đã ghi danh.";
     } else if (!student.class_codes?.length) {
@@ -1086,7 +1246,9 @@
     if (classList.some(c => String(c.id) === initialClass)) $("sessionClass").value = initialClass;
     function updateRosterLink() {
       const id = $("sessionClass").value;
-      $("manageRoster").href = id ? `/demo/students?class_id=${id}` : "/demo/students";
+      $("manageRoster").href = id ? `/demo/students?class_id=${id}` : "/demo/students?view=classes";
+      const count = classList.find(c => String(c.id) === id)?.student_count;
+      $("sessionSize").textContent = count == null ? "" : count ? `Sĩ số: ${count} sinh viên` : "Lớp chưa có sinh viên. Hãy ghi danh trước khi điểm danh.";
     }
     $("sessionClass").addEventListener("change", updateRosterLink);
     updateRosterLink();

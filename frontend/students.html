@@ -13,17 +13,28 @@
         <div class="page">
           <div class="page-head">
             <div>
-              <span class="eyebrow">Hồ sơ & dữ liệu</span>
-              <h1>Quản lý sinh viên</h1>
-              <p class="lede">Quản lý hồ sơ, ghi danh và quyền sử dụng Face ID.</p>
+              <h1>Sinh viên và lớp học phần</h1>
             </div>
             <div class="head-actions">
               <button id="openStudentImport" class="btn secondary" data-initial-control disabled>Nhập CSV / Excel</button>
-              <button id="newStudent" class="btn" data-initial-control disabled>+ Thêm sinh viên</button>
+              <button id="newClass" class="btn secondary" data-initial-control disabled>+ Tạo lớp</button>
+              <button id="newStudent" class="btn" data-initial-control disabled>+ Tạo hồ sơ</button>
             </div>
           </div>
+          <nav class="directory-tabs" aria-label="Quản lý danh sách">
+            <button id="showStudents" aria-pressed="true" data-initial-control disabled>Sinh viên</button>
+            <button id="showCourses" aria-pressed="false" data-initial-control disabled>Lớp học phần</button>
+          </nav>
           <div id="notice" class="notice" hidden role="status"></div>
-          <section class="card roster-bar" aria-label="Quản lý lớp học phần">
+          <section class="card" id="courseDirectory" hidden>
+            <div class="toolbar directory-tools">
+              <input id="courseSearch" class="search" type="search" aria-label="Tìm lớp học phần" placeholder="Tìm theo mã lớp, tên hoặc học kỳ" />
+              <span id="courseCount" class="muted"></span>
+            </div>
+            <div id="courseList"></div>
+          </section>
+          <section class="card" id="studentDirectory">
+          <div class="roster-bar" aria-label="Quản lý lớp học phần">
             <div class="field">
               <label for="rosterClass">Lớp học phần</label>
               <select id="rosterClass" data-initial-control disabled>
@@ -31,13 +42,10 @@
                 <option value="none">Chưa ghi danh lớp nào</option>
               </select>
             </div>
-            <button id="newClass" class="btn secondary" data-initial-control disabled>+ Tạo lớp</button>
-            <button id="addMembers" class="btn" disabled>Thêm vào lớp</button>
+            <button id="addMembers" class="btn" disabled hidden>Thêm sinh viên có sẵn</button>
             <a id="openClassSession" class="btn secondary" hidden>Mở buổi</a>
-          </section>
-          <div class="grid split">
-            <section class="card">
-              <div class="card-pad">
+          </div>
+              <div class="directory-tools">
                 <div class="card-head">
                   <div>
                     <h2 id="rosterTitle">Danh sách sinh viên</h2>
@@ -46,13 +54,13 @@
                 </div>
                 <div class="toolbar">
                   <input
-                    id="studentSearch"
+                    id="studentSearch" data-initial-control disabled
                     class="search"
                     type="search"
                     placeholder="Tìm theo MSSV hoặc họ tên"
                     aria-label="Tìm sinh viên"
                   /><select
-                    id="studentFilter"
+                    id="studentFilter" data-initial-control disabled
                     class="search"
                     aria-label="Lọc trạng thái đồng ý"
                     style="max-width: 190px"
@@ -62,6 +70,8 @@
                     <option value="pending">Chờ đồng ý</option>
                     <option value="revoked">Đã thu hồi</option>
                   </select>
+                  <button class="btn secondary small" id="clearSelection" hidden>Bỏ chọn</button>
+                  <button class="btn" id="assignSelected" disabled>Thêm vào lớp</button>
                 </div>
               </div>
               <p class="table-scroll-hint">Vuốt ngang để xem thêm các cột.</p>
@@ -69,8 +79,9 @@
                 <table>
                   <thead>
                     <tr>
+                      <th><input id="selectVisible" type="checkbox" disabled aria-label="Chọn tất cả sinh viên đang hiển thị" /></th>
                       <th>MSSV / Họ tên</th>
-                      <th>Lớp hành chính / Học phần</th>
+                      <th>Lớp hành chính</th><th>Lớp học phần</th>
                       <th>Đồng ý</th>
                       <th>Face ID</th>
                       <th>Thao tác</th>
@@ -80,7 +91,9 @@
                 </table>
               </div>
             </section>
-            <aside class="card card-pad">
+        </div>
+        <dialog id="studentDialog" class="manual-dialog members-dialog" aria-labelledby="formTitle">
+              <div class="notice" hidden role="alert" data-dialog-notice></div>
               <div class="card-head">
                 <div>
                   <h2 id="formTitle">Thêm sinh viên</h2>
@@ -117,6 +130,11 @@
                     placeholder="Nhập họ và tên"
                   />
                 </div>
+                <div id="currentMemberships" class="field" hidden>
+                  <strong>Lớp đã ghi danh</strong>
+                  <div id="currentCourses"></div>
+                  <small class="hint">Gỡ lớp có hiệu lực ngay sau khi xác nhận.</small>
+                </div>
                 <div class="field">
                   <label for="enrollClass">Ghi danh vào lớp học phần</label
                   ><select id="enrollClass">
@@ -142,13 +160,11 @@
                     type="button"
                     id="resetStudent"
                   >
-                    Làm mới
+                    Hủy
                   </button>
                 </div>
               </form>
-            </aside>
-          </div>
-        </div>
+        </dialog>
         <dialog id="classDialog" class="manual-dialog" aria-labelledby="classTitle">
           <form id="classForm">
             <h2 id="classTitle">Tạo lớp học phần</h2>
@@ -175,6 +191,12 @@
           <form id="membersForm">
             <h2 id="membersTitle">Thêm sinh viên vào lớp</h2>
             <div class="notice" hidden role="alert" data-dialog-notice></div>
+            <div class="field" id="targetField" hidden>
+              <label for="targetClass">Lớp học phần</label>
+              <select id="targetClass"><option value="">Chọn lớp học phần</option></select>
+              <button class="btn link" id="createForSelection" type="button">+ Tạo lớp mới</button>
+            </div>
+            <p class="hint" id="membershipSummary" role="status"></p>
             <input id="memberSearch" class="search" type="search" placeholder="Tìm theo MSSV hoặc họ tên" aria-label="Tìm sinh viên chưa ghi danh" />
             <div id="memberChoices" class="member-choices"></div>
             <div class="actions">
@@ -196,7 +218,7 @@
             <button class="btn secondary small" type="button" data-student-template="csv">Tải mẫu CSV</button>
             <button class="btn secondary small" type="button" data-student-template="xlsx">Tải mẫu Excel</button>
           </div>
-          <p class="hint">Bắt buộc: <strong>MSSV, Họ và tên</strong>. Có thể thêm Lớp hành chính và Trạng thái đồng ý. Giữ MSSV dạng văn bản để không mất số 0 ở đầu.</p>
+          <p class="hint">Hồ sơ mới cần <strong>MSSV và họ tên</strong>. Có thể thêm Lớp hành chính và Trạng thái đồng ý. Giữ MSSV dạng văn bản để không mất số 0 ở đầu.</p>
           <form id="studentImportForm">
             <div class="field-row">
               <div class="field">
@@ -205,12 +227,17 @@
                 <small class="hint">CSV UTF-8 hoặc Excel .xlsx, tối đa 5 MB và 2.000 sinh viên. Excel đọc sheet đầu tiên.</small>
               </div>
               <div class="field">
-                <label for="studentImportClass">Ghi danh sinh viên mới vào lớp học phần</label>
+                <label for="studentImportClass">Lớp học phần nhận sinh viên</label>
                 <select id="studentImportClass"><option value="">Chỉ thêm hồ sơ, chưa ghi danh</option></select>
                 <small class="hint">Không bắt buộc. Lớp hành chính trong file không tự tạo ghi danh.</small>
               </div>
             </div>
-            <p class="hint">MSSV đã tồn tại sẽ được bỏ qua, không sửa hồ sơ hay ghi danh cũ. Thiếu trạng thái đồng ý sẽ là <strong>Chờ đồng ý</strong>.</p>
+            <label class="checkline" id="existingOption" hidden>
+              <input type="checkbox" id="importExisting" />
+              <span>Ghi danh cả sinh viên đã có hồ sơ theo MSSV
+                <small class="hint">Chỉ cần cột MSSV với hồ sơ có sẵn. Giữ nguyên họ tên, Face ID và trạng thái đồng ý.</small>
+              </span>
+            </label>
             <div id="studentImportNotice" class="notice" hidden role="alert"></div>
             <div class="actions">
               <button id="previewStudentImport" class="btn secondary" type="submit">Xem trước dữ liệu</button>
@@ -219,7 +246,7 @@
           </form>
           <div id="studentImportResults" hidden aria-live="polite">
             <p id="studentImportSummary" class="import-summary"></p>
-            <p class="hint">Chỉ thêm các dòng hợp lệ; dòng lỗi và MSSV trùng được bỏ qua.</p>
+            <p class="hint">Chỉ xử lý dòng hợp lệ. Hồ sơ đã có được giữ nguyên.</p>
             <div class="table-wrap import-preview">
               <table>
                 <thead><tr><th>Dòng</th><th>MSSV / Họ tên</th><th>Lớp</th><th>Đồng ý</th><th>Kết quả</th></tr></thead>

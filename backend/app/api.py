@@ -423,6 +423,7 @@ def list_students(db: Session = Depends(get_db)) -> list[Student]:
 
 @router.post("/students/import", response_model=StudentImportResult)
 def import_student_file(file: UploadFile = File(...), class_id: int | None = Form(None),
+                        enroll_existing: bool = Form(False),
                         dry_run: str = Form("true"), expected_digest: str | None = Form(None),
                         user: User = Depends(require_admin), db: Session = Depends(get_db)):
     from backend.app.services.student_import import import_students, MAX_BYTES
@@ -431,7 +432,8 @@ def import_student_file(file: UploadFile = File(...), class_id: int | None = For
         raise HTTPException(422, "dry_run phải là true hoặc false.")
     content = file.file.read(MAX_BYTES + 1)
     return import_students(db, filename=file.filename, content=content, actor_id=user.id,
-                           class_id=class_id, dry_run=dry_run == "true", expected_digest=expected_digest)
+                           class_id=class_id, dry_run=dry_run == "true", expected_digest=expected_digest,
+                           enroll_existing=enroll_existing)
 
 
 @router.get("/students/import-template", dependencies=[Depends(require_admin)])
@@ -582,8 +584,14 @@ def get_face_template_image(
 
 
 @router.get("/classes", response_model=list[ClassRead])
-def list_classes(db: Session = Depends(get_db), user: User = Depends(require_teacher_or_admin)) -> list[Class]:
-    return list(db.scalars(select(Class).where(Class.id.in_(allowed_class_ids(user)))).all())
+def list_classes(db: Session = Depends(get_db), user: User = Depends(require_teacher_or_admin)) -> list[ClassRead]:
+    rows = db.execute(
+        select(Class, func.count(Student.id))
+        .outerjoin(ClassEnrollment, ClassEnrollment.class_id == Class.id)
+        .outerjoin(Student, (Student.id == ClassEnrollment.student_id) & Student.deleted_at.is_(None))
+        .where(Class.id.in_(allowed_class_ids(user))).group_by(Class.id).order_by(Class.code)
+    )
+    return [ClassRead.model_validate(course).model_copy(update={"student_count": count}) for course, count in rows]
 
 
 @router.post("/classes", response_model=ClassRead, dependencies=[Depends(require_admin)])

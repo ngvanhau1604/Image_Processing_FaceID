@@ -15,7 +15,7 @@ def serve_students(page, client):
     def handle(route):
         request = route.request
         url = urlsplit(request.url)
-        if url.path in {"/demo/students", "/demo/sessions", "/demo/attendance"}:
+        if url.path in {"/demo/students", "/demo/sessions", "/demo/attendance", "/demo/faces"}:
             route.fulfill(path=str(root / (url.path.split("/")[-1] + ".html")), content_type="text/html")
         elif url.path.startswith("/demo/assets/"):
             name = url.path.rsplit("/", 1)[1]
@@ -127,3 +127,86 @@ def test_course_roster_selection_and_session_navigation(browser_page, import_con
     expect(page.locator("#studentsTable")).to_contain_text("SV3")
     expect(page.locator("#studentCount")).to_have_text("1 / 1 sinh viên")
     assert db.get(Student, b.id).deleted_at is None
+
+
+def test_select_across_search_create_class_and_manage_from_profile(browser_page, import_context):
+    page, expect = browser_page
+    client, db, course, _ = import_context
+    a = Student(student_code="001", full_name="Trần An", consent_status="granted")
+    b = Student(student_code="002", full_name="Bình")
+    db.add_all([a, b])
+    db.flush()
+    db.add(ClassEnrollment(class_id=course.id, student_id=a.id))
+    db.commit()
+    serve_students(page, client)
+    page.locator("#studentSearch").fill("tran")
+    page.locator("#selectVisible").check()
+    page.locator("#studentSearch").fill("binh")
+    page.locator(f'[data-pick="{b.id}"]').check()
+    page.locator("#assignSelected").click()
+    page.locator("#targetClass").select_option(str(course.id))
+    expect(page.locator("#memberChoices input:disabled")).to_have_count(1)
+    expect(page.locator("#saveMembers")).to_have_text("Ghi danh (1)")
+    page.locator("#saveMembers").click()
+    expect(page.locator("#notice")).to_contain_text("Đã ghi danh 1")
+    expect(page.locator("#studentSearch")).to_have_value("binh")
+    page.locator("#studentSearch").fill("")
+    page.locator("#selectVisible").check()
+    page.locator("#assignSelected").click()
+    page.locator("#createForSelection").click()
+    page.locator("#classCode").fill("ML01")
+    page.locator("#className").fill("Học máy")
+    page.locator("#classForm button[type=submit]").click()
+    expect(page.locator("#saveMembers")).to_have_text("Ghi danh (2)")
+    page.locator("#saveMembers").click()
+    expect(page.locator("#notice")).to_contain_text("Đã ghi danh 2")
+    page.locator("#showCourses").click()
+    page.locator("#courseSearch").fill("hoc may")
+    expect(page.locator(".course-row")).to_have_count(1)
+    expect(page.locator(".course-name")).to_contain_text("2 sinh viên")
+    page.locator(".course-name").click()
+    page.locator(f'[data-edit="{b.id}"]').click()
+    expect(page.locator("#currentCourses button")).to_have_count(2)
+    page.once("dialog", lambda dialog: dialog.accept())
+    page.locator(f'[data-drop="{course.id}"]').click()
+    expect(page.locator("#currentCourses button")).to_have_count(1)
+    page.locator("#resetStudent").click()
+    expect(page.locator("#studentCount")).to_have_text("2 / 2 sinh viên")
+    page.locator("#studentSearch").fill("tran")
+    page.locator("#studentsTable a").click()
+    expect(page.locator("#faceStudent")).to_have_value(str(a.id))
+    expect(page.locator("#backToRoster")).to_contain_text("ML01")
+    page.locator("#backToRoster").click()
+    expect(page.locator("#studentSearch")).to_have_value("tran")
+    expect(page.locator("#rosterTitle")).to_contain_text("ML01")
+    page.locator("#openClassSession").click()
+    expect(page.locator("#sessionSize")).to_contain_text("2 sinh viên")
+
+
+def test_existing_import_is_opt_in_and_requires_preview(browser_page, import_context):
+    page, expect = browser_page
+    client, db, course, _ = import_context
+    db.add(Student(student_code="001", full_name="Đã có", consent_status="revoked"))
+    db.commit()
+    serve_students(page, client)
+    page.locator("#showCourses").click()
+    page.locator("[data-add-course]").click()
+    expect(page.locator("#memberChoices")).to_contain_text("Đã có")
+    page.keyboard.press("Escape")
+    page.locator("#openStudentImport").click()
+    expect(page.locator("#studentImportClass")).to_have_value(str(course.id))
+    page.locator("#studentImportFile").set_input_files(
+        {"name": "roster.csv", "mimeType": "text/csv", "buffer": b"MSSV\n001\n"})
+    page.locator("#importExisting").check()
+    page.locator("#previewStudentImport").click()
+    expect(page.locator("#studentImportSummary")).to_contain_text("1 hồ sơ có sẵn")
+    expect(page.locator("#studentImportRows")).to_contain_text("Đã có")
+    page.locator("#importExisting").uncheck()
+    expect(page.locator("#confirmStudentImport")).to_be_disabled()
+    page.locator("#importExisting").check()
+    page.locator("#previewStudentImport").click()
+    page.locator("#confirmStudentImport").click()
+    expect(page.locator("#studentImportRows")).to_contain_text("Đã ghi danh")
+    page.locator("#closeStudentImport").click()
+    expect(page.locator("#studentsTable")).to_contain_text("Đã có")
+    assert db.scalar(select(Student)).consent_status == "revoked"

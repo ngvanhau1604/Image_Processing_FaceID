@@ -100,7 +100,7 @@ def csv_rows(content):
         raise HTTPException(422, "CSV không đúng định dạng. Kiểm tra dấu phân cách và dấu ngoặc kép.") from exc
 
 
-def parse_students(filename, content):
+def parse_students(filename, content, *, allow_codes_only=False):
     if not content:
         raise HTTPException(422, "File trống. Hãy chọn file có danh sách sinh viên.")
     if len(content) > MAX_BYTES:
@@ -127,7 +127,9 @@ def parse_students(filename, content):
                             if field in mapping:
                                 raise HTTPException(422, f"Cột {field} bị lặp trong tiêu đề.")
                             mapping[field] = index
-                if not {"student_code", "full_name"} <= mapping.keys():
+                if allow_codes_only and "student_code" not in mapping:
+                    raise HTTPException(422, "Cần cột MSSV ở dòng tiêu đề.")
+                if not allow_codes_only and not {"student_code", "full_name"} <= mapping.keys():
                     raise HTTPException(422, "Cần cột MSSV và Họ và tên (hoặc student_code, full_name) ở dòng tiêu đề.")
                 continue
             if len(results) >= MAX_ROWS:
@@ -158,7 +160,7 @@ def parse_students(filename, content):
                         item[field] = consent
                 else:
                     item[field] = value or (None if field == "class_label" else "")
-            if not item["student_code"] or not item["full_name"]:
+            if not item["student_code"] or (not allow_codes_only and not item["full_name"]):
                 errors.append("Thiếu MSSV hoặc họ và tên.")
             if errors:
                 item.update(status="error", message=" ".join(dict.fromkeys(errors)))
@@ -170,29 +172,58 @@ def parse_students(filename, content):
     return results
 
 
-def import_students(db, *, filename, content, actor_id, class_id=None, dry_run=True, expected_digest=None):
+def import_students(db, *, filename, content, actor_id, class_id=None, dry_run=True, expected_digest=None,
+                    enroll_existing=False):
+    if enroll_existing and class_id is None:
+        raise HTTPException(422, "Hãy chọn lớp học phần để ghi danh.")
     if class_id is not None and db.get(Class, class_id) is None:
         raise HTTPException(404, "Lớp học đã chọn không tồn tại.")
-    digest = sha256(str(class_id).encode() + b"\0" + content).hexdigest()
-    if not dry_run and expected_digest != digest:
-        raise HTTPException(409, "File hoặc lớp học đã thay đổi. Hãy xem trước lại trước khi nhập.")
-    rows = parse_students(filename, content)
+    rows = parse_students(filename, content, allow_codes_only=enroll_existing)
     # Query in bounded batches to stay below SQLite's bind parameter limits.
     codes = list({item["student_code"] for item in rows if item["student_code"]})
-    existing = set()
+    existing = {}
     for start in range(0, len(codes), 400):
-        existing.update(db.scalars(select(Student.student_code).where(Student.student_code.in_(codes[start:start + 400]))))
+        existing.update((student.student_code, student) for student in db.scalars(
+            select(Student).where(Student.student_code.in_(codes[start:start + 400]))))
+    members = set(db.scalars(select(ClassEnrollment.student_id).where(
+        ClassEnrollment.class_id == class_id))) if enroll_existing else set()
     seen = set()
     for item in rows:
         if item["status"] == "error":
             continue
         code = item["student_code"]
-        if code in existing or code in seen:
-            item.update(status="duplicate", message="MSSV đã tồn tại hoặc bị lặp trong file; giữ nguyên hồ sơ cũ.")
+        student = existing.get(code)
+        if code in seen:
+            item.update(status="duplicate", message="MSSV lặp trong file.")
+        elif student is not None:
+            if not enroll_existing or student.deleted_at is not None:
+                item.update(status="duplicate", message="MSSV đã tồn tại. Giữ nguyên hồ sơ cũ.")
+            else:
+                item.update(full_name=student.full_name, class_label=student.class_label,
+                            consent_status=student.consent_status)
+                if student.id in members:
+                    item.update(status="duplicate", message="Đã ghi danh vào lớp này.")
+                else:
+                    item.update(status="enroll", message="Ghi danh theo MSSV. Giữ nguyên hồ sơ hiện có.")
+        elif not item["full_name"]:
+            item.update(status="error", message="MSSV chưa có hồ sơ. Cần họ tên để tạo mới.")
+            continue
         seen.add(code)
+
+    # Bind confirmation to the exact actions previewed, including changes to the roster.
+    digest = sha256(f"{class_id}:{enroll_existing}".encode() + b"\0" + content)
+    for item in rows:
+        digest.update(repr((item, getattr(existing.get(item["student_code"]), "id", None))).encode())
+    digest = digest.hexdigest()
+    if not dry_run and expected_digest != digest:
+        raise HTTPException(409, "File, lớp hoặc danh sách đã thay đổi. Hãy xem trước lại trước khi nhập.")
     if not dry_run:
         try:
             for item in rows:
+                if item["status"] == "enroll":
+                    db.add(ClassEnrollment(class_id=class_id, student_id=existing[item["student_code"]].id))
+                    item.update(status="enrolled", message="Đã ghi danh hồ sơ có sẵn.")
+                    continue
                 if item["status"] != "valid":
                     continue
                 student = Student(**{field: item[field] for field in ALIASES})
@@ -202,7 +233,8 @@ def import_students(db, *, filename, content, actor_id, class_id=None, dry_run=T
                     db.add(ClassEnrollment(class_id=class_id, student_id=student.id))
                 item.update(status="imported", message="Đã thêm sinh viên" + (" và ghi danh vào lớp đã chọn." if class_id else "."))
             write_audit(db, actor_user_id=actor_id, action="students.import", entity_type="Student", entity_id="batch",
-                        after={"imported": sum(row["status"] == "imported" for row in rows), "class_id": class_id})
+                        after={"imported": sum(row["status"] == "imported" for row in rows), "class_id": class_id,
+                               "enrolled_existing": sum(row["status"] == "enrolled" for row in rows)})
             db.commit()
         except IntegrityError as exc:
             db.rollback()
@@ -211,7 +243,8 @@ def import_students(db, *, filename, content, actor_id, class_id=None, dry_run=T
             db.rollback()
             raise
     return dict(dry_run=dry_run, digest=digest, total=len(rows),
-                valid=sum(item["status"] in {"valid", "imported"} for item in rows),
+                valid=sum(item["status"] in {"valid", "imported", "enroll", "enrolled"} for item in rows),
+                existing_count=sum(item["status"] in {"enroll", "enrolled"} for item in rows),
                 imported=sum(item["status"] == "imported" for item in rows),
                 skipped=sum(item["status"] == "duplicate" for item in rows),
                 failed=sum(item["status"] == "error" for item in rows), rows=rows)

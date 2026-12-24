@@ -158,3 +158,39 @@ def test_size_row_limits_and_invalid_excel_are_rejected(monkeypatch):
     with pytest.raises(HTTPException) as error:
         parse_students("data.csv", b"student_code,full_name\n")
     assert error.value.status_code == 413
+
+
+@pytest.mark.parametrize("extension", ["csv", "xlsx"])
+def test_optional_enrollment_reuses_profiles_and_skips_duplicates(import_context, extension):
+    client, db, course, _ = import_context
+    active = Student(student_code="001", full_name="Tên gốc", consent_status="revoked")
+    deleted = Student(student_code="DEL", full_name="Deleted", deleted_at=utc_now())
+    db.add_all([active, deleted])
+    db.commit()
+    rows = [["MSSV", "Họ tên", "Đồng ý"], ["001", "Other", "granted"], ["001", "", ""],
+            ["NEW", "New", ""], ["DEL", "Old", ""], ["MISS", "", ""]]
+    if extension == "xlsx":
+        book = Workbook()
+        for row in rows:
+            book.active.append(row)
+        output = BytesIO()
+        book.save(output)
+        book.close()
+        content = output.getvalue()
+    else:
+        content = "\n".join(",".join(row) for row in rows).encode()
+    opts = dict(filename=f"students.{extension}", class_id=course.id, enroll_existing="true")
+    result = upload(client, content, **opts).json()
+    assert [r["status"] for r in result["rows"]] == ["enroll", "duplicate", "valid", "duplicate", "error"]
+    assert result["rows"][0]["full_name"] == active.full_name
+    assert db.scalar(select(ClassEnrollment)) is None
+    confirm = dict(dry_run="false", expected_digest=result["digest"])
+    assert upload(client, content, **{**opts, "enroll_existing": "false"}, **confirm).status_code == 409
+    saved = upload(client, content, **opts, **confirm).json()
+    assert saved["imported"] == saved["existing_count"] == 1
+    assert upload(client, content, **opts).json()["valid"] == 0
+    db.expire_all()
+    assert active.full_name == "Tên gốc" and active.consent_status == "revoked"
+    assert set(db.scalars(select(ClassEnrollment.student_id))) == {active.id, db.scalar(
+        select(Student.id).where(Student.student_code == "NEW"))}
+    assert client.get("/classes").json()[0]["student_count"] == 2

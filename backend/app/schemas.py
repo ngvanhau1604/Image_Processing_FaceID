@@ -71,6 +71,7 @@ class StudentImportResult(BaseModel):
     total: int
     valid: int
     imported: int
+    existing_count: int = 0
     skipped: int
     failed: int
     rows: list[StudentImportRow]
@@ -107,6 +108,7 @@ class ClassRead(BaseModel):
     teacher_id: int
     teacher_display_name: str | None = None
     term: str | None
+    student_count: int = 0
 
 
 class SessionCreate(BaseModel):

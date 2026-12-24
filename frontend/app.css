@@ -1171,9 +1171,52 @@ tbody tr:hover {
   .closed-session #attendanceStats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
+[data-page="students"] [hidden] { display: none !important; }
+[data-page="students"] .page-head { flex-wrap: wrap; margin-bottom: 16px; }
+[data-page="students"] .page-head h1 { margin: 0; }
+.directory-tabs { display: flex; gap: 24px; border-bottom: 1px solid var(--line); margin-bottom: 20px; }
+.directory-tabs button {
+  font: inherit; font-weight: 650; border: 0; border-bottom: 3px solid transparent;
+  padding: 10px 3px; background: none; color: var(--muted);
+}
+.directory-tabs button[aria-pressed="true"] { color: var(--accent-dark); border-color: var(--accent); }
+.directory-tools { padding: 18px 22px; }
+.directory-tools .card-head { margin-bottom: 12px; }
+.directory-tools.toolbar, .directory-tools .toolbar { margin-bottom: 0; }
+#assignSelected, #courseCount { margin-left: auto; }
+#studentDirectory input[type="checkbox"] { width: 17px; height: 17px; cursor: pointer; accent-color: var(--accent); }
+#studentDirectory .table-wrap { border-radius: 0 0 15px 15px; }
+#studentsTable tr:has(:checked) { background: #edf8f5; }
+#studentsTable .name-cell small { font-size: 12px; }
+#studentsTable .student-actions { justify-content: flex-end; }
+#studentDirectory th:last-child { text-align: right; }
+#currentCourses > div, .course-row {
+  display: flex; gap: 12px; align-items: center; justify-content: space-between;
+  border-top: 1px solid var(--line); padding: 14px 22px;
+}
+#currentCourses > div { padding: 8px 0; overflow-wrap: anywhere; }
+#currentCourses { margin-top: 8px; }
+.course-row .actions { margin: 0; }
+.course-name { background: transparent; border: 0; color: var(--ink); text-align: left;
+  padding: 4px 0; font: inherit; font-weight: 700; flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.course-name:hover { color: var(--accent); }
+.course-name small { display: block; margin-top: 3px; font-weight: 400; color: var(--muted); }
+#memberChoices .enrolled { background: #f6f8f8; color: var(--muted); cursor: default; }
+#memberChoices .badge { margin-left: auto; }
+#membershipSummary { font-size: 13px; margin-bottom: 12px; }
+#targetField { margin-bottom: 8px; }
+#targetField .link { margin-top: 6px; }
+@media(max-width: 760px) {
+  .directory-tools { padding: 14px; }
+  .course-row { flex-direction: column; align-items: stretch; padding: 14px; }
+  #assignSelected { margin-left: 0; }
+  [data-page="students"] .page-head h1 { font-size: 24px; }
+  [data-page="students"] .head-actions .btn { padding-inline: 10px; }
+  [data-page="students"] .manual-dialog { padding: 18px; }
+}
 .roster-bar {
   display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px;
-  padding: 18px 22px; margin-bottom: 20px;
+  padding: 18px 22px; border-bottom: 1px solid var(--line);
 }
 .roster-bar .field { flex: 1 1 300px; margin: 0; min-width: 0; }
 .roster-bar [hidden] { display: none; }
@@ -1181,7 +1224,7 @@ tbody tr:hover {
 [data-page="students"] .table-wrap :is(td, th) { padding-inline: 10px; }
 #studentsTable .name-cell { min-width: 105px; }
 #studentsTable .student-actions { display: flex; flex-wrap: wrap; gap: 5px; }
-#studentsTable .courses { display: block; color: var(--accent-dark); margin-top: 3px; }
+#studentsTable .courses { color: var(--accent-dark); max-width: 200px; }
 .members-dialog { width: min(540px, calc(100vw - 32px)); }
 .member-choices { max-height: 45vh; overflow: auto; margin: 14px 0 20px; }
 .member-choices label {
