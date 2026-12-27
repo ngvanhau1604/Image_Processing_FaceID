@@ -18,24 +18,47 @@ Bài kiểm tra Chromium dùng hai khuôn mặt vẽ bằng OpenCV, đăng ký 5
 
 ## Đo độc lập trên bàn
 
-Dùng phiên mới với nhiều lượt cho từng điều kiện và cùng tiêu chí trước khi xem kết quả. Đo từ đầu thu ảnh tới khi thiết bị xác minh quyết định. Đọc latency_ms theo request qua Serial. Timeout ghi riêng. Đo độ dài xung ở nhánh tải và quan sát chốt trực tiếp. ACK chỉ mô tả điều khiển GPIO.
+Dùng phiên mới với nhiều lượt cho từng điều kiện và cùng tiêu chí trước khi xem kết quả. Ghi một dòng cho một lượt độc lập, kể cả lượt thất bại. Dùng mã yêu cầu cuối để nối với nhật ký. Hai ảnh xác nhận cùng một lượt chỉ tính một lần. Loại lệnh mở thử của quản trị viên khỏi tập tự động. Giữ riêng bản ghi phiên bản đã nạp, phiên bản backend và cấu hình tại thời điểm thử. Mã Git do công cụ đọc là phiên bản lúc lập báo cáo.
 
 | Thử nghiệm | Mục tiêu | Bằng chứng phần cứng |
 | --- | --- | --- |
 | Tối thiểu 5 người, sáng tốt/yếu, thay đổi góc | Ít nhất 90% lượt hợp lệ cấp đúng người | Chờ đo |
 | Người lạ, đã thu hồi, nhiều mặt | 0 lần kích mở trong các lượt không hợp lệ | Chờ đo |
-| Độ trễ LAN, CPU Windows | p95 ≤ 5000 ms | Chờ đo |
+| Từ ảnh đầu của lượt tới lúc chốt mở | p95 ≤ 5000 ms | Chờ đo |
 | Khóa LY-03 | Xung khoảng 2 s, từng lần dưới 5 s theo mô tả nhà bán | Chờ đo |
 | Mất mạng, tắt backend, reset bo, mất ACK | Không phát sinh xung ngoài ý muốn | Chờ đo |
 | Tối thiểu 30 chu trình mở/ngắt | Ghi số xung, thời gian, số lỗi và quan sát chốt | Chờ đo |
 | Ảnh in và video phát lại | Báo cáo số lần nhận/từ chối riêng theo từng loại | Chờ đo |
 
-Dòng đầu CSV nghiệm thu:
+### Ghi nhận chuyển động chốt
 
-    request,scenario,session,condition,expected_code,recognized_code,result,pulse,pulse_ms,latency_ms
+Chỉ dùng mô hình đã xác minh theo [quy trình phần cứng](../firmware/README.md). Không chạy thử lặp khi chưa xác nhận chu kỳ nghỉ. Ưu tiên tận dụng video và log có sẵn. Giữ dữ liệu riêng ngoài Git. Gắn mã người thay tên thật.
 
-scenario dùng authorized, unknown, revoked, multiple, empty, print, video, fault hoặc cycle. result dùng GRANTED, DENIED, ERROR hoặc TIMEOUT. pulse dùng yes, no hoặc unobserved. Ghi riêng mã lượt kể cả khi timeout. Ghi actual recognized_code khi có kết quả danh tính. Chỉ nhập pulse_ms khi có quan sát xung, và ghi rõ nguồn đo trong condition. Chạy báo cáo:
+| Trường | Mốc đo |
+| --- | --- |
+| `latency_ms` | Thời gian của yêu cầu cuối trên Serial, từ lúc gọi lấy ảnh tới khi xử lý phản hồi. Để trống nếu TIMEOUT. |
+| `pulse_ms` | Độ dài xung. Ghi nguồn đo trong `condition`. ACK chỉ là phản hồi của thiết bị về đầu ra. |
+| `bolt_opened` | `yes` khi thấy chốt mở, `no` khi quan sát đủ lượt và chốt vẫn đóng, `unobserved` nếu chưa rõ. Ghi cả khi quyết định trái với chuyển động thực tế. |
+| `open_ms` | Từ lúc bắt đầu lấy ảnh đầu tiên của lượt tới lần đầu thấy chốt mở, gồm cả bước xác nhận. Chỉ điền khi có mốc đồng bộ và quan sát mở. |
+| `evidence_ref` | Mã video kèm mốc thời gian hoặc mã dòng trong biên bản quan sát. Bắt buộc cho cả `yes` và `no`. |
+
+Nếu có video, dùng cùng trục thời gian cho tín hiệu bắt đầu thu ảnh và chốt, lấy hiệu hai mốc theo mili giây. Ghi cách đồng bộ và độ phân giải thời gian. Serial hiện chỉ in kết quả sau quyết định. Nếu video chỉ cho thấy người bước tới và chốt mở, ghi thời gian đó riêng, để trống `open_ms`. Không cộng các phân vị, lấy thời điểm in GRANTED làm đầu lượt hay suy ra chốt mở từ ACK.
+
+Dòng đầu tệp `trials.csv` mã hóa UTF-8, phân cách bằng dấu phẩy.
+
+    request,scenario,session,condition,expected_code,recognized_code,result,pulse,pulse_ms,latency_ms,bolt_opened,open_ms,evidence_ref
+
+- `scenario` nhận `authorized`, `unknown`, `no_permission` (có hồ sơ nhưng chưa cấp quyền), `revoked`, `multiple`, `empty`, `print`, `video`, `fault` hoặc `cycle`. Với `authorized`, ghi mã người đúng vào `expected_code`, mã nhận ra vào `recognized_code` nếu có. Người lạ dùng nhãn `UNKNOWN`.
+- `result` nhận GRANTED, DENIED, ERROR hoặc TIMEOUT. `pulse` nhận yes, no hoặc unobserved. Chỉ nhập `pulse_ms` khi có xung. Không bỏ qua lượt mất phản hồi. Mỗi lượt có mã riêng.
+- CSV cũ thiếu ba cột cuối vẫn dùng được. Các lượt này thiếu quan sát chốt. Dữ liệu giả lập dùng đúng `--device webcam-demo` hoặc `--device esp-demo` cùng `--evidence simulator`, để trống thông tin cơ khí.
+
+Chạy trên dữ liệu thử thực với đúng môi trường Python của dự án.
 
     python -m smartdoor.evaluate report C:/private/trials.csv --camera OV3660 --device door-kit --evidence bench
 
-Báo cáo gồm commit Git, model, tập hiệu chỉnh, số lượt/điều kiện, số kết quả từng loại và p50/p95 kiểu nearest-rank của các lượt có độ trễ, kể cả DENIED và ERROR, loại TIMEOUT. Ghi kèm số TIMEOUT khi trích kết quả. Với dữ liệu mô phỏng dùng --device webcam-demo --evidence simulator. Xem riêng trường ly03_pulse_limit_exceeded. Chưa có đánh giá độ chính xác người thật, khả năng chống giả hoặc độ bền vật lý.
+### Đọc kết quả
+
+- `latency_p95_ms` tính trên yêu cầu có thời gian, gồm cả từ chối và lỗi, loại TIMEOUT. Ghi số TIMEOUT riêng.
+- `bench.correct_open_pct` tính số lượt được cấp đúng danh tính **và** thấy chốt mở trên toàn bộ lượt có quyền. Nếu thiếu quan sát hoặc chưa có lượt hợp lệ, kết quả là `null`. Đối chiếu số mã người riêng biệt với danh sách người thử tự nguyện.
+- `bench.open_p95_ms` dùng phân vị hạng gần nhất trên những lượt mở đúng có thời gian. Luôn báo cáo `measured_correct_opens` cùng `correct_opens`. Nếu thiếu mốc, chỉ mô tả tập con đã đo. Xem cả `wrong_identity_grant_pct` trong nhóm có quyền.
+- `negative_trials` gộp người lạ, chưa cấp quyền, đã thu hồi, nhiều mặt và khung trống. Kiểm tra riêng số lệnh cấp, số xung và số lần chốt mở. Chỉ kết luận không mở sai trong tập đã thử khi bao phủ các ca cần thiết, không thiếu quan sát và không có lần mở sai. Xem riêng các ca lỗi, chu kỳ, ảnh in và video trong `by_scenario`, kể cả `ly03_pulse_limit_exceeded` nếu có.

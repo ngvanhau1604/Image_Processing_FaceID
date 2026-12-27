@@ -84,11 +84,35 @@ def percentile(values, p):
     return sorted(values)[math.ceil(p * len(values)) - 1] if values else None
 
 
-def summarize(rows):
+def record_bolt(row, counts, correct_grant, opening_times):
+    """Only direct bench observations can establish movement of the bolt."""
+    observed = row.get("bolt_opened", "").strip() or "unobserved"
+    timing = row.get("open_ms", "").strip()
+    if observed not in {"yes", "no", "unobserved"}:
+        raise ValueError("Sai trạng thái quan sát chốt")
+    if observed != "unobserved" and not row.get("evidence_ref", "").strip():
+        raise ValueError("Thiếu mã minh chứng quan sát chốt")
+    counts["bolt_" + observed] += 1
+    if observed == "yes" and correct_grant:
+        counts["correct_opens"] += 1
+    if timing:
+        elapsed = float(timing)
+        if observed != "yes" or not math.isfinite(elapsed) or elapsed <= 0:
+            raise ValueError("Thời gian mở cần số dương và quan sát chốt mở")
+        if correct_grant:
+            opening_times.append(elapsed)
+
+
+def summarize(rows, *, bench=False):
     groups = defaultdict(Counter)
     latency, pulses, seen = [], [], set()
+    opening_times = []
+    authorized_codes = set()
     for row in rows:
-        request = row["request"].strip()
+        if None in row or None in row.values():
+            raise ValueError("Số cột trong dòng thử không khớp tiêu đề CSV")
+        row = {key: value.strip() for key, value in row.items()}
+        request = row["request"]
         if not request or request in seen:
             raise ValueError("Mã lượt thử bị thiếu hoặc trùng")
         seen.add(request)
@@ -96,6 +120,7 @@ def summarize(rows):
         if group not in {
             "authorized",
             "unknown",
+            "no_permission",
             "revoked",
             "multiple",
             "empty",
@@ -112,14 +137,26 @@ def summarize(rows):
             "unobserved",
         }:
             raise ValueError("Sai kết quả hoặc trạng thái quan sát")
-        if not all(row[k].strip() for k in ("session", "condition", "expected_code")):
+        if not all(row[k] for k in ("session", "condition", "expected_code")):
             raise ValueError("Thiếu điều kiện hoặc nhãn thực nghiệm")
         counts = groups[group]
         counts["trials"] += 1
         counts[result] += 1
         counts["pulse_" + row["pulse"]] += 1
-        if group == "authorized" and result == "GRANTED" and row["expected_code"] == row["recognized_code"]:
+        if group == "authorized":
+            if row["expected_code"].upper() == "UNKNOWN":
+                raise ValueError("Lượt có quyền cần mã người đã đăng ký")
+            authorized_codes.add(row["expected_code"])
+        correct = (
+            group == "authorized" and result == "GRANTED"
+            and row["expected_code"] == row["recognized_code"]
+        )
+        if correct:
             counts["correct_identity_grants"] += 1
+        if bench:
+            record_bolt(row, counts, correct, opening_times)
+        elif row.get("open_ms") or row.get("bolt_opened", "") not in {"", "unobserved"}:
+            raise ValueError("Không dùng giả lập làm minh chứng chuyển động chốt")
         if result != "TIMEOUT":
             value = float(row["latency_ms"])
             if not math.isfinite(value) or value < 0:
@@ -141,8 +178,9 @@ def summarize(rows):
             counts["wrong_identity_grant_pct"] = round(
                 100 * (counts["GRANTED"] - counts["correct_identity_grants"]) / trials, 2
             )
-    return dict(
+    report = dict(
         trials=len(seen),
+        distinct_authorized_codes=len(authorized_codes),
         by_scenario=groups,
         measured_latency=len(latency),
         latency_p50_ms=percentile(latency, 0.5),
@@ -151,6 +189,29 @@ def summarize(rows):
         pulse_min_ms=min(pulses, default=None),
         pulse_max_ms=max(pulses, default=None),
     )
+    if bench:
+        valid = groups.get("authorized", Counter())
+        negative = Counter()
+        for name in ("unknown", "no_permission", "revoked", "multiple", "empty"):
+            negative.update(groups.get(name, {}))
+        report["bench"] = dict(
+            authorized_trials=valid["trials"],
+            authorized_unobserved=valid["bolt_unobserved"],
+            correct_opens=valid["correct_opens"],
+            correct_open_pct=(
+                round(100 * valid["correct_opens"] / valid["trials"], 2)
+                if valid["trials"] and not valid["bolt_unobserved"] else None
+            ),
+            measured_correct_opens=len(opening_times),
+            open_p50_ms=percentile(opening_times, 0.5),
+            open_p95_ms=percentile(opening_times, 0.95),
+            negative_trials=negative["trials"],
+            negative_grants=negative["GRANTED"],
+            negative_pulses=negative["pulse_yes"],
+            negative_opens=negative["bolt_yes"],
+            negative_unobserved=negative["bolt_unobserved"],
+        )
+    return report
 
 
 def main():
@@ -171,7 +232,16 @@ def main():
         report = calibrate(store, args.device, args.csv, args.apply)
     else:
         with args.csv.open(encoding="utf-8-sig", newline="") as stream:
-            rows = list(csv.DictReader(stream))
+            reader = csv.DictReader(stream)
+            columns = reader.fieldnames or []
+            required = {
+                "request", "scenario", "session", "condition", "expected_code",
+                "recognized_code", "result", "pulse", "pulse_ms", "latency_ms",
+            }
+            optional = {"bolt_opened", "open_ms", "evidence_ref"}
+            if not required <= set(columns) <= required | optional or len(columns) != len(set(columns)):
+                parser.error("Kiểm tra tiêu đề CSV nghiệm thu, có cột thiếu, lạ hoặc trùng")
+            rows = list(reader)
         if not rows:
             parser.error("Cần có lượt thử")
         with store.transaction(False) as db:
@@ -181,17 +251,21 @@ def main():
         if not device or bool(device["simulated"]) != (args.evidence == "simulator"):
             parser.error("Loại bằng chứng không khớp thiết bị")
         calibration = json.loads(device["calibration"]) if device["calibration"] else {}
-        if set(calibration.get("calibration_sessions", [])) & {r["session"] for r in rows}:
+        try:
+            report = summarize(rows, bench=args.evidence == "bench")
+        except ValueError as exc:
+            parser.error(str(exc))
+        sessions = {r["session"].strip() for r in rows}
+        if {s.strip() for s in calibration.get("calibration_sessions", [])} & sessions:
             parser.error("Phiên nghiệm thu trùng phiên hiệu chỉnh")
-        report = summarize(rows)
         report.update(
             camera=args.camera,
             device=args.device,
             evidence=args.evidence,
             model=PROFILE,
             calibration=calibration,
-            conditions=sorted({r["condition"] for r in rows}),
-            sessions=sorted({r["session"] for r in rows}),
+            conditions=sorted({r["condition"].strip() for r in rows}),
+            sessions=sorted(sessions),
             git_commit=subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
         )
     print(json.dumps(report, ensure_ascii=False, indent=2))
