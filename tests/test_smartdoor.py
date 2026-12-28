@@ -105,6 +105,18 @@ def test_authorized_unknown_revoked_and_receipts(lab):
     assert event["execution"] == "stopped" and event["pulse_ms"] == 2000
 
 
+@pytest.mark.parametrize("age_ms,expected", [(3350, ("GRANTED", "authorized")), (4300, ("DENIED", "confirm_face"))])
+def test_real_camera_confirmation_cadence(lab, age_ms, expected):
+    person = lab.enroll()
+    lab.clear()
+    assert lab.admin(f"people/{person}/permission", "PUT", {"device": lab.device, "allowed": True}).is_success
+    assert lab.scan(b"first")[1] == "confirm_face"
+    with lab.store.transaction() as db:
+        db.execute("UPDATE events SET time=? WHERE device=? AND id=(SELECT MAX(id) FROM events WHERE device=?)",
+                   (now_ms() - age_ms, lab.device, lab.device))
+    assert lab.scan(b"second")[:2] == expected
+
+
 def test_renew_enrollment_abort_consent_and_manual(lab):
     person = lab.enroll()
     assert lab.admin("enrollments", "POST", {"device": lab.device, "person": person}).is_success

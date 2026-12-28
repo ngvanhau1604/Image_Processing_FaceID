@@ -12,6 +12,8 @@ from .storage import audit, now_ms
 from .vision import MAX_BYTES, PROFILE, rank_many
 
 router = APIRouter(prefix="/api/v1")
+# Real OV3660 bench requests can arrive 3.0–3.5 s apart.
+CONFIRM_WINDOW_MS = 4000
 
 
 @dataclass
@@ -159,7 +161,7 @@ def evaluate(db, device, ticket, obs, body, session, faces, scores):
         (name,),
     ).fetchone()
     if not (previous and previous["boot"] == ticket.boot and previous["reason"] == "confirm_face"
-            and previous["person"] == face.person and 0 <= now - previous["time"] <= 3000
+            and previous["person"] == face.person and 0 <= now - previous["time"] <= CONFIRM_WINDOW_MS
             and previous["frame_digest"] != sha256(body).hexdigest()):
         return Decision("DENIED", "confirm_face", face.person, **scores)
     return Decision("GRANTED", "authorized", face.person, **scores)

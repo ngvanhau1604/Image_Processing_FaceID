@@ -26,7 +26,7 @@ flowchart TD
 ```
 
 - **Nhận dạng** dùng OpenCV trên CPU. YuNet phát hiện mặt và các điểm mốc. Hệ thống loại ảnh kém chất lượng, căn chỉnh, trích vector 128 chiều bằng SFace rồi so độ tương đồng cosine với mẫu đã đăng ký. Điểm cao nhất phải đạt ngưỡng và cách đủ xa ứng viên thứ hai.
-- **Xác thực tự động** cần đúng một mặt, cùng người có quyền trong hai JPEG khác nhau liên tiếp trong 3 giây, cùng lần khởi động thiết bị. Thiết bị thật phải được hiệu chỉnh trước. Sau khi mở, người dùng cần rời khung để bắt đầu lượt mới.
+- **Xác thực tự động** cần đúng một mặt, cùng người có quyền trong hai JPEG khác nhau liên tiếp trong 4 giây, cùng lần khởi động thiết bị. Thiết bị thật phải được hiệu chỉnh trước. Sau khi mở, người dùng cần rời khung để bắt đầu lượt mới.
 - **Nhiều mặt** có thể hiện tên và quyền riêng của từng người. Khi phát hiện từ hai mặt, quyết định chung là giữ khóa, kể cả khi cả hai đều có quyền. Nếu camera bỏ sót một mặt thì quy tắc này không phát hiện được nhóm.
 - **Mở thử** là lệnh riêng của quản trị viên, có ghi nhật ký. ACK cho biết thiết bị báo đã điều khiển đầu ra. Muốn xác nhận chốt dịch chuyển phải quan sát trực tiếp.
 
