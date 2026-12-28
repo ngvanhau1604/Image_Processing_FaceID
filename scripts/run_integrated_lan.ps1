@@ -1,9 +1,10 @@
-# Already-provisioned, camera-only demo. Close the Arduino Serial Monitor first.
+# Already-provisioned LAN demo. Camera-only by default. Close Serial Monitor first.
 param(
     [Parameter(Mandatory=$true)][string]$Address,
     [string]$Port = "COM10",
     [string]$ArduinoCli,
-    [switch]$ManualUpload
+    [switch]$ManualUpload,
+    [switch]$RelayBench
 )
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
@@ -23,8 +24,36 @@ $network = "$Address/$($nic[0].PrefixLength)"
 $firmware = Join-Path $data "firmware\smart_door"
 $config = Join-Path $firmware "private_config.h"
 $header = [IO.File]::ReadAllText($config)
-if ($header -notmatch '(?m)^constexpr int RELAY_PIN = -1;\r?$') {
-    throw "This runner is camera-only. Use the camera-only profile and disconnect the relay."
+# Only the existing Hau OV3660 pin map and the bench-verified GPIO21 HIGH
+# are supported by this convenience runner. Never auto-enable another pin.
+$relayPinPattern = '(?m)^constexpr int RELAY_PIN = (-1|21);\r?$'
+$relayPolarityPattern = '(?m)^constexpr bool RELAY_ACTIVE_HIGH = (true|false);\r?$'
+if ([regex]::Matches($header, $relayPinPattern).Count -ne 1 -or
+    [regex]::Matches($header, $relayPolarityPattern).Count -ne 1) {
+    throw "Unsupported private relay configuration. Use explicit hardware provisioning."
+}
+if ($RelayBench) {
+    $profile = Get-Content -Raw -LiteralPath (Join-Path $root "firmware\hau-ov3660.camera.json") | ConvertFrom-Json
+    $camera = $profile.camera
+    $pins = @($camera.d0, $camera.d1, $camera.d2, $camera.d3, $camera.d4, $camera.d5, $camera.d6, $camera.d7,
+              $camera.xclk, $camera.pclk, $camera.vsync, $camera.href, $camera.sda, $camera.scl, $camera.pwdn, $camera.reset)
+    $expected = 'constexpr int CAM_PINS[16] = {' + ($pins -join ',') + '};'
+    if ($pins -contains 21 -or -not $header.Contains($expected)) {
+        throw "GPIO21 bench mode requires the verified Hau camera pin map."
+    }
+    $confirmation = Read-Host "Disconnect relay wiring and LY-03 power before flashing. Type BENCH to confirm"
+    if ($confirmation -cne "BENCH") { throw "Bench upload cancelled." }
+    $header = [regex]::Replace($header, $relayPinPattern, 'constexpr int RELAY_PIN = 21;')
+    $header = [regex]::Replace($header, $relayPolarityPattern, 'constexpr bool RELAY_ACTIVE_HIGH = true;')
+    $mode = "GPIO21 active-HIGH bench (relay and lock unplugged during flash)"
+} else {
+    if ($header -notmatch '(?m)^constexpr int RELAY_PIN = -1;\r?$') {
+        $confirmation = Read-Host "Disconnect relay wiring and LY-03 power before returning to camera-only. Type CAMERA to confirm"
+        if ($confirmation -cne "CAMERA") { throw "Camera-only upload cancelled." }
+    }
+    $header = [regex]::Replace($header, $relayPinPattern, 'constexpr int RELAY_PIN = -1;')
+    $header = [regex]::Replace($header, $relayPolarityPattern, 'constexpr bool RELAY_ACTIVE_HIGH = false;')
+    $mode = "camera-only (relay disabled)"
 }
 $base = 'constexpr char BASE_URL[] = "https://' + $Address + ':8443";'
 if (-not $header.Contains($base)) { throw "Provisioned backend URL does not match Wi-Fi IP." }
@@ -36,7 +65,7 @@ $replacement = 'constexpr char NTP_HOST[] = "' + $Address + '";'
 [IO.File]::WriteAllText($config, [regex]::Replace($header,$pattern,$replacement), ([System.Text.UTF8Encoding]::new($false)))
 Copy-Item -LiteralPath (Join-Path $root "firmware\smart_door\smart_door.ino") -Destination $firmware -Force
 Copy-Item -LiteralPath (Join-Path $root "firmware\smart_door\defaults.h") -Destination $firmware -Force
-Write-Host "Private firmware updated to LAN NTP (relay disabled)."
+Write-Host "Private firmware updated to LAN NTP: $mode."
 
 if (-not $ArduinoCli -and -not $ManualUpload) {
     $found = Get-Command arduino-cli.exe -ErrorAction SilentlyContinue
@@ -89,7 +118,7 @@ try {
         while (-not $clock.HasExited) { Start-Sleep -Seconds 2; $clock.Refresh() }
     }
     else {
-        Write-Host "Uploading camera-only firmware to $Port ..."
+        Write-Host "Uploading $mode firmware to $Port ..."
         & $ArduinoCli @cliArgs upload --fqbn $fqbn --port $Port --build-path $build $firmware
         if ($LASTEXITCODE -ne 0) { throw "Upload failed. Check that Serial Monitor is closed and COM port matches." }
         Write-Host "Monitoring at 115200. Ctrl+C stops LAN time and restores Windows Time."
