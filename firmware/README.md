@@ -92,7 +92,7 @@ Không cần màn hình ở cửa. Bản mặc định chỉ in `cue=... output=
 | Sắp ngắt | 1 tiếng 1.800 Hz khoảng 0,35 giây trước khi ngắt |
 | Người mới đang chờ hết nghỉ | 1 tiếng trầm 800 Hz |
 | Chưa có quyền | 2 tiếng trầm 600 Hz |
-| Ảnh chưa đủ để nhận diện | 3 tiếng 900 Hz |
+| Ảnh chưa đủ để nhận diện | 1 tiếng trầm 600 Hz kéo dài 500 ms |
 | Gián đoạn kết nối hoặc xử lý kéo dài | 1 tiếng dài 500 Hz |
 | Đăng ký | 2 tiếng bắt đầu, 1 tiếng ngắn mỗi mẫu, 3 tiếng tăng dần khi đủ mẫu |
 | Nhiều mặt kéo dài khi thu mẫu hoặc hết hạn | 1 tiếng 750 Hz hoặc 650 Hz dài |

@@ -83,5 +83,6 @@ def test_preview_matches_firmware_patterns():
 
     cues = patterns()
     assert len(cues) == 14
+    assert cues["retry"] == [(600, 500)]
     assert cues["open"] == [(1600, 100), (0, 55), (2400, 150)]
     assert all(notes and sum(ms for _, ms in notes) <= 500 for notes in cues.values())
