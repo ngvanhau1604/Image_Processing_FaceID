@@ -33,6 +33,7 @@ HTTPClient http;
 String activeRequest;
 uint32_t pulseBegan = 0;
 String bootId;
+String previousFrame;  // Cleared on any break in the verified capture stream.
 uint8_t keyBytes[32];
 esp_timer_handle_t cutOff = nullptr;
 volatile uint32_t stoppedAt = 0;
@@ -108,6 +109,7 @@ bool post(const char* path, const Ticket& t, uint8_t* data, size_t len, String& 
   http.addHeader("Content-Type",strcmp(path,VERIFY)==0 ? "image/jpeg" : "text/plain");
   if (!strcmp(path,VERIFY)) {
     http.addHeader("X-Door-Feedback","1");
+    http.addHeader("X-Door-Previous",previousFrame.isEmpty() ? String("reset") : previousFrame);
     if (RELAY_PIN<0) http.addHeader("X-Door-Output","disabled");
   }
   http.addHeader("X-Device",DEVICE_ID); http.addHeader("X-Boot",bootId);
@@ -267,6 +269,7 @@ void loop() {
   auto wifiStatus=WiFi.status();
   static uint32_t lastReconnect=0;
   if (wifiStatus!=WL_CONNECTED) {
+    previousFrame="";
     if (linkState.failure(millis())) Sound::play("offline");
     if (networkReady) tls.stop();
     networkReady=false;
@@ -289,6 +292,7 @@ void loop() {
     Serial.println("NTP synchronization requested");
   }
   if (utcMs()<1700000000000LL) {
+    previousFrame="";
     if (linkState.failure(millis())) Sound::play("offline");
     reportWait("Waiting for NTP time; check DNS and NTP connectivity");
     delay(500); return;
@@ -301,12 +305,14 @@ void loop() {
   // A single framebuffer can hold a JPEG from before a network stall.
   auto* buffered=esp_camera_fb_get();
   if (!buffered) {
+    previousFrame="";
     if (linkState.failure(millis())) Sound::play("offline");
     reportWait("Camera not ready"); delay(linkState.retryMs()); return;
   }
   esp_camera_fb_return(buffered);
   auto* frame=esp_camera_fb_get();
   if (!frame) {
+    previousFrame="";
     if (linkState.failure(millis())) Sound::play("offline");
     reportWait("Camera JPEG capture failed"); delay(linkState.retryMs()); return;
   }
@@ -329,16 +335,21 @@ void loop() {
   }
   Serial.printf("request=%s decision=%s reason=%s latency_ms=%lu\n",pending.request.c_str(),decision.c_str(),reason.c_str(),(unsigned long)(millis()-started));
   if (!verified || decision=="ERROR" || WiFi.status()!=WL_CONNECTED) {
+    previousFrame="";
     if (linkState.failure(millis())) Sound::play("offline");
     reportStopped();
     delay(linkState.retryMs());
     return;
   }
+  previousFrame=pending.request;
   bool recovered=linkState.success(millis());
   if (decision=="GRANTED") {
     pulse(pending.request);
   } else if (stopped) {
-    if (cue.length() && cue!="none") Sound::play(cue.c_str(),false);
+    // A missed tick is safer than replaying a stale countdown after a stall.
+    bool tick=cue.startsWith("tick");
+    bool current=!tick || (reason=="cooldown" && RELAY_PIN>=0 && millis()-started<1000);
+    if (current && cue.length() && cue!="none") Sound::play(cue.c_str(),false);
     else if (recovered && reason=="no_face") Sound::play("ready");
   }
   reportStopped();

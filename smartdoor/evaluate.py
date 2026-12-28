@@ -107,6 +107,7 @@ def summarize(rows, *, bench=False):
     groups = defaultdict(Counter)
     latency, pulses, seen = [], [], set()
     opening_times = []
+    visit_latency = []
     authorized_codes = set()
     for row in rows:
         if None in row or None in row.values():
@@ -162,6 +163,11 @@ def summarize(rows, *, bench=False):
             if not math.isfinite(value) or value < 0:
                 raise ValueError("Độ trễ không hợp lệ")
             latency.append(value)
+        if row.get("auth_ms"):
+            elapsed = float(row["auth_ms"])
+            if not correct or not math.isfinite(elapsed) or elapsed <= 0:
+                raise ValueError("auth_ms cần thời gian dương cho lượt xác thực đúng")
+            visit_latency.append(elapsed)
         if row["pulse_ms"]:
             width = float(row["pulse_ms"])
             if not math.isfinite(width) or width < 0 or row["pulse"] != "yes":
@@ -190,6 +196,19 @@ def summarize(rows, *, bench=False):
         measured_pulses=len(pulses),
         pulse_min_ms=min(pulses, default=None),
         pulse_max_ms=max(pulses, default=None),
+    )
+    positive, stranger = groups.get("authorized", Counter()), groups.get("unknown", Counter())
+
+    def percentage(numerator, denominator):
+        return round(100 * numerator / denominator, 2) if denominator else None
+
+    report["authentication"] = dict(
+        success_pct=percentage(positive["correct_identity_grants"], positive["trials"]),
+        false_reject_pct=percentage(positive["DENIED"], positive["trials"]),
+        false_accept_pct=percentage(stranger["GRANTED"], stranger["trials"]),
+        measured_visits=len(visit_latency),
+        visit_p50_ms=percentile(visit_latency, 0.5),
+        visit_p95_ms=percentile(visit_latency, 0.95),
     )
     if bench:
         valid = groups.get("authorized", Counter())
@@ -240,7 +259,7 @@ def main():
                 "request", "scenario", "session", "condition", "expected_code",
                 "recognized_code", "result", "pulse", "pulse_ms", "latency_ms",
             }
-            optional = {"bolt_opened", "open_ms", "evidence_ref"}
+            optional = {"bolt_opened", "open_ms", "evidence_ref", "auth_ms"}
             if not required <= set(columns) <= required | optional or len(columns) != len(set(columns)):
                 parser.error("Kiểm tra tiêu đề CSV nghiệm thu, có cột thiếu, lạ hoặc trùng")
             rows = list(reader)

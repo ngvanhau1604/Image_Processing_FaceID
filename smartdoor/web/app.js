@@ -14,6 +14,7 @@ const reasons = {
   permitted: "Có quyền",
   permission_denied: "Đã nhận diện · chưa có quyền",
   unknown: "Người lạ · Không đủ độ tin cậy",
+  ambiguous: "Hai danh tính có điểm quá gần nhau",
   manual: "Quản trị mở thử",
   no_face: "Không có mặt",
   multiple_faces: "Nhiều khuôn mặt",
@@ -307,6 +308,10 @@ function drawFaces(ctx, boxes, result) {
   const state = stopped ? "Dừng cấp block" : states[result.decision];
   el("frameStatus").textContent = result.count + " mặt · Backend · " + state +
     " · " + (reasons[result.reason] || result.reason);
+  if (result.wait_ms > 0) {
+    el("frameStatus").textContent = result.count + " mặt · Đã xác nhận quyền · Còn khoảng " +
+      Math.ceil(result.wait_ms / 1000) + " giây nghỉ · Giữ mặt trong khung";
+  }
   const current = devices.find(d => d.id === el("device").value);
   if (current?.simulated) {
     el("policy").textContent = result.enrolling ? "Tạm dừng mở khóa khi đăng ký mẫu." :

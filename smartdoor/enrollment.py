@@ -39,6 +39,8 @@ def start(payload: Enrollment, request: Request, actor=Depends(current_admin)):
         db.execute(
             "UPDATE devices SET empty_since=NULL,manual_until=NULL WHERE id=?", (payload.device,)
         )
+        request.app.state.continuity.pop(payload.device, None)
+        request.app.state.preview.pop(payload.device, None)
         audit(db, actor, "start_enrollment", f"{payload.person}/{payload.device}")
     return {"target": payload.samples}
 

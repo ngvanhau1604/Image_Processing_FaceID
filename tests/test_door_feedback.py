@@ -82,7 +82,23 @@ def test_preview_matches_firmware_patterns():
     from scripts.preview_buzzer import patterns
 
     cues = patterns()
-    assert len(cues) == 14
+    assert len(cues) == 17
+    assert [hz for hz, _ in cues["wait"] if hz] == [1000, 1000]
+    assert cues["tick3"] == cues["tick2"]
+    assert cues["tick1"][0][0] > cues["tick2"][0][0]
     assert cues["retry"] == [(600, 500)]
     assert cues["open"] == [(1600, 100), (0, 55), (2400, 150)]
     assert all(notes and sum(ms for _, ms in notes) <= 500 for notes in cues.values())
+
+
+def test_late_arrival_skips_elapsed_ticks():
+    f = Feedback("test")
+    faces = [FaceResult("permitted", 5)]
+
+    def emit(ms):
+        d = Decision("DENIED", "cooldown", waiting=frozenset([5]), remaining_ms=ms)
+        return f.frame(10000-ms, d, faces)[0]
+
+    assert [emit(ms) for ms in (2150, 1800, 1650, 950, 100)] == ["wait", "tick2", "none", "tick1", "none"]
+    assert f.frame(10000, Decision("DENIED", "no_face"), [])[0] == "none"
+    assert not f.waiting

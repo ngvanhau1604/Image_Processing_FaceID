@@ -1,8 +1,9 @@
-"""One YuNet pass per JPEG, bounded independent SFace probes on the original frame."""
+"""Bounded roll-aware detection, bounded independent SFace probes on the original frame."""
 
 from dataclasses import dataclass
 from hashlib import sha256
 from io import BytesIO
+import logging
 from threading import Lock
 from time import perf_counter
 
@@ -19,12 +20,16 @@ from ai_pipeline.detection import (
 from ai_pipeline.gallery import CompiledGallery
 from ai_pipeline.quality import MIN_FACE_SIZE, assess_face_quality_v2
 
+from .roll import detect
+
+log = logging.getLogger(__name__)
+
 SFACE_FILENAME = "face_recognition_sface_2021dec.onnx"
 SFACE_SHA256 = "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79"
 PROFILE = f"yunet-{YUNET_SHA256[:12]}_sface-{SFACE_SHA256[:12]}_aligned-v1"
 MAX_BYTES = 1_000_000
 MAX_PROBES = 8
-# Preserve group detail on wide frames without upscaling VGA or running YuNet twice.
+# Preserve group detail on wide frames without upscaling VGA.
 DETECT_MAX_SIDE = 960
 
 
@@ -117,19 +122,23 @@ class Vision:
                     lab = cv2.cvtColor(frame, cv2.COLOR_BGR2LAB)
                     lab[:, :, 0] = cv2.createCLAHE(2.0, (8, 8)).apply(lab[:, :, 0])
                     detector_frame = cv2.cvtColor(lab, cv2.COLOR_LAB2BGR)
-                faces = self.detector.landmark_rows(detector_frame)
+                faces, passes = detect(self.detector, detector_frame, enrolling)
+                if log.isEnabledFor(logging.DEBUG):
+                    log.debug("detect_ms=%.1f passes=%d count=%d corrections=%s",
+                              (perf_counter()-start)*1000, passes, len(faces),
+                              [face.angle for face in faces[:MAX_PROBES]])
                 if timings is not None:
                     timings["detect_ms"].append((perf_counter() - start) * 1000)
                 if not faces:
                     return Observation("no_face")
                 # Keep detector order and the original count, even on poor quality or overflow.
                 rows = faces[:MAX_PROBES]
-                boxes = tuple(tuple(float(v) for v in row[:4]) for row in rows)
+                boxes = tuple(tuple(float(v) for v in face.row[:4]) for face in rows)
                 if enrolling and len(faces) > 1:
                     return Observation("multiple_faces", boxes=boxes, count=len(faces))
                 probes = tuple(
-                    Probe("small") if not enrolling and min(row[2:4]) < self.activation_px
-                    else self._probe(frame, row, timings) for row in rows
+                    Probe("small") if face.side < (self.min_face if enrolling else self.activation_px)
+                    else self._probe(frame, face.row, timings, face.corners) for face in rows
                 )
                 if len(faces) > 1:
                     return Observation("multiple_faces", boxes=boxes, probes=probes, count=len(faces))
@@ -137,7 +146,7 @@ class Vision:
             except (ValueError, OSError, cv2.error):
                 return Observation("ai_unavailable")
 
-    def _probe(self, frame, row, timings):
+    def _probe(self, frame, row, timings, corners=None):
         try:
             x, y, w, h = row[:4]
             crop = frame[
@@ -146,7 +155,13 @@ class Vision:
             ]
             if min(w, h) < self.min_face:
                 return Probe("small")
-            quality = assess_face_quality_v2(crop)
+            mask = None
+            if corners is not None:
+                mask = np.zeros(crop.shape[:2], np.uint8)
+                offset = [max(0, int(x)), max(0, int(y))]
+                cv2.fillConvexPoly(mask, np.rint(corners - offset).astype(np.int32), 1)
+            quality = assess_face_quality_v2(crop, mask)
+            log.debug("size=%.0fx%.0f quality=%s metrics=%s", w, h, quality.reason, quality.metrics)
             if not quality.accepted:
                 reason = (quality.reason or "").lower()
                 label = next(

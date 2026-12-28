@@ -62,7 +62,11 @@ Chạy trên dữ liệu thử thực với đúng môi trường Python của d
 
     python -m smartdoor.evaluate report C:/private/trials.csv --camera OV3660 --device door-kit --evidence bench
 
+Có thể thêm cột cuối `auth_ms` cho lượt cấp đúng danh tính. Đo từ lúc bắt đầu thu ảnh đầu tiên đến khi nhận GRANTED, trừ đúng phần nghỉ bắt buộc trùng với lượt này. Nếu không tách được thời gian thì để trống. Giữ riêng thời gian chờ thực tế để đánh giá trải nghiệm. Xem [quy trình năm người](ROLL_WAIT.md).
+
 ### Đọc kết quả
+
+- `authentication` báo tỷ lệ cấp đúng và tỷ lệ DENIED trong toàn bộ lượt có quyền, tỷ lệ GRANTED trên lượt người lạ, kèm số lượt đúng có đo `auth_ms` và trung vị/p95. Tách lỗi, hết hạn và cấp sai danh tính khi đọc tỷ lệ từ chối. Không có mẫu thì tỷ lệ hoặc phân vị tương ứng là null.
 
 - `latency_p95_ms` tính trên yêu cầu có thời gian, gồm cả từ chối và lỗi, loại TIMEOUT. Ghi số TIMEOUT riêng.
 - `bench.correct_open_pct` tính số lượt được cấp đúng danh tính **và** thấy chốt mở trên toàn bộ lượt có quyền. Nếu thiếu quan sát hoặc chưa có lượt hợp lệ, kết quả là `null`. Đối chiếu số mã người riêng biệt với danh sách người thử tự nguyện.

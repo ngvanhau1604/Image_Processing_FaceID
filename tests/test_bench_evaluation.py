@@ -95,3 +95,13 @@ def test_cli_reports_bench_only_for_real_device(tmp_path, monkeypatch, capsys):
     args[-1] = "webcam-demo"
     with pytest.raises(SystemExit):
         main()
+
+
+def test_authentication_denominators_and_latency():
+    rows = [trial(auth_ms="1350"), trial("2", result="DENIED", latency_ms="500"),
+            trial("3", scenario="unknown", result="GRANTED", latency_ms="300"),
+            trial("4", scenario="revoked", result="DENIED", latency_ms="200")]
+    report = summarize(rows, bench=True)["authentication"]
+    assert report == dict(success_pct=50, false_reject_pct=50, false_accept_pct=100,
+                          measured_visits=1, visit_p50_ms=1350, visit_p95_ms=1350)
+    assert summarize([trial()], bench=True)["authentication"]["false_accept_pct"] is None

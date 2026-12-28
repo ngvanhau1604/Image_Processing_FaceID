@@ -1,4 +1,7 @@
 import hmac
+import logging
+from collections import defaultdict
+from time import monotonic
 from hashlib import sha256
 import sqlite3
 from dataclasses import dataclass
@@ -12,6 +15,7 @@ from .protocol import BENCH_REST, SIM_REST, PULSE, VERIFY, DEVICE, HEX, WINDOW, 
 from .storage import audit, now_ms
 from .vision import MAX_BYTES, PROFILE, rank_many
 
+log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1")
 # Real OV3660 bench requests can arrive 3.0–3.5 s apart.
 CONFIRM_WINDOW_MS = 4000
@@ -26,7 +30,8 @@ class Decision:
     score: float | None = None
     runner_up: float | None = None
     candidate: int | None = None
-    waiting: bool = False
+    waiting: frozenset[int] = frozenset()
+    remaining_ms: int = 0
 
 
 async def bounded_body(request: Request):
@@ -103,10 +108,14 @@ def recognize(db, device, obs):
             results.append(FaceResult(probe.reason))
             continue
         rank = next(valid)
+        log.debug("match best=%.3f second=%.3f threshold=%.3f margin=%.3f",
+                  rank.score, rank.second_score, threshold, margin)
         if not calibrated and not device["simulated"]:
             results.append(FaceResult("calibration_required"))
-        elif rank.person_id is None or rank.score < threshold or rank.score - rank.second_score < margin:
+        elif rank.person_id is None or rank.score < threshold:
             results.append(FaceResult("unknown"))
+        elif rank.score - rank.second_score < margin:
+            results.append(FaceResult("ambiguous"))
         else:
             allowed = rank.person_id in permitted
             results.append(FaceResult("permitted" if allowed else "permission_denied", rank.person_id))
@@ -118,11 +127,20 @@ def recognize(db, device, obs):
     return results, scores
 
 
-def interlock(db, device, now):
-    last = db.execute(
+def last_grant(db, device):
+    return db.execute(
         "SELECT * FROM events WHERE device=? AND decision='GRANTED' ORDER BY id DESC LIMIT 1",
         (device["id"],),
     ).fetchone()
+
+
+def rest_remaining(last, device, now):
+    rest = SIM_REST if device["simulated"] else BENCH_REST
+    return max(0, max(last["time"] + PULSE, last["stopped_at"] or 0) + rest - now)
+
+
+def interlock(db, device, now):
+    last = last_grant(db, device)
     if not last:
         return None
     rest = SIM_REST if device["simulated"] else BENCH_REST
@@ -136,7 +154,7 @@ def interlock(db, device, now):
             return "awaiting_stop"
     elif not device["simulated"] and (last["pulse_ms"] or 0) > PULSE:
         return "pulse_overrun"
-    if age < PULSE + rest or now - (last["stopped_at"] or 0) < rest:
+    if rest_remaining(last, device, now):
         return "cooldown"
     if not device["simulated"] and device["held"]:
         return "single_pulse"
@@ -151,7 +169,7 @@ def served_people(db, device, obs, faces, guard, same_boot, now):
     known = {f.person for f in faces if f.person is not None}
     reliable = obs.reason == "no_face" or (
         faces and len(faces) >= obs.count and all(
-            f.reason in ("permitted", "permission_denied", "unknown") for f in faces
+            f.reason in ("permitted", "permission_denied") for f in faces
         )
     )
     can_release = reliable and guard in ("single_pulse", "cooldown")
@@ -185,7 +203,7 @@ def served_people(db, device, obs, faces, guard, same_boot, now):
     return set(served)
 
 
-def evaluate(db, device, ticket, obs, body, session, faces, scores, started_at, digest):
+def evaluate(db, device, ticket, obs, body, session, faces, scores, started_at, digest, continuous):
     now = now_ms()
     name = device["id"]
     same_boot = device["boot"] == ticket.boot
@@ -205,7 +223,7 @@ def evaluate(db, device, ticket, obs, body, session, faces, scores, started_at, 
     guard = interlock(db, device, now)
     eligible = allowed
     if not device["simulated"] and device["held"]:
-        served = served_people(db, device, obs, faces, guard, same_boot, now)
+        served = served_people(db, device, obs, faces, guard, same_boot and continuous, now)
         eligible = allowed - served if served is not None else set()
         if eligible and guard == "single_pulse":
             guard = None
@@ -225,7 +243,7 @@ def evaluate(db, device, ticket, obs, body, session, faces, scores, started_at, 
                   (name, digest, now - 60_000)).fetchone():
         return Decision("DENIED", "duplicate_frame", **scores)
     confirmed = set()
-    if (previous and previous["boot"] == ticket.boot and previous["time"] >= started_at
+    if (continuous and previous and previous["boot"] == ticket.boot and previous["time"] >= started_at
             and previous["reason"] in ("confirm_face", "block_active", "cooldown")
             and previous["frame_digest"] and previous["sent_at"] is not None
             and 0 <= ticket.sent - previous["sent_at"] <= CONFIRM_WINDOW_MS
@@ -235,7 +253,11 @@ def evaluate(db, device, ticket, obs, body, session, faces, scores, started_at, 
         ))
     person = min(confirmed or eligible or allowed)
     if guard:
-        return Decision("DENIED", guard, person, waiting=bool(confirmed), **scores)
+        if guard == "cooldown" and confirmed and not device["simulated"]:
+            remaining = rest_remaining(last_grant(db, device), device, now)
+            return Decision("DENIED", guard, person, waiting=frozenset(confirmed),
+                            remaining_ms=remaining, **scores)
+        return Decision("DENIED", guard, person, **scores)
     if not confirmed:
         return Decision("DENIED", "confirm_face", person, **scores)
     return Decision("GRANTED", "authorized", person, **scores)
@@ -247,11 +269,26 @@ def verify(request: Request, body: bytes = Depends(bounded_body)):
         device, ticket = authenticate(request, db, body)
         expire(db, now_ms())
         session = db.execute("SELECT * FROM enrollments WHERE device=?", (ticket.device,)).fetchone()
-        obs = request.app.state.vision.observe(body, enrolling=session is not None)
+        state = request.app.state
+        vision = state.vision
+        timings = defaultdict(list) if log.isEnabledFor(logging.DEBUG) else None
+        if timings is not None:
+            obs = vision.observe(body, timings, enrolling=session is not None)
+        else:
+            obs = vision.observe(body, enrolling=session is not None)
+        start = monotonic()
         faces, scores = ([], {}) if session else recognize(db, device, obs)
         digest = sha256(body).hexdigest() if any(f.reason == "permitted" for f in faces) else None
-        result = evaluate(db, device, ticket, obs, body, session, faces, scores, request.app.state.started_at, digest)
-        if result.status == "GRANTED" and request.headers.get("X-Door-Output") == "disabled":
+        log.debug("stages_ms=%s match_ms=%.1f", timings, (monotonic()-start)*1000)
+        # This optional hint can only invalidate evidence, never authorize a grant.
+        disabled = request.headers.get("X-Door-Output") == "disabled"
+        prior = state.continuity.get(ticket.device)
+        continuous = bool(prior and prior[0] == ticket.boot
+                          and prior[3] == disabled
+                          and 0 <= monotonic() - prior[2] <= CONFIRM_WINDOW_MS / 1000
+                          and request.headers.get("X-Door-Previous", prior[1]) == prior[1])
+        result = evaluate(db, device, ticket, obs, body, session, faces, scores, state.started_at, digest, continuous)
+        if disabled and (result.status == "GRANTED" or result.waiting):
             result = Decision("DENIED", "camera_only", result.person)
         expires = min(ticket.sent + WINDOW, now_ms() + 2500)
         if result.status == "GRANTED":
@@ -289,7 +326,13 @@ def verify(request: Request, body: bytes = Depends(bounded_body)):
                 "INSERT INTO event_faces(event,position,person,reason) VALUES(?,?,?,?)",
                 [(event, i, face.person, face.reason) for i, face in enumerate(faces)],
             )
+        if session or result.status == "ERROR":
+            state.continuity.pop(ticket.device, None)
+        else:
+            state.continuity[ticket.device] = (ticket.boot, ticket.request, monotonic(), disabled)
         reason = result.reason
+        if not continuous and ticket.device in state.feedback:
+            state.feedback[ticket.device].reset_wait()
         if request.headers.get("X-Door-Feedback") == "1":
             feedback = request.app.state.feedback.get(ticket.device)
             if not feedback or feedback.boot != ticket.boot:
@@ -300,6 +343,7 @@ def verify(request: Request, body: bytes = Depends(bounded_body)):
     if obs.reason not in ("invalid_jpeg", "ai_unavailable"):
         summary = dict(
             faces=[vars(f) for f in faces], count=obs.count, reason=result.reason,
+            wait_ms=result.remaining_ms,
             decision=result.status, enrolling=session is not None, request=ticket.request,
         )
         request.app.state.preview[ticket.device] = (now_ms(), body, obs.boxes, summary)

@@ -9,13 +9,20 @@ class Feedback:
     absent: int | None = None
     arrived: bool = False
     warned: bool = False
-    waiting: bool = False
+    waiting: frozenset[int] = frozenset()
+    next_tick: int = 3
     bad_since: int | None = None
     enrollment: int | None = None
     group_since: int | None = None
 
+    def reset_wait(self):
+        self.waiting = frozenset()
+        self.next_tick = 3
+
     def frame(self, now, result, faces, session=None):
         reason = result.reason
+        if not result.waiting or not 0 <= now - self.last <= 4000:
+            self.reset_wait()
         if now - self.last > 4000:
             self.absent = self.bad_since = self.group_since = None
         self.last = now
@@ -49,7 +56,6 @@ class Feedback:
         if result.status == "GRANTED":
             self.bad_since = self.absent = None
             self.arrived = True
-            self.waiting = False
             return "none", 300  # Only the actuator can signal a successful start.
         if expired:
             return "timeout", 300
@@ -58,7 +64,7 @@ class Feedback:
             if self.absent is None:
                 self.absent = now
             elif now - self.absent >= 1500:
-                self.arrived = self.warned = self.waiting = False
+                self.arrived = self.warned = False
             return "none", 600
 
         self.absent = None
@@ -67,9 +73,21 @@ class Feedback:
             return "none", 325
         if any(f.reason == "permitted" for f in faces):
             self.bad_since = None
-            if reason == "cooldown" and not self.waiting and result.waiting:
-                self.waiting = self.arrived = True
-                return "wait", 400
+            if reason == "cooldown" and result.waiting:
+                # No queued timers. Every cue requires this frame's authorization.
+                new_visit = self.waiting.isdisjoint(result.waiting)
+                self.waiting = result.waiting
+                left = result.remaining_ms
+                period = 150 if left <= 3500 else 350
+                if new_visit:
+                    self.arrived = True
+                    self.next_tick = min(3, (left + 500) // 1000)
+                    return "wait", max(period, 250)
+                if 200 <= left <= self.next_tick * 1000:
+                    tick = (left + 999) // 1000
+                    self.next_tick = tick - 1
+                    return f"tick{tick}", period
+                return "none", period
             if reason == "confirm_face" and not self.arrived:
                 self.arrived = True
                 return "seen", 180

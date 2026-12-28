@@ -17,6 +17,9 @@ int main() {
   assert(!Sound::lookup("closing", false));
   assert(!Sound::lookup("bogus", true));
   assert(Sound::lookup("wait", false));
+  assert(Sound::lookup("tick3",false)->notes[0].hz == Sound::lookup("tick2",false)->notes[0].hz);
+  assert(Sound::lookup("tick1",false)->notes[0].hz > Sound::lookup("tick2",false)->notes[0].hz);
+  assert(Sound::lookup("wait",false)->notes[2].ms > 0);
   Sound::Link link;
   assert(!link.failure(1000));
   assert(!link.failure(2000));

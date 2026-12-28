@@ -33,7 +33,9 @@ flowchart TD
 
 ## Dùng tại cửa, không cần màn hình
 
-Đứng trong vùng camera, nhìn thẳng và chờ hai tiếng tăng dần trước khi kéo. Âm này chỉ phát sau khi ESP32 kích đầu ra relay. Một tiếng trầm ngắn là đang nghỉ, hai tiếng trầm là chưa có quyền, một tiếng trầm dài (600 Hz, 500 ms) là cần thử nhận diện lại. Không dùng âm thanh làm bằng chứng chốt đã di chuyển.
+[Cập nhật firmware và kiểm tra nhận diện xoay, đếm ngược](docs/ROLL_WAIT.md)
+
+Đứng trong vùng camera, nhìn thẳng và chờ hai tiếng tăng dần trước khi kéo. Âm này chỉ phát sau khi ESP32 kích đầu ra relay. Hai tiếng ngắn cùng cao độ báo đã nhận lượt chờ. Giữ mặt trong khung khi nghe đếm ngược 3–2–1. Hai tiếng trầm dài hơn là chưa có quyền, một tiếng trầm dài (600 Hz, 500 ms) là cần thử nhận diện lại. Không dùng âm thanh làm bằng chứng chốt đã di chuyển.
 
 Còi mặc định **chỉ ghi log** đến khi xác minh mạch điều khiển và GPIO. Có thể nghe trước trên laptop bằng `python scripts/preview_buzzer.py`, xem [bảng âm và cách kiểm tra](firmware/README.md#phản-hồi-bằng-còi).
 

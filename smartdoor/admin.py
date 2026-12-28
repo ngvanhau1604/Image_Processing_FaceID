@@ -124,6 +124,8 @@ def update_person(person: int, payload: Person, request: Request, actor=Depends(
         ).rowcount:
             raise HTTPException(404, "Không tìm thấy người dùng")
         if not payload.consent:
+            request.app.state.continuity.clear()
+            request.app.state.preview.clear()
             for table in ("permissions", "templates", "enrollments"):
                 db.execute(f"DELETE FROM {table} WHERE person=?", (person,))
         audit(db, actor, "update_person" if payload.consent else "withdraw_consent", person)
@@ -141,6 +143,8 @@ def permission(person: int, payload: Right, request: Request, actor=Depends(curr
         if payload.allowed:
             db.execute("INSERT OR IGNORE INTO permissions VALUES(?,?)", (person, payload.device))
         else:
+            request.app.state.continuity.pop(payload.device, None)
+            request.app.state.preview.pop(payload.device, None)
             db.execute("DELETE FROM permissions WHERE person=? AND device=?", (person, payload.device))
         audit(db, actor, "grant" if payload.allowed else "revoke", f"{person}/{payload.device}")
     return {"allowed": payload.allowed}

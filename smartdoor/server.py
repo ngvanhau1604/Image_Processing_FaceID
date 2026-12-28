@@ -19,6 +19,11 @@ def create_app(folder=None):
             db.execute("UPDATE devices SET manual_until=NULL, empty_since=NULL")
             db.execute("UPDATE served SET absent_since=NULL WHERE absent_since IS NOT NULL")
         app.state.feedback = {}
+        app.state.continuity = {}
+        if os.getenv("SMARTDOOR_DEBUG") == "1":
+            for name in ("smartdoor.vision", "smartdoor.access"):
+                logging.getLogger(name).setLevel(logging.DEBUG)
+            logging.basicConfig()
         app.state.preview = {}
         app.state.vision = Vision(app.state.store.folder / "models")
         app.state.vision.activation_px = max(MIN_FACE_SIZE, int(os.getenv("SMARTDOOR_ZONE_PX", MIN_FACE_SIZE)))

@@ -90,7 +90,8 @@ Không cần màn hình ở cửa. Bản mặc định chỉ in `cue=... output=
 | Đang xác nhận lần hai | 1 tiếng ngắn 1.200 Hz |
 | Đã kích đầu ra | 2 tiếng tăng từ 1.600 lên 2.400 Hz |
 | Sắp ngắt | 1 tiếng 1.800 Hz khoảng 0,35 giây trước khi ngắt |
-| Người mới đang chờ hết nghỉ | 1 tiếng trầm 800 Hz |
+| Đã nhận lượt chờ | 2 tiếng 1.000 Hz, mỗi tiếng 75 ms, cách nhau 70 ms |
+| Còn khoảng 3, 2 và 1 giây | 1.550 Hz, 1.550 Hz, 2.150 Hz. Chỉ phát khi có ảnh xác nhận mới |
 | Chưa có quyền | 2 tiếng trầm 600 Hz |
 | Ảnh chưa đủ để nhận diện | 1 tiếng trầm 600 Hz kéo dài 500 ms |
 | Gián đoạn kết nối hoặc xử lý kéo dài | 1 tiếng dài 500 Hz |

@@ -514,6 +514,12 @@ def test_hardware_cannot_loop_on_presence_even_after_reset(lab):
     with lab.store.transaction() as db:
         db.execute("UPDATE served SET absent_since=? WHERE device=?", (now_ms() - 1600, lab.device))
     assert lab.scan(b"X:still")[0] == "DENIED"
+    # Unknown faces do not prove a departure (the same visitor may be poorly aligned).
+    assert lab.scan(b"XA:still")[1] == "single_pulse"
+    lab.scan(b"no_face")
+    with lab.store.transaction() as db:
+        db.execute("UPDATE served SET absent_since=? WHERE device=?", (now_ms() - 1600, lab.device))
+    lab.scan(b"no_face")
     assert lab.scan(b"XA:back")[1] == "confirm_face"
     assert lab.scan(b"XA:again")[0] == "GRANTED"
 
@@ -657,3 +663,76 @@ def test_zone_skips_embedding_only_for_small_bystanders(tmp_path, monkeypatch):
     jpeg = cv2.imencode(".jpg", np.zeros((240, 320, 3), np.uint8))[1].tobytes()
     assert [p.reason for p in vision.observe(jpeg).probes] == ["small", "face"]
     assert len(calls) == 1
+
+
+def waiting_group(lab):
+    ids = physical_group(lab)
+    lab.scan(b"A")
+    status, _, first = lab.scan(b"A:start")
+    assert status == "GRANTED"
+    lab.stop(first, ago=4000)
+    assert feedback_scan(lab, b"ABC:1")[:3] == ("DENIED", "cooldown", "none")
+    assert feedback_scan(lab, b"ABC:2")[:3] == ("DENIED", "cooldown", "wait")
+    return first, ids
+
+
+def test_wait_signed_ticks_one_shared_pulse_and_preview(lab):
+    first, _ = waiting_group(lab)
+    summary = json.loads(lab.admin("devices/door-kit/preview").headers["X-Face-Results"])
+    assert 0 < summary["wait_ms"] <= 6000
+    for i, (ago, cue) in enumerate([(5000, "none"), (7250, "tick3"), (7500, "none"),
+                                    (8250, "tick2"), (9250, "tick1"), (9500, "none")]):
+        lab.stop(first, ago=ago)
+        assert feedback_scan(lab, f"CBA:test{i}".encode())[:3] == ("DENIED", "cooldown", cue)
+    lab.stop(first, ago=10010)
+    status, _, cue, second = feedback_scan(lab, b"ABC:end")
+    assert (status, cue) == ("GRANTED", "none")
+    lab.stop(second, ago=11000)
+    assert lab.scan(b"ABC:still")[1] == "single_pulse"
+    assert lab.scan(b"CB:still")[1] == "single_pulse"
+    assert len(lab.admin("access/events?decision=GRANTED").json()) == 2
+
+
+@pytest.mark.parametrize("interrupt", ["no_face", "?", "X", "D", "boot", "restart", "network",
+                                       "enroll", "revoked", "duplicate", "camera_only"])
+def test_wait_must_not_survive_interruption(lab, interrupt):
+    first, (_, b, c, d) = waiting_group(lab)
+    if interrupt == "restart":
+        lab.app.state.continuity.clear()
+        lab.app.state.feedback.clear()
+    elif interrupt == "network":
+        lab.stop(first, ago=11000)
+        t = Ticket.new(lab.device, lab.boot)
+        headers = t.headers(lab.keys[lab.device], VERIFY, b"BC:reset")
+        headers["X-Door-Previous"] = "reset"
+        reply = lab.post(VERIFY, b"BC:reset", t, headers)
+        assert Pending(t).consume(lab.keys[lab.device], reply.text) == ("DENIED", "confirm_face")
+        return
+    elif interrupt == "enroll":
+        assert lab.admin("enrollments", "POST", dict(device=lab.device, person=d)).is_success
+        assert lab.admin("enrollments/" + lab.device, "DELETE").is_success
+    elif interrupt == "revoked":
+        for p in (b, c):
+            assert lab.admin(f"people/{p}/permission", "PUT", dict(device=lab.device, allowed=False)).is_success
+        allow_people(lab, b, c)
+    elif interrupt == "duplicate":
+        assert feedback_scan(lab, b"ABC:2")[1] == "duplicate_frame"
+    elif interrupt == "camera_only":
+        assert feedback_scan(lab, b"BC:disabled", True)[2] == "none"
+    elif interrupt != "boot":
+        assert feedback_scan(lab, interrupt.encode())[2] == "none"
+    lab.stop(first, ago=11000)
+    if interrupt == "boot":
+        lab.boot = secrets.token_hex(16)
+    assert feedback_scan(lab, b"BC:after")[0] == "DENIED"
+    assert len(lab.admin("access/events?decision=GRANTED").json()) == 1
+
+
+def test_low_margin_not_labeled_or_permitted(lab):
+    a, b, *_ = physical_group(lab)
+    with lab.store.transaction() as db:
+        db.execute("UPDATE templates SET vector=(SELECT vector FROM templates WHERE person=? LIMIT 1) WHERE person=?",
+                   (a, b))
+    assert lab.scan(b"A")[1] == "ambiguous"
+    assert lab.scan(b"A:new")[1] == "ambiguous"
+    assert lab.admin("access/events").json()[0]["faces"][0]["person"] is None

@@ -13,6 +13,7 @@ import subprocess
 
 from ai_pipeline.gallery import CompiledGallery
 from .evaluate import percentile
+from .access import CONFIRM_WINDOW_MS
 from .storage import ROOT, data_directory
 from .vision import DETECT_MAX_SIDE, PROFILE, Vision
 
@@ -68,7 +69,7 @@ def measure(root, vision, split, threshold, margin, confirmations, templates):
         vectors = gallery[labels["person"]]
         for _, raw in frames(folder):
             if len(vectors) < templates:
-                obs = vision.observe(raw)
+                obs = vision.observe(raw, enrolling=True)
                 if obs.vector:
                     vectors.append(np.frombuffer(obs.vector, "<f4"))
     if not gallery or any(not g for g in gallery.values()):
@@ -133,7 +134,7 @@ def measure(root, vision, split, threshold, margin, confirmations, templates):
             if (
                 result is not None
                 and result == candidate
-                and stamp - previous_time <= 3_000_000_000
+                and 0 <= stamp - previous_time <= CONFIRM_WINDOW_MS * 1_000_000
             ):
                 streak += 1
             else:
