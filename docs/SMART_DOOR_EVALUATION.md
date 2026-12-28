@@ -8,7 +8,13 @@ Bài kiểm tra Chromium dùng hai khuôn mặt vẽ bằng OpenCV, đăng ký 5
 
 1. Dùng [firmware tích hợp](../firmware/README.md) với thiết bị `door-kit`. Lắp camera đã đối chiếu đúng chân. Chưa nối tải khóa. Đăng ký tối thiểu 5 người tự nguyện, mỗi người 5–10 mẫu. Ghi riêng mã phiên đăng ký. Cho người vừa đăng ký rời khung trước lượt mới.
 2. Trong một phiên khác, dùng chính OV3660 chụp từng người đã đăng ký và người chưa đăng ký đồng ý thử. Trước hiệu chỉnh, lượt một mặt đủ chất lượng, có mẫu đối chiếu và không trong trạng thái chờ rời khung có lý do `calibration_required` và điểm so khớp, relay giữ tắt. Dùng mã request in qua Serial hoặc trả về từ API lịch sử (quyền admin).
-3. Thay `C:/private` trong các lệnh bằng thư mục dữ liệu riêng ngoài Git. Lập CSV riêng với dòng đầu **request,expected_code,session**. Mỗi dòng ghi mã lượt, mã người thật hoặc UNKNOWN và mã phiên hiệu chỉnh. Mỗi lượt dùng một lần. Không lưu file cá nhân lên Git.
+3. Để thu tự động các mã request có điểm đối sánh, giữ camera và backend đang chạy, chạy lệnh sau ở PowerShell riêng với mỗi người thử:
+
+       python -m smartdoor.collect_calibration --device door-kit
+
+   Chọn mã hồ sơ có mẫu hoặc UNKNOWN cho người thật chưa đăng ký và đã đồng ý tham gia. Chỉ một người trong khung, nhìn thẳng rồi thay đổi nhẹ góc. Công cụ lấy tối đa 5 mẫu cách nhau ít nhất một giây trong phiên mới, người vận hành xác nhận nhãn trước khi nối vào `labels.csv` ở thư mục dữ liệu riêng. Chạy lại cho các người/phiên khác. Các mẫu cùng phiên không phải lượt nghiệm thu độc lập. Nếu cần, có thể thu thủ công theo cách sau.
+
+   Thay `C:/private` trong các lệnh bằng thư mục dữ liệu riêng ngoài Git. Lập CSV riêng với dòng đầu **request,expected_code,session**. Mỗi dòng ghi mã lượt, mã người thật hoặc UNKNOWN và mã phiên hiệu chỉnh. Mỗi lượt dùng một lần. Không lưu file cá nhân lên Git.
 4. Chạy thử rồi áp dụng bộ ngưỡng sau khi xem số mẫu và số nhận đúng:
 
        python -m smartdoor.evaluate calibrate C:/private/labels.csv --device door-kit
