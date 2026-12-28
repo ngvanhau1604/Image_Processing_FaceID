@@ -31,7 +31,17 @@ Bản này biên dịch ở chế độ chờ, chưa chọn chân, chưa có th�
     python -m smartdoor.hardware tls 192.168.1.20
     python -m smartdoor.hardware prepare --profile firmware/hau-ov3660.camera.json --url https://192.168.1.20:8443 --ssid LAB --ntp 192.168.1.20
 
-Thay IP, SSID và máy NTP bằng cấu hình LAN thực. Lệnh prepare hỏi mật khẩu Wi-Fi và tạo sketch riêng tại `firmware/smart_door` bên trong thư mục dữ liệu do `data_directory()` trả về. Biên dịch và nạp **thư mục riêng đó**. Wi-Fi, khóa và chứng chỉ nằm ngoài Git. Chứng chỉ LAN tự cấp có hạn một năm. Khi thay chứng chỉ gốc, cấp lại cấu hình cho thiết bị. Dùng NTP trong LAN khi không có Internet.
+Thay IP, SSID và máy NTP bằng cấu hình LAN thực. Lệnh prepare hỏi mật khẩu Wi-Fi và tạo sketch riêng tại `firmware/smart_door` bên trong thư mục dữ liệu do `data_directory()` trả về. Biên dịch và nạp **thư mục riêng đó**. Wi-Fi, khóa và chứng chỉ nằm ngoài Git. Chứng chỉ LAN tự cấp có hạn một năm. Khi thay chứng chỉ gốc, cấp lại cấu hình cho thiết bị. Dùng NTP trong LAN khi không có Internet hoặc đồng hồ laptop và ESP32 lệch nhau.
+
+### Đồng hồ nội bộ dùng khi demo
+
+Chạy một PowerShell riêng trong thư mục repo, với IP của card Wi-Fi. Lệnh này chỉ chạy một dịch vụ UDP 123 trong mạng riêng đã chọn, không chỉnh giờ Windows và không phụ thuộc Internet.
+
+    $ip = "192.168.1.20"
+    $nic = Get-NetIPAddress -IPAddress $ip -AddressFamily IPv4
+    python -m smartdoor.lan_time --host $ip --network "$ip/$($nic.PrefixLength)"
+
+Thay IP ví dụ bằng địa chỉ thật. Nếu firewall chặn, cho phép UDP 123 đến đúng IP Wi-Fi từ subnet cục bộ đáng tin cậy; không mở cổng trên router. Nếu cổng đã có dịch vụ khác sử dụng, kiểm tra dịch vụ đang chiếm trước khi thay đổi. Giữ cửa sổ chạy và chọn IP này làm `--ntp` khi chuẩn bị firmware. Khi nhận truy vấn, công cụ in `NTP reply to ...`. Dừng bằng Ctrl+C. Đồng hồ ESP32 sẽ theo đồng hồ backend; laptop vẫn cần đặt đúng ngày giờ để chứng chỉ còn hiệu lực. Đây là nguồn thời gian cục bộ phục vụ mô hình trên bàn, không xác thực UTC và không phải máy chủ NTP thương mại. HTTPS, HMAC và các giới hạn thời hạn vẫn giữ nguyên.
 
 Chạy server HTTPS thay cho server demo. Ví dụ PowerShell khi Python của dự án đã được kích hoạt trong terminal.
 
