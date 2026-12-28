@@ -53,7 +53,7 @@ Mở lại bằng cách cài ban đầu. Với `.venv`, cập nhật thư viện
 | Hiện tượng | Kiểm tra trước |
 | --- | --- |
 | Cổng 8000 đã được sử dụng | Mở địa chỉ web hiện tại. Nếu đã có đúng server, chỉ chạy simulator. Dừng đúng tiến trình cũ trước khi đổi bản |
-| Đăng nhập sai hoặc thiếu người dùng | Đối chiếu thư mục dữ liệu và tài khoản. `setup` không đổi mật khẩu của tài khoản đã tồn tại |
+| Đăng nhập sai hoặc thiếu người dùng | Đối chiếu thư mục dữ liệu và tài khoản. Để đặt lại mật khẩu admin hiện có trên laptop, chạy `python -m smartdoor.setup --username admin --reset-password` bằng Python của dự án; các phiên của tài khoản này hết hiệu lực, hồ sơ và khóa thiết bị vẫn giữ nguyên. |
 | Có tên nhưng không mở | Kiểm tra quyền trên thiết bị đang chọn, lý do từ chối, yêu cầu hiệu chỉnh và trạng thái chờ rời khung |
 | Hai người chỉ hiện một khung | Ghi ánh sáng, khoảng cách và kích thước ảnh. Kiểm tra phát hiện mặt trước khi đánh giá quyền |
 | Không nhận ảnh ESP | Phân biệt sketch HTTP `/capture` với firmware gửi HTTPS. Kiểm tra nguồn ảnh, địa chỉ LAN và trạng thái thiết bị |

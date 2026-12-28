@@ -32,14 +32,37 @@ def provision(store, username, password):
     return path
 
 
+def reset_password(store, username, password):
+    """Local operator recovery for an existing account; keep all device data."""
+    if not 10 <= len(password) <= 256:
+        raise ValueError("Mật khẩu cần 10–256 ký tự")
+    encoded = hash_password(password)
+    with store.transaction() as db:
+        if not db.execute("SELECT 1 FROM accounts WHERE username=?", (username,)).fetchone():
+            raise ValueError("Tài khoản không tồn tại")
+        db.execute("UPDATE accounts SET password_hash=? WHERE username=?", (encoded, username))
+        db.execute("DELETE FROM sessions WHERE username=?", (username,))
+        audit(db, "local_operator", "reset_password", username)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--username", default="admin")
+    parser.add_argument("--reset-password", action="store_true", help="Đặt lại mật khẩu tài khoản hiện có trên laptop")
     args = parser.parse_args()
     store = Store(data_directory())
     password = getpass.getpass("Mật khẩu quản trị (tối thiểu 10 ký tự): ")
-    provision(store, args.username, password)
-    print("Đã khởi tạo tại", store.folder)
+    if args.reset_password:
+        if password != getpass.getpass("Nhập lại mật khẩu mới: "):
+            parser.error("Hai mật khẩu không khớp")
+        try:
+            reset_password(store, args.username, password)
+        except ValueError as exc:
+            parser.error(str(exc))
+        print("Đã đặt lại mật khẩu; đăng nhập lại với tài khoản", args.username)
+    else:
+        provision(store, args.username, password)
+        print("Đã khởi tạo tại", store.folder)
 
 
 if __name__ == "__main__":
