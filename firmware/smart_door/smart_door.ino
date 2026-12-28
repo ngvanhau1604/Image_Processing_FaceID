@@ -26,6 +26,18 @@ volatile uint32_t stoppedAt = 0;
 volatile bool stopped = true;
 portMUX_TYPE relayMux = portMUX_INITIALIZER_UNLOCKED;
 bool ready = false;
+const char* idleReason = "setup pending";
+bool networkReady = false;
+bool clockReported = false;
+uint32_t lastWaitLog = 0;
+
+void reportWait(const char* message) {
+  uint32_t now=millis();
+  if (now-lastWaitLog>=5000) {
+    Serial.println(message);
+    lastWaitLog=now;
+  }
+}
 
 String hexBytes(const uint8_t* bytes, size_t count) {
   static const char digits[] = "0123456789abcdef";
@@ -88,6 +100,7 @@ bool post(const char* path, const Ticket& t, uint8_t* data, size_t len, String& 
   http.addHeader("X-Sent",String(t.sent)); http.addHeader("X-Signature",signature);
   int status=http.POST(data,len);
   bool ok=status==200 && http.getSize()>0 && http.getSize()<512;
+  if (!ok) Serial.printf("HTTPS path=%s status=%d response_bytes=%d\n",path,status,http.getSize());
   if (ok) reply=http.getString();
   http.end();
   return ok;
@@ -166,27 +179,51 @@ void setup() {
     gpio_set_direction(static_cast<gpio_num_t>(RELAY_PIN),GPIO_MODE_OUTPUT);
   }
   Serial.begin(115200);
-  if (!initCamera()) { Serial.println("Camera idle: check verified OV3660 DVP map and OPI PSRAM."); return; }
+  if (!initCamera()) { idleReason="Camera idle: check verified OV3660 DVP map and OPI PSRAM."; return; }
   Serial.println("OV3660 ready");
-  if (strlen(DEVICE_KEY)!=64 || !String(BASE_URL).startsWith("https://") || !strlen(TRUST_CA)) return;
+  if (strlen(DEVICE_KEY)!=64 || !String(BASE_URL).startsWith("https://") || !strlen(TRUST_CA)) {
+    idleReason="Configuration invalid: check private provisioning"; return;
+  }
   for (int i=0;i<32;++i) {
     char pair[3]={DEVICE_KEY[i*2],DEVICE_KEY[i*2+1],0};
-    if (!isxdigit(pair[0]) || !isxdigit(pair[1])) return;
+    if (!isxdigit(pair[0]) || !isxdigit(pair[1])) { idleReason="Configuration invalid: device key format"; return; }
     keyBytes[i]=strtoul(pair,nullptr,16);
   }
   esp_timer_create_args_t args={}; args.callback=turnOff; args.name="relay_off";
-  if (esp_timer_create(&args,&cutOff)!=ESP_OK) return;
+  if (esp_timer_create(&args,&cutOff)!=ESP_OK) { idleReason="Relay timer initialization failed"; return; }
   WiFi.mode(WIFI_STA); WiFi.setAutoReconnect(true); WiFi.begin(WIFI_NAME,WIFI_PASS);
-  configTime(0,0,NTP_HOST);
+  Serial.println("Wi-Fi connection started");
   ready=true;
 }
 
 void loop() {
-  if (!ready || WiFi.status()!=WL_CONNECTED || utcMs()<1700000000000LL) { delay(500); return; }
+  if (!ready) { reportWait(idleReason); delay(500); return; }
+  auto wifiStatus=WiFi.status();
+  if (wifiStatus!=WL_CONNECTED) {
+    networkReady=false;
+    clockReported=false;
+    uint32_t now=millis();
+    if (now-lastWaitLog>=5000) {
+      Serial.printf("Waiting for Wi-Fi status=%d\n",static_cast<int>(wifiStatus));
+      lastWaitLog=now;
+    }
+    delay(500); return;
+  }
+  if (!networkReady) {
+    Serial.printf("Wi-Fi connected IP=%s RSSI=%d dBm\n",WiFi.localIP().toString().c_str(),static_cast<int>(WiFi.RSSI()));
+    configTime(0,0,NTP_HOST);
+    networkReady=true;
+    Serial.println("NTP synchronization requested");
+  }
+  if (utcMs()<1700000000000LL) {
+    reportWait("Waiting for NTP time; check DNS and NTP connectivity");
+    delay(500); return;
+  }
+  if (!clockReported) { Serial.println("Clock ready"); clockReported=true; }
   if (bootId.isEmpty()) bootId=randomId();
   uint32_t started=millis();
   auto* frame=esp_camera_fb_get();
-  if (!frame) { delay(500); return; }
+  if (!frame) { reportWait("Camera JPEG capture failed"); delay(500); return; }
   Ticket pending=makeTicket();
   String reply;
   bool ok=frame->format==PIXFORMAT_JPEG && post(VERIFY,pending,frame->buf,frame->len,reply);
