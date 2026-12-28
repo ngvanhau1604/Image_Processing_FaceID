@@ -85,3 +85,29 @@ def test_cpu_roll_on_procedural_drawing():
     pair = np.hstack([frame, np.pad(np.rot90(frame), ((20, 20), (0, 0), (0, 0)))])
     obs = vision.observe(cv2.imencode(".jpg", pair)[1].tobytes(), enrolling=True)
     assert obs.reason == "multiple_faces" and not obs.vector
+
+
+def test_live_mixed_roll_rescans_and_idle_budget():
+    from collections import defaultdict
+    from smartdoor_drawings import drawing
+    from smartdoor.storage import data_directory
+    from smartdoor.vision import SFACE_FILENAME, Vision
+
+    path = data_directory() / "models"
+    if not (path / SFACE_FILENAME).exists():
+        pytest.skip("Install models to check live stream")
+    vision = Vision(path)
+    empty = cv2.imencode(".jpg", FRAME)[1].tobytes()
+    timing = defaultdict(list)
+    for _ in range(6):
+        assert vision.observe(empty, timing, stream="live").reason == "no_face"
+    assert sum(timing["passes"]) < 6 * (1 + len(RESCUE))
+    frame = cv2.imdecode(np.frombuffer(drawing(0), np.uint8), cv2.IMREAD_COLOR)
+    pair = np.hstack([frame, np.pad(np.rot90(frame), ((20, 20), (0, 0), (0, 0)))])
+    jpeg = cv2.imencode(".jpg", pair)[1].tobytes()
+    for _ in range(3):
+        obs = vision.observe(jpeg, stream="live")
+        assert obs.count == 2 and all(probe.vector for probe in obs.probes)
+    assert vision.observe(jpeg, stream="live", enrolling=True).reason == "multiple_faces"
+    vision.observe(empty, timing, stream="live", thorough=True)
+    assert timing["passes"][-1] == 6

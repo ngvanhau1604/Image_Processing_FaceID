@@ -24,7 +24,10 @@ struct Ticket { String request, nonce, binding; int64_t sent; };
 const char* VERIFY = "/api/v1/access/verify";
 const char* ACK = "/api/v1/access/ack";
 constexpr int PULSE_MS = 2000;
-static_assert(PULSE_MS > 0 && PULSE_MS < 5000, "LY-03 requires pulses shorter than five seconds");
+constexpr uint32_t WINDOW_MS = 6500;
+constexpr uint32_t REMIND_MS = PULSE_MS - 350;
+static_assert(PULSE_MS>350, "Invalid reminder timing");
+static_assert(PULSE_MS > 0 && PULSE_MS < 5000, "Unsupported demo pulse");
 // No automatic looping on the physical output. Additional local bench interlock.
 constexpr uint32_t MIN_OFF_MS = 10000;
 constexpr uint32_t TIMER_GUARD_US = 10000;
@@ -38,6 +41,8 @@ uint8_t keyBytes[32];
 esp_timer_handle_t cutOff = nullptr;
 volatile uint32_t stoppedAt = 0;
 volatile bool stopped = true;
+volatile bool relayFault = false;
+bool hasPulsed = false;
 portMUX_TYPE relayMux = portMUX_INITIALIZER_UNLOCKED;
 bool ready = false;
 const char* idleReason = "setup pending";
@@ -101,11 +106,10 @@ bool sameSignature(const String& a, const String& b) {
 bool post(const char* path, const Ticket& t, uint8_t* data, size_t len, String& reply) {
   http.setReuse(true);
   http.setTimeout(4500); http.setConnectTimeout(2200);
-  if (!http.begin(tls,String(BASE_URL)+path)) return false;
   String bodyHash = digest(data,len,false);
   if (bodyHash.isEmpty()) return false;
   String signature = signText(String("v1\n")+path+"\n"+t.binding+"\n"+bodyHash);
-  if (signature.isEmpty()) return false;
+  if (signature.isEmpty() || !http.begin(tls,String(BASE_URL)+path)) return false;
   http.addHeader("Content-Type",strcmp(path,VERIFY)==0 ? "image/jpeg" : "text/plain");
   if (!strcmp(path,VERIFY)) {
     http.addHeader("X-Door-Feedback","1");
@@ -124,7 +128,7 @@ bool post(const char* path, const Ticket& t, uint8_t* data, size_t len, String& 
   return ok;
 }
 
-bool verifyReply(const String& reply, const Ticket& t, uint32_t started, String& decision, String& reason) {
+bool verifyReply(const String& reply, const Ticket& t, uint32_t started, String& decision, String& reason, int64_t& expires) {
   String fields[5];
   int pos=0;
   for (int i=0;i<4;++i) {
@@ -135,20 +139,21 @@ bool verifyReply(const String& reply, const Ticket& t, uint32_t started, String&
   fields[4]=reply.substring(pos);
   bool grant = fields[0]=="GRANTED";
   if (!grant && fields[0]!="DENIED" && fields[0]!="ERROR") return false;
-  if (fields[3]!=(grant ? "2000" : "0") || fields[2].length()!=13) return false;
+  if (fields[3]!=String(grant ? PULSE_MS : 0) || fields[2].length()!=13) return false;
   for (char c : fields[2]) if (c<'0'||c>'9') return false;
-  int64_t expires=strtoll(fields[2].c_str(),nullptr,10);
+  expires=strtoll(fields[2].c_str(),nullptr,10);
   String expected=signText("reply\n"+t.binding+"\n"+reply.substring(0,pos-1));
-  if (!sameSignature(fields[4],expected) || utcMs()>expires || expires>t.sent+6500 || millis()-started>6500) return false;
+  if (!sameSignature(fields[4],expected) || utcMs()>=expires || expires>t.sent+WINDOW_MS || millis()-started>WINDOW_MS) return false;
   decision=fields[0]; reason=fields[1];
   return true;
 }
 
 void turnOff(void*) {
   portENTER_CRITICAL(&relayMux);
-  if (RELAY_PIN>=0) gpio_set_level(static_cast<gpio_num_t>(RELAY_PIN),!RELAY_ACTIVE_HIGH);
+  bool ok=RELAY_PIN<0 || gpio_set_level(static_cast<gpio_num_t>(RELAY_PIN),!RELAY_ACTIVE_HIGH)==ESP_OK;
+  if (!ok) relayFault=true;  // Never report a successful stop on a failed write.
   stoppedAt=millis();
-  stopped=true;
+  stopped=ok;
   portEXIT_CRITICAL(&relayMux);
 }
 
@@ -162,37 +167,42 @@ bool acknowledge(const String& target,const char* state,uint32_t elapsed) {
 
 void closingReminder(void*) {
   // The shared ESP timer task must never wait for Serial, audio or the network.
-  if (!stopped && Sound::queue && millis()-pulseBegan<1880) {
+  if (!stopped && Sound::queue && millis()-pulseBegan<PULSE_MS-120) {
     const auto* cue=Sound::lookup("closing",true);
     xQueueOverwrite(Sound::queue,&cue);
   }
 }
 
-void pulse(const String& target) {
-  if (RELAY_PIN<0 || !cutOff || !stopped || !activeRequest.isEmpty()) return;
-  if (pulseBegan && millis()-stoppedAt < MIN_OFF_MS) {
+void pulse(const String& target, int64_t expires) {
+  if (RELAY_PIN<0 || relayFault || !cutOff || !stopped || !activeRequest.isEmpty() || utcMs()>=expires) return;
+  if (hasPulsed && millis()-stoppedAt < MIN_OFF_MS) {
     Serial.println("Relay inhibited: minimum off time");
     return;
   }
   uint32_t began=millis();
+  pulseBegan=began;
   stopped=false;
-  if (esp_timer_start_once(cutOff,PULSE_MS*1000ULL-TIMER_GUARD_US)!=ESP_OK) { turnOff(nullptr); return; }
+  if (esp_timer_start_once(cutOff,PULSE_MS*1000ULL-TIMER_GUARD_US)!=ESP_OK) { relayFault=true; turnOff(nullptr); return; }
   portENTER_CRITICAL(&relayMux);
   bool energized = !stopped && millis()-began < PULSE_MS-TIMER_GUARD_US/1000;
   if (energized) energized=gpio_set_level(static_cast<gpio_num_t>(RELAY_PIN),RELAY_ACTIVE_HIGH)==ESP_OK;
   portEXIT_CRITICAL(&relayMux);
-  if (!energized) return;
+  if (!energized) {
+    relayFault=true;
+    turnOff(nullptr);
+    return;
+  }
+  hasPulsed=true;
   activeRequest=target;
-  pulseBegan=began;
   stopReported=false;
-  Sound::play("open");
-  if (closingCue && Sound::queue) esp_timer_start_once(closingCue,1650000ULL);
+  if (!stopped && !relayFault) Sound::play("open");
+  if (closingCue && Sound::queue) esp_timer_start_once(closingCue,REMIND_MS*1000ULL);
   acknowledge(target,"started",0);
 }
 
 // Network delays must never postpone the local cut-off or pause capture for a pulse.
 void reportStopped() {
-  if (activeRequest.isEmpty() || !stopped) return;
+  if (relayFault || activeRequest.isEmpty() || !stopped) return;
   if (stopReported && int32_t(millis()-nextStopRetry)<0) return;
   uint32_t elapsed=stoppedAt-pulseBegan;
   Serial.printf("request=%s pulse_ms=%lu\n",activeRequest.c_str(),(unsigned long)elapsed);
@@ -239,10 +249,12 @@ bool initCamera() {
 
 void setup() {
   if (RELAY_PIN>=0) {
-    gpio_set_level(static_cast<gpio_num_t>(RELAY_PIN),!RELAY_ACTIVE_HIGH);
-    gpio_set_direction(static_cast<gpio_num_t>(RELAY_PIN),GPIO_MODE_OUTPUT);
+    auto pin=static_cast<gpio_num_t>(RELAY_PIN);
+    relayFault=gpio_set_level(pin,!RELAY_ACTIVE_HIGH)!=ESP_OK ||
+               gpio_set_direction(pin,GPIO_MODE_OUTPUT)!=ESP_OK;
   }
   Serial.begin(115200);
+  if (relayFault) return;
   if (!initCamera()) { idleReason="Camera idle: check verified OV3660 DVP map and OPI PSRAM."; return; }
   Serial.println("OV3660 ready");
   if (strlen(DEVICE_KEY)!=64 || !String(BASE_URL).startsWith("https://") || !strlen(TRUST_CA)) {
@@ -265,6 +277,11 @@ void setup() {
 }
 
 void loop() {
+  if (relayFault) {
+    turnOff(nullptr);
+    reportWait("Relay GPIO/timer fault: disconnect load and inspect");
+    delay(50); return;
+  }
   if (!ready) { reportWait(idleReason); delay(500); return; }
   auto wifiStatus=WiFi.status();
   static uint32_t lastReconnect=0;
@@ -321,7 +338,8 @@ void loop() {
   bool ok=frame->format==PIXFORMAT_JPEG && post(VERIFY,pending,frame->buf,frame->len,reply);
   esp_camera_fb_return(frame);
   String decision="ERROR", reason="transport_or_invalid_reply";
-  bool verified=ok && verifyReply(reply,pending,started,decision,reason);
+  int64_t expires=0;
+  bool verified=ok && verifyReply(reply,pending,started,decision,reason,expires);
   String cue;
   uint32_t interval=300;
   if (verified) {
@@ -344,11 +362,11 @@ void loop() {
   previousFrame=pending.request;
   bool recovered=linkState.success(millis());
   if (decision=="GRANTED") {
-    pulse(pending.request);
+    pulse(pending.request,expires);
   } else if (stopped) {
     // A missed tick is safer than replaying a stale countdown after a stall.
-    bool tick=cue.startsWith("tick");
-    bool current=!tick || (reason=="cooldown" && RELAY_PIN>=0 && millis()-started<1000);
+    bool tick=cue.startsWith("tick") || cue=="wait";
+    bool current=utcMs()<expires && (!tick || (reason=="cooldown" && RELAY_PIN>=0 && millis()-started<1000));
     if (current && cue.length() && cue!="none") Sound::play(cue.c_str(),false);
     else if (recovered && reason=="no_face") Sound::play("ready");
   }

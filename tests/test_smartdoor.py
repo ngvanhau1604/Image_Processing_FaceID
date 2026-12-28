@@ -23,7 +23,10 @@ class FixtureVision:
             return Observation(body.decode())
         vector = np.zeros(128, dtype="<f4")
         vector[1 if body.startswith(b"stranger") else 0] = 1
-        return Observation("face", vector.tobytes())
+        if enrolling:
+            # Distinct poses of the same synthetic identity. Keep exact repeats identical.
+            vector[2 + sum(body) % 100] = 0.18
+        return Observation("face", vector.tobytes(), count=1)
 
 
 class Lab:
@@ -209,9 +212,14 @@ def test_hardware_requires_calibration_and_tls(lab, tmp_path):
     manifest.write_text(
         f"request,expected_code,session\n{a[2].request},A,visit2\n{b[2].request},UNKNOWN,visit2\n"
     )
+    with pytest.raises(ValueError, match="hai phiên"):
+        calibrate(lab.store, lab.device, manifest, True)
+    c, d = lab.scan(b"known-next"), lab.scan(b"stranger-next")
+    with manifest.open("a") as output:
+        output.write(f"{c[2].request},A,visit3\n{d[2].request},UNKNOWN,visit4\n")
     report = calibrate(lab.store, lab.device, manifest, True)
     assert lab.scan(b"first")[1] == "confirm_face"
-    assert report["samples"] == 2 and lab.scan(b"sample")[0] == "GRANTED"
+    assert report["samples"] == 4 and lab.scan(b"sample")[0] == "GRANTED"
     ticket = Ticket.new(lab.device, lab.boot)
     result = lab.client.post(
         "http://testserver" + VERIFY,
@@ -306,8 +314,14 @@ class GroupVision:
             return Observation("no_face")
         labels = body.split(b":")[0]
         boxes = tuple((100 * i, 0, 90, 90) for i in range(len(labels)))
+        def embedding(key):
+            vector = np.eye(128, dtype="<f4")[key]
+            if enrolling:
+                vector[sum(body) % 32] = 0.18
+            return vector.tobytes()
+
         probes = tuple(
-            Probe("blurry") if key == ord("?") else Probe("face", np.eye(128, dtype="<f4")[key].tobytes())
+            Probe("blurry") if key == ord("?") else Probe("face", embedding(key))
             for key in labels
         )
         if len(labels) > 1:
@@ -498,7 +512,7 @@ def test_hardware_cannot_loop_on_presence_even_after_reset(lab):
     a, *_ = register_group(lab)
     allow_people(lab, a)
     with lab.store.transaction() as db:
-        db.execute("UPDATE devices SET profile=?,threshold=0.6,margin=0.1 WHERE id=?", (PROFILE, lab.device))
+        set_test_profile(db, lab.device)
     assert lab.scan(b"XA")[1] == "confirm_face"
     status, _, ticket = lab.scan(b"AX")
     assert status == "GRANTED"
@@ -544,7 +558,7 @@ def test_expired_capture_and_preview_revalidation(lab):
     ticket = Ticket(lab.device, lab.boot, secrets.token_hex(16), secrets.token_hex(16), now_ms() - 2200)
     reply = lab.post(VERIFY, b"delayed", ticket)
     assert Pending(ticket).consume(lab.keys[lab.device], reply.text) == ("ERROR", "processing_timeout")
-    assert lab.client.get(path, headers={"If-None-Match": tag}).status_code == 200
+    assert lab.client.get(path, headers={"If-None-Match": tag}).status_code == 204
     assert lab.scan(b"return")[1] == "confirm_face"
 
 
@@ -575,12 +589,18 @@ def feedback_scan(lab, body, camera_only=False):
     return status, reason, cue, ticket
 
 
+def set_test_profile(db, device):
+    from smartdoor.vision import revision
+    db.execute("UPDATE devices SET profile=?,threshold=0.6,margin=0.1,calibration=? WHERE id=?",
+               (PROFILE, json.dumps({"gallery_revision": revision(db)}), device))
+
+
 def physical_group(lab):
     lab.device = "door-kit"
     a, b, c, d = register_group(lab)
     allow_people(lab, a, b, c)
     with lab.store.transaction() as db:
-        db.execute("UPDATE devices SET profile=?,threshold=0.6,margin=0.1 WHERE id=?", (PROFILE, lab.device))
+        set_test_profile(db, lab.device)
     return a, b, c, d
 
 
@@ -733,6 +753,107 @@ def test_low_margin_not_labeled_or_permitted(lab):
     with lab.store.transaction() as db:
         db.execute("UPDATE templates SET vector=(SELECT vector FROM templates WHERE person=? LIMIT 1) WHERE person=?",
                    (a, b))
+        set_test_profile(db, lab.device)
     assert lab.scan(b"A")[1] == "ambiguous"
     assert lab.scan(b"A:new")[1] == "ambiguous"
     assert lab.admin("access/events").json()[0]["faces"][0]["person"] is None
+
+
+@pytest.mark.parametrize("operation", ["revoke", "cancel", "withdraw", "ack"])
+def test_inference_does_not_lock_writer_or_use_old_state(lab, operation):
+    from threading import Event
+
+    person = lab.enroll()
+    allow_people(lab, person)
+    assert lab.scan(b"before")[1] == "confirm_face"
+    if operation == "ack":
+        grant = lab.scan(b"open")[2]
+    if operation == "cancel":
+        assert lab.admin("enrollments", "POST", dict(person=person, device=lab.device)).is_success
+    entered, release = Event(), Event()
+
+    class Paused(FixtureVision):
+        def observe(self, body, *, enrolling=False):
+            entered.set()
+            assert release.wait(5)
+            return super().observe(body, enrolling=enrolling)
+
+    lab.app.state.vision = Paused()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pending = pool.submit(lab.scan, b"next")
+        try:
+            assert entered.wait(3)
+            if operation == "revoke":
+                assert lab.admin(f"people/{person}/permission", "PUT", dict(device=lab.device, allowed=False)).is_success
+            elif operation == "cancel":
+                assert lab.admin("enrollments/" + lab.device, "DELETE").is_success
+            elif operation == "withdraw":
+                assert lab.admin(f"people/{person}", "PUT", dict(code="A", name="An", consent=False)).is_success
+                assert lab.app.state.gallery == {}
+            else:
+                assert lab.post(ACK, f"{grant.request}\nstopped\n1990".encode()).is_success
+        finally:
+            release.set()
+        status, reason, _ = pending.result()
+    assert status != "GRANTED"
+    if operation in ("cancel", "withdraw"):
+        assert reason == "context_changed"
+        assert lab.admin("devices/webcam-demo/preview").status_code == 204
+    elif operation == "revoke":
+        assert reason == "permission_denied"
+    else:
+        assert lab.admin("access/events?decision=GRANTED").json()[0]["execution"] == "stopped"
+
+
+def test_draft_consistency_near_duplicates_and_conflicting_profile(lab):
+    lab.app.state.vision = GroupVision()
+    for name in "AB":
+        person = lab.admin("people", "POST", dict(code=name, name=name, consent=True)).json()["id"]
+        assert lab.admin("enrollments", "POST", dict(device=lab.device, person=person)).is_success
+        if name == "B":
+            assert lab.scan(b"A:conflict")[1] == "identity_conflict"
+        assert lab.scan(f"{name}:0".encode())[1] == "sample_collected"
+        # Same embedding but a distinct message, followed by an unrelated face.
+        assert lab.scan(f"{name}:0 ".encode())[1] == "duplicate_sample"
+        assert lab.scan(b"X:new")[1] == "inconsistent_sample"
+        for i in range(1, 5):
+            expected = "enrollment_complete" if i == 4 else "sample_collected"
+            assert lab.scan(f"{name}:{i}".encode())[1] == expected
+    assert lab.admin("enrollments", "POST", dict(device=lab.device, person=person)).is_success
+    assert lab.scan(b"X:changed")[1] == "inconsistent_sample"
+    with lab.store.transaction() as db:
+        db.execute("UPDATE enrollments SET expires=0")
+    assert lab.scan(b"B:last")[1] == "permission_denied"
+    assert all(p["samples"] == 5 for p in lab.admin("people").json())
+
+
+def test_gallery_cache_rolls_over_and_calibration_can_be_restored(lab):
+    from smartdoor.evaluate import change_calibration
+
+    physical_group(lab)
+    assert lab.scan(b"A:one")[1] == "confirm_face"
+    cache = lab.app.state.gallery
+    old = next(iter(cache.values()))
+    assert lab.scan(b"B:two")[1] == "confirm_face"
+    assert next(iter(cache.values())) is old
+    change_calibration(lab.store, lab.device, False)
+    assert lab.scan(b"B:three")[1] == "calibration_required"
+    change_calibration(lab.store, lab.device, True)
+    assert lab.scan(b"B:four")[1] == "confirm_face"
+    with lab.store.transaction() as db:
+        db.execute("UPDATE templates SET vector=vector WHERE id=(SELECT MAX(id) FROM templates)")
+    assert lab.scan(b"B:five")[1] == "calibration_required"
+    assert next(iter(cache.values())) is not old
+    with pytest.raises(ValueError):
+        change_calibration(lab.store, lab.device, True)
+
+
+def test_manual_camera_only_and_wait_health(lab):
+    lab.device = "door-kit"
+    feedback_scan(lab, b"no_face", True)
+    health = next(d for d in lab.admin("devices/health").json() if d["id"] == lab.device)
+    assert health["camera_only"] and health["online"]
+    assert lab.admin("access/manual-unlock", "POST", dict(device=lab.device)).status_code == 409
+    assert lab.admin("devices/door-kit/preview").headers["X-Preview-TTL"]
+    lab.app.state.preview.clear()
+    assert not next(d for d in lab.admin("devices/health").json() if d["id"] == lab.device)["online"]

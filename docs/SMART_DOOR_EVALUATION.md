@@ -12,15 +12,17 @@ Bài kiểm tra Chromium dùng hai khuôn mặt vẽ bằng OpenCV, đăng ký 5
 
        python -m smartdoor.collect_calibration --device door-kit
 
-   Chọn mã hồ sơ có mẫu hoặc UNKNOWN cho người thật chưa đăng ký và đã đồng ý tham gia. Chỉ một người trong khung, nhìn thẳng rồi thay đổi nhẹ góc. Công cụ lấy tối đa 5 mẫu cách nhau ít nhất một giây trong phiên mới, người vận hành xác nhận nhãn trước khi nối vào `labels.csv` ở thư mục dữ liệu riêng. Chạy lại cho các người/phiên khác. Các mẫu cùng phiên không phải lượt nghiệm thu độc lập. Nếu cần, có thể thu thủ công theo cách sau.
+   Chọn mã hồ sơ có mẫu hoặc UNKNOWN cho người thật chưa đăng ký và đã đồng ý tham gia. Chỉ một người trong khung, nhìn thẳng rồi thay đổi nhẹ góc. Công cụ lấy tối đa 5 mẫu cách nhau ít nhất một giây trong phiên mới, người vận hành xác nhận nhãn trước khi nối vào `labels-vN.csv` (N là phiên bản bộ mẫu) ở thư mục dữ liệu riêng. Chạy lại cho các người/phiên khác. Các mẫu cùng phiên không phải lượt nghiệm thu độc lập. Nếu cần, có thể thu thủ công theo cách sau.
 
    Thay `C:/private` trong các lệnh bằng thư mục dữ liệu riêng ngoài Git. Lập CSV riêng với dòng đầu **request,expected_code,session**. Mỗi dòng ghi mã lượt, mã người thật hoặc UNKNOWN và mã phiên hiệu chỉnh. Mỗi lượt dùng một lần. Không lưu file cá nhân lên Git.
-4. Chạy thử rồi áp dụng bộ ngưỡng sau khi xem số mẫu và số nhận đúng:
+4. Thay N bằng phiên bản trong tên tệp vừa in ra. Thu ít nhất hai phiên tách biệt cho mỗi hồ sơ và hai phiên UNKNOWN trước khi áp dụng. Nên mời nhiều người lạ độc lập. Không tách một video thành các phiên giả. Dùng tập nghiệm thu hoàn toàn riêng. Kiểm tra `need_more_sessions` và số nhận đúng trước khi áp dụng.
 
-       python -m smartdoor.evaluate calibrate C:/private/labels.csv --device door-kit
-       python -m smartdoor.evaluate calibrate C:/private/labels.csv --device door-kit --apply
+       python -m smartdoor.evaluate calibrate C:/private/labels-vN.csv --device door-kit
+       python -m smartdoor.evaluate calibrate C:/private/labels-vN.csv --device door-kit --apply
 
    Công cụ thử các cặp ngưỡng cosine và chênh lệch hai người đứng đầu, ưu tiên 0 nhận nhầm trên tập hiệu chỉnh rồi tối đa số lượt đúng. Nếu hòa, chọn ngưỡng chặt hơn. Dữ liệu thiếu người lạ hoặc không tìm được ngưỡng đều giữ nguyên cấu hình. Ghi lại phiên bản mẫu, vị trí camera và ánh sáng. Hiệu chỉnh lại sau khi thay camera hoặc mô hình.
+
+Ngưỡng mới được tìm từ cosine 0,45 và margin 0,06 trở lên. Hai phiên là mức tối thiểu để công cụ cho phép lưu, chưa chứng minh tính đại diện. Thay mẫu hoặc rút đồng ý khiến cấu hình không còn khớp, thiết bị thật cần hiệu chỉnh lại. Với cấu hình cũ chưa gắn phiên bản, kiểm chứng lại trước demo. Nếu đổi camera, góc lắp cố định hay cấu hình ảnh, chủ động chạy `python -m smartdoor.evaluate pause --device door-kit` để dừng mở tự động và thu lại. Đổi tên tệp nhãn cũ trong thư mục riêng trước đợt thu khác cùng phiên bản. `python -m smartdoor.evaluate restore --device door-kit` chỉ khôi phục cấu hình trước cùng phiên bản bộ mẫu và mô hình. Chỉ khôi phục khi camera và cách đặt cũng khớp.
 
 ## Đo độc lập trên bàn
 
@@ -49,6 +51,16 @@ Chỉ dùng mô hình đã xác minh theo [quy trình phần cứng](../firmware
 | `evidence_ref` | Mã video kèm mốc thời gian hoặc mã dòng trong biên bản quan sát. Bắt buộc cho cả `yes` và `no`. |
 
 Nếu có video, dùng cùng trục thời gian cho tín hiệu bắt đầu thu ảnh và chốt, lấy hiệu hai mốc theo mili giây. Ghi cách đồng bộ và độ phân giải thời gian. Serial hiện chỉ in kết quả sau quyết định. Nếu video chỉ cho thấy người bước tới và chốt mở, ghi thời gian đó riêng, để trống `open_ms`. Không cộng các phân vị, lấy thời điểm in GRANTED làm đầu lượt hay suy ra chốt mở từ ACK.
+
+### Thu tự động theo lượt
+
+Chạy trong môi trường đã dùng cho backend, với người đã đồng ý. Thay mã và điều kiện cho từng loạt.
+
+    python -m smartdoor.trials --device door-kit --session test01 --condition light-front-50cm --scenario authorized --expected A
+
+Enter khi khung trống để bắt đầu. Kết thúc bằng Enter sau đúng một lượt, kể cả khi hết giờ. Công cụ lấy lệnh đầu tiên hoặc kết quả cuối có người, in các ACK và lưu một dòng vào `trials-door-kit.csv` ngoài Git. Nếu không có sự kiện, ghi TIMEOUT. Nếu có nhiều lệnh, dừng kiểm tra từng mã trong nhật ký. Khi thử người lạ dùng `--scenario unknown --expected UNKNOWN`. Tách riêng phiên mất kết nối và camera-only. Không gộp chúng với kết quả mở khóa.
+
+Ghi độ trễ Serial đúng mã yêu cầu, để trống nếu chưa đo. Quan sát chốt trực tiếp và cung cấp mã minh chứng. Điền thêm `pulse`, `pulse_ms`, `auth_ms` hoặc `open_ms` khi có số đo. Công cụ để trạng thái xung là unobserved dù có ACK. Kiểm tra các lượt nhóm và nhãn nhận diện trước khi tổng hợp. Chọn chính tệp xuất trong lệnh report ở dưới.
 
 Dòng đầu tệp `trials.csv` mã hóa UTF-8, phân cách bằng dấu phẩy.
 

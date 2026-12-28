@@ -10,7 +10,8 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 from .storage import ROOT, Store, audit, data_directory, now_ms
-from .vision import PROFILE
+from .vision import PROFILE, revision
+from .protocol import PULSE
 
 
 def fit(samples):
@@ -18,8 +19,8 @@ def fit(samples):
     if not 0 < known < len(samples):
         raise ValueError("Cần lượt độc lập của cả người đã đăng ký và người lạ")
     choices = []
-    for threshold in (v / 100 for v in range(20, 96)):
-        for margin in (v / 100 for v in range(2, 21, 2)):
+    for threshold in (v / 100 for v in range(45, 96)):
+        for margin in (v / 100 for v in range(6, 21, 2)):
             right = wrong = 0
             for expected, candidate, top, second in samples:
                 if candidate is not None and top >= threshold and top - second >= margin:
@@ -37,7 +38,14 @@ def calibrate(store, device, filename, apply):
     with filename.open(encoding="utf-8-sig", newline="") as stream:
         labels = list(csv.DictReader(stream))
     seen, samples = set(), []
-    with store.transaction() as db:
+    sessions = defaultdict(set)
+    with store.transaction(write=apply) as db:
+        version = revision(db)
+        enrolled = {r[0] for r in db.execute(
+            "SELECT DISTINCT code FROM people p JOIN templates t ON t.person=p.id WHERE consent=1 AND profile=?",
+            (PROFILE,))}
+        if not db.execute("SELECT 1 FROM devices WHERE id=?", (device,)).fetchone():
+            raise ValueError("Không tìm thấy thiết bị")
         for label in labels:
             request = label["request"].strip()
             if not request or request in seen or not label["session"].strip():
@@ -48,19 +56,27 @@ def calibrate(store, device, filename, apply):
             ).fetchone()
             if not event or event["profile"] != PROFILE or event["score"] is None:
                 raise ValueError(f"Lượt không có điểm nhận diện hợp lệ: {request}")
+            if (event["gallery_revision"] != version or event["face_count"] != 1
+                    or event["decision"] == "ERROR" or event["reason"] in ("manual", "duplicate_frame")):
+                raise ValueError("Dữ liệu cũ hoặc không phù hợp với bộ mẫu hiện tại")
             code = label["expected_code"].strip()
+            sessions[code].add(label["session"].strip())
             person = (
                 None
                 if code == "UNKNOWN"
                 else db.execute("SELECT id FROM people WHERE code=?", (code,)).fetchone()
             )
-            if code != "UNKNOWN" and person is None:
+            if code != "UNKNOWN" and (person is None or code not in enrolled):
                 raise ValueError("Mã người dùng không tồn tại")
             samples.append(
                 (person[0] if person else None, event["candidate"], event["score"], event["runner_up"])
             )
         right, threshold, margin = fit(samples)
+        missing = sorted(code for code in enrolled | {"UNKNOWN"} if len(sessions[code]) < 2)
         report = dict(
+            gallery_revision=version,
+            known_profiles=len(enrolled),
+            need_more_sessions=missing,
             device=device,
             profile=PROFILE,
             threshold=threshold,
@@ -72,12 +88,41 @@ def calibrate(store, device, filename, apply):
             time=now_ms(),
         )
         if apply:
+            if missing:
+                raise ValueError("Cần ít nhất hai phiên riêng cho từng hồ sơ và UNKNOWN: " + ", ".join(missing))
+            backup(db, device, version)
             db.execute(
                 "UPDATE devices SET threshold=?,margin=?,profile=?,calibration=? WHERE id=?",
                 (threshold, margin, PROFILE, json.dumps(report), device),
             )
             audit(db, "local_operator", "calibrate", device)
     return report
+
+
+def backup(db, device, version):
+    db.execute("""INSERT INTO calibration_history(device,revision,threshold,margin,profile,calibration)
+                  SELECT id,?,threshold,margin,profile,calibration FROM devices WHERE id=?""",
+               (version, device))
+
+
+def change_calibration(store, device, restore):
+    with store.transaction() as db:
+        version = revision(db)
+        if not db.execute("SELECT 1 FROM devices WHERE id=?", (device,)).fetchone():
+            raise ValueError("Không tìm thấy thiết bị")
+        values = (None, None, None, None)
+        if restore:
+            row = db.execute("""SELECT threshold,margin,profile,calibration FROM calibration_history
+                                WHERE device=? AND revision=? AND profile=? ORDER BY id DESC LIMIT 1""",
+                             (device, version, PROFILE)).fetchone()
+            if not row or json.loads(row["calibration"] or "{}").get("gallery_revision", 0) != version:
+                raise ValueError("Không có cấu hình phù hợp với bộ mẫu này")
+            values = tuple(row)
+        backup(db, device, version)
+        db.execute("UPDATE devices SET threshold=?,margin=?,profile=?,calibration=?,manual_until=NULL WHERE id=?",
+                   (*values, device))
+        audit(db, "local_operator", "restore_calibration" if restore else "pause_calibration", device)
+        return dict(device=device, restored=restore, gallery_revision=version)
 
 
 def percentile(values, p):
@@ -152,13 +197,15 @@ def summarize(rows, *, bench=False):
             group == "authorized" and result == "GRANTED"
             and row["expected_code"] == row["recognized_code"]
         )
+        if group in ("authorized", "revoked", "no_permission") and row["expected_code"] == row["recognized_code"]:
+            counts["correct_identity"] += 1
         if correct:
             counts["correct_identity_grants"] += 1
         if bench:
             record_bolt(row, counts, correct, opening_times)
         elif row.get("open_ms") or row.get("bolt_opened", "") not in {"", "unobserved"}:
             raise ValueError("Không dùng giả lập làm minh chứng chuyển động chốt")
-        if result != "TIMEOUT":
+        if result != "TIMEOUT" and row["latency_ms"]:
             value = float(row["latency_ms"])
             if not math.isfinite(value) or value < 0:
                 raise ValueError("Độ trễ không hợp lệ")
@@ -173,7 +220,7 @@ def summarize(rows, *, bench=False):
             if not math.isfinite(width) or width < 0 or row["pulse"] != "yes":
                 raise ValueError("Độ dài xung không hợp lệ")
             pulses.append(width)
-            if width > 2000:
+            if width > PULSE:
                 counts["block_overrun"] += 1
             if width >= 5000:
                 counts["ly03_pulse_limit_exceeded"] += 1
@@ -182,6 +229,7 @@ def summarize(rows, *, bench=False):
         for result in ("GRANTED", "DENIED", "ERROR", "TIMEOUT"):
             counts[result.lower() + "_pct"] = round(100 * counts[result] / trials, 2)
         if scenario == "authorized":
+            counts["correct_identity_pct"] = round(100 * counts["correct_identity"] / trials, 2)
             counts["correct_identity_grant_pct"] = round(100 * counts["correct_identity_grants"] / trials, 2)
             counts["wrong_identity_grant_pct"] = round(
                 100 * (counts["GRANTED"] - counts["correct_identity_grants"]) / trials, 2
@@ -191,6 +239,7 @@ def summarize(rows, *, bench=False):
         distinct_authorized_codes=len(authorized_codes),
         by_scenario=groups,
         measured_latency=len(latency),
+        unmeasured_latency=len(seen) - len(latency),
         latency_p50_ms=percentile(latency, 0.5),
         latency_p95_ms=percentile(latency, 0.95),
         measured_pulses=len(pulses),
@@ -242,6 +291,8 @@ def main():
     cal.add_argument("csv", type=Path)
     cal.add_argument("--device", required=True)
     cal.add_argument("--apply", action="store_true")
+    for action in ("pause", "restore"):
+        subs.add_parser(action).add_argument("--device", required=True)
     test = subs.add_parser("report")
     test.add_argument("csv", type=Path)
     test.add_argument("--camera", required=True)
@@ -249,7 +300,9 @@ def main():
     test.add_argument("--evidence", choices=["simulator", "bench"], required=True)
     args = parser.parse_args()
     store = Store(data_directory())
-    if args.cmd == "calibrate":
+    if args.cmd in ("pause", "restore"):
+        report = change_calibration(store, args.device, args.cmd == "restore")
+    elif args.cmd == "calibrate":
         report = calibrate(store, args.device, args.csv, args.apply)
     else:
         with args.csv.open(encoding="utf-8-sig", newline="") as stream:

@@ -12,6 +12,8 @@ from .storage import now_ms
 VERIFY = "/api/v1/access/verify"
 ACK = "/api/v1/access/ack"
 WINDOW = 6500
+COMMAND_TTL = 2500
+CONFIRM_WINDOW_MS = 4000
 PULSE = 2000
 SIM_REST = 200
 BENCH_REST = 10_000  # Extra interlock, not a verified coil duty rating.

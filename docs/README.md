@@ -28,7 +28,7 @@ py -3.11 -m venv .venv
 
 Mở [web quản trị](http://127.0.0.1:8000). Cửa sổ thứ hai chạy `.\.venv\Scripts\python.exe -m smartdoor.simulator`. Có thể thêm `--camera 1` hoặc `--esp <IP>`. Các lệnh `python` trong tài liệu kỹ thuật dùng đúng Python của môi trường này.
 
-`requirements.txt` trỏ tới `requirements-smartdoor.txt`. Script nhanh tự quản lý môi trường Python riêng dưới Local AppData. Dùng một cách cài nhất quán để tránh nhầm phiên bản.
+`requirements.txt` trỏ tới `requirements-smartdoor.txt`. Hai script PowerShell ưu tiên cùng .venv tại repo. Khi thiếu, chúng cùng dùng FaceID-SmartDoorRuntime dưới Local AppData. Chạy start_demo.ps1 -Mode Check trước để chuẩn bị môi trường và đối chiếu đường dẫn cùng số mẫu. Xem [quy trình demo](DEMO.md).
 
 ## Dữ liệu và cập nhật
 

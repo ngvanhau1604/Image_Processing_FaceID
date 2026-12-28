@@ -57,7 +57,15 @@ def same_face(left, right):
     )
 
 
-def detect(detector, frame, enrolling):
+@dataclass
+class Search:
+    """Only remember views to try, never pixels, identities or decisions."""
+    frame: int = 0
+    extra: tuple = ()
+    empty: int = 0
+
+
+def detect(detector, frame, enrolling, search=None, thorough=False):
     rows = detector.landmark_rows(frame)
     faces = [Detection(np.asarray(row), min(row[2:4])) for row in rows]
     if enrolling and len(faces) > 1:
@@ -68,6 +76,20 @@ def detect(detector, frame, enrolling):
         tilt = degrees(atan2(r[7] - r[5], r[6] - r[4]))
         if abs(tilt) >= 9 or r[14] < 0.925:
             angles = (30, -30)
+    original_count = len(faces)
+    if search is not None and not enrolling:
+        # Recheck other orientations even if an upright face was found.
+        step = search.frame
+        search.frame += 1
+        if thorough or step == 0 or (faces and search.empty):
+            angles = RESCUE
+        elif not faces and search.empty >= 2:
+            # Partition the fallback views. Cover every angle within three idle frames.
+            angles = ((30, -30), (90, -90, 180), ())[step % 3]
+        elif faces:
+            # Spread discovery work across frames. A recovered angle runs again immediately.
+            extra = (RESCUE[(step // 2) % len(RESCUE)],) if step % 2 == 0 else ()
+            angles = tuple(dict.fromkeys((*angles, *search.extra, *extra)))
     passes = 1
     for angle in angles:
         view, inverse = rotate(frame, angle)
@@ -86,4 +108,7 @@ def detect(detector, frame, enrolling):
                     faces[match] = candidate
         if enrolling and len(faces) > 1:
             break
+    if search is not None and not enrolling:
+        search.empty = 0 if faces else search.empty + 1
+        search.extra = tuple(dict.fromkeys(f.angle for f in faces[original_count:] if f.angle))
     return faces, passes

@@ -34,13 +34,14 @@ def main():
             relay=dict(gpio=21, active_high=True),
             buzzer=dict(gpio=14, verified_pwm_driver=True, source="synthetic compile only"),
         )
-        sketch = prepare_firmware(
-            store, profile, "https://127.0.0.1:8443", "fixture", "fixture", "127.0.0.1", True, True
-        )
         cmd = [args.cli, "compile", "--fqbn", "esp32:esp32:esp32s3:FlashSize=16M,PSRAM=opi,USBMode=hwcdc,CDCOnBoot=cdc"]
-        if args.build_path:
-            cmd.extend(["--build-path", str(args.build_path)])
-        subprocess.run(cmd + [str(sketch)], check=True)
+        for relay, buzzer in ((False, False), (False, True), (True, False), (True, True)):
+            print(f"OV3660 relay={relay} buzzer={buzzer}", flush=True)
+            sketch = prepare_firmware(
+                store, profile, "https://127.0.0.1:8443", "fixture", "fixture", "127.0.0.1", relay, buzzer
+            )
+            build = ["--build-path", str(args.build_path)] if args.build_path else []
+            subprocess.run([*cmd, *build, str(sketch)], check=True)
 
 
 if __name__ == "__main__":

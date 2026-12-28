@@ -43,6 +43,11 @@ CREATE TABLE IF NOT EXISTS permissions (person INTEGER NOT NULL REFERENCES peopl
     PRIMARY KEY(person, device));
 CREATE TABLE IF NOT EXISTS templates (id INTEGER PRIMARY KEY, person INTEGER NOT NULL REFERENCES people,
     profile TEXT NOT NULL, vector BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS gallery_state (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL);
+INSERT OR IGNORE INTO gallery_state VALUES(1,0);
+CREATE TABLE IF NOT EXISTS calibration_history (
+    id INTEGER PRIMARY KEY, device TEXT NOT NULL REFERENCES devices, revision INTEGER NOT NULL,
+    threshold REAL, margin REAL, profile TEXT, calibration TEXT);
 CREATE TABLE IF NOT EXISTS enrollments (device TEXT PRIMARY KEY REFERENCES devices, person INTEGER NOT NULL UNIQUE REFERENCES people,
     expires INTEGER NOT NULL, target INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS drafts (id INTEGER PRIMARY KEY, device TEXT NOT NULL REFERENCES enrollments(device) ON DELETE CASCADE,
@@ -83,12 +88,22 @@ class Store:
             for statement in SCHEMA.split(";"):
                 if statement.strip():
                     db.execute(statement)
+            # DDL is outside the semicolon-split schema because triggers contain statements.
+            for table, actions in (("templates", ("INSERT", "UPDATE", "DELETE")),
+                                   ("people", ("UPDATE OF consent", "DELETE"))):
+                for action in actions:
+                    condition = "WHEN OLD.consent != NEW.consent AND EXISTS (SELECT 1 FROM templates WHERE person=OLD.id)" if "consent" in action else ""
+                    db.execute(f"""CREATE TRIGGER IF NOT EXISTS revision_{table}_{action.split()[0]}
+                                AFTER {action} ON {table} {condition}
+                                BEGIN UPDATE gallery_state SET revision=revision+1 WHERE id=1; END""")
             columns = {r[1] for r in db.execute("PRAGMA table_info(events)")}
             for column, kind in (("candidate", "INTEGER"), ("profile", "TEXT"), ("frame_digest", "TEXT"), ("face_count", "INTEGER"),
-                                 ("stopped_at", "INTEGER"), ("sent_at", "INTEGER")):
+                                 ("stopped_at", "INTEGER"), ("sent_at", "INTEGER"), ("gallery_revision", "INTEGER")):
                 if column not in columns:
                     db.execute(f"ALTER TABLE events ADD COLUMN {column} {kind}")
 
+            db.execute("CREATE INDEX IF NOT EXISTS event_time ON events(device,time)")
+            db.execute("CREATE INDEX IF NOT EXISTS template_owner ON templates(person,profile)")
             db.execute("CREATE INDEX IF NOT EXISTS frame_seen ON events(device,frame_digest,time) "
                        "WHERE frame_digest IS NOT NULL")
 

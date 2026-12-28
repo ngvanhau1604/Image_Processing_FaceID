@@ -111,3 +111,11 @@ Không báo từ chối theo từng ảnh. Chờ ít nhất 1,5 giây cho lỗi 
 **Cấu hình sau khi xác minh.** Trong bản sao riêng của hồ sơ camera ngoài Git, thêm đối tượng `buzzer` với `gpio` đã đối chiếu, `source` ghi căn cứ, `mode` là `pwm` cho còi đa cao độ và `verified_pwm_driver` bằng true sau khi xác minh mạch kích mức HIGH. Khi chuẩn bị firmware mới thêm cờ `--enable-verified-buzzer` vào lệnh `smartdoor.hardware prepare`. Không lấy GPIO giả trong kiểm thử để đấu dây. Không có cờ sẽ tắt đầu ra. Chế độ dự phòng `on_off` yêu cầu `verified_on_off_driver` riêng, chỉ phân biệt nhịp. Script LAN giữ cấu hình còi riêng và sao chép cả buzzer.h. PWM dùng LEDC timer 3, kênh 7. Camera dùng timer 0, kênh 0.
 
 **Kiểm tra trên bàn.** Ngắt nguồn khóa và tháo relay khi nạp. Kiểm tra chế độ camera, ảnh xoay, âm sẵn sàng, các mẫu đăng ký và mất kết nối trước. Sau đó thử relay không tải. Đối chiếu tiếng mở với GPIO, ACK và thời gian xung. Thử A+B cùng có quyền, sau đó thêm C khi đang nghỉ. A và B không được tự kích lại. Nếu C rời đi hoặc bị thu hồi quyền trước khi hết nghỉ thì không cấp lệnh mới. Nếu C ở lại, phải có ảnh mới hợp lệ sau thời gian nghỉ. Chưa dùng khóa LY-03 cho bài thử lặp.
+
+## Kiểm tra bản cập nhật
+
+[Quy trình cập nhật](../docs/DEMO.md) giữ nguyên pinout, mức kích, xung 2.000 ms và nghỉ tối thiểu 10.000 ms. Cấu hình 4 giây / 6 giây chưa có căn cứ về chu kỳ nhiệt của đúng khóa. Hẹn giờ độc lập mạng có thể trễ khi hệ thống bận, cần đo thực tế. Xem [ESP Timer](https://docs.espressif.com/projects/esp-idf/en/stable/esp32s3/api-reference/system/esp_timer.html).
+
+Khi thao tác GPIO hoặc khởi tạo xung báo lỗi, firmware khóa các xung mới, thử đưa đầu ra về mức nghỉ và không gửi ACK ngắt thành công giả. Dừng thử khi có `Relay GPIO/timer fault`. Không dùng tín hiệu phần mềm thay cho quan sát tải. Khi đăng ký, một tiếng trầm yêu cầu kiểm tra lại mẫu nếu không nhất quán hoặc trùng hồ sơ.
+
+CI biên dịch sketch mặc định và bốn tổ hợp camera với relay tắt/bật, còi tắt/PWM. Dữ liệu cấu hình giả chỉ dùng để biên dịch.

@@ -1,9 +1,11 @@
 from contextlib import asynccontextmanager
 import logging
+from threading import Lock
 import os
 import cv2
 from fastapi import FastAPI
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.exceptions import RequestValidationError
 from fastapi.staticfiles import StaticFiles
 from . import access, admin, enrollment  # noqa: F401
 from .vision import MIN_FACE_SIZE, Vision
@@ -18,6 +20,10 @@ def create_app(folder=None):
         with app.state.store.transaction() as db:
             db.execute("UPDATE devices SET manual_until=NULL, empty_since=NULL")
             db.execute("UPDATE served SET absent_since=NULL WHERE absent_since IS NOT NULL")
+        # The shared OpenCV networks already serialize inference. ACK/admin never take this lock.
+        app.state.verify_lock = Lock()
+        app.state.gallery = {}
+        app.state.enrollment_epoch = {}
         app.state.feedback = {}
         app.state.continuity = {}
         if os.getenv("SMARTDOOR_DEBUG") == "1":
@@ -38,6 +44,12 @@ def create_app(folder=None):
             app.state.store.engine.dispose()
 
     app = FastAPI(title="Smart Door IoT", lifespan=lifespan)
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid_input(request, exc):
+        # Pydantic can echo rejected inputs, including passwords.
+        return JSONResponse({"detail": "Dữ liệu không hợp lệ. Kiểm tra lại các trường."}, status_code=422)
+
     app.include_router(admin.router)
     app.include_router(access.router)
     assets = ROOT / "smartdoor" / "web"

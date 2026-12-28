@@ -154,3 +154,12 @@ td button {
 #policy { border-left: 3px solid #17605b; padding-left: 10px; }
 #relayStatus, #lastPulse { font-size: .94rem; color: #425859; }
 #connection[data-state="offline"] { color: #9b2839; }
+
+#mode, #connection { border-radius: 99px; padding: 5px 12px; background: #edf3f6; font-weight: 600; font-size: .9rem; }
+#mode[data-bench="true"] { color: #74440b; background: #fff0cf; }
+#connection[data-state="online"] { background: #e0f6ec; color: #105843; }
+#connection[data-state="offline"] { background: #fcebea; }
+#samples { width: 100%; height: 12px; accent-color: #17605b; }
+#feedback:not(:empty) { padding: 10px 14px; background: #eff6fa; border-radius: 8px; }
+#preview[hidden] + div { grid-column: 1 / -1; }
+@media (max-width: 520px) { header span { display: none; } }

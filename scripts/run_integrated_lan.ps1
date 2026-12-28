@@ -14,8 +14,13 @@ $principal = [Security.Principal.WindowsPrincipal]::new($identity)
 if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     throw "Run from Administrator PowerShell."
 }
-$python = Join-Path $root ".venv\Scripts\python.exe"
-if (-not (Test-Path -LiteralPath $python)) { throw "Smart Door .venv is missing." }
+. (Join-Path $PSScriptRoot "door_runtime.ps1")
+$python = Resolve-DoorPython
+if (-not (Test-Path -LiteralPath $python)) { throw "Run start_demo.ps1 -Mode Check first." }
+Write-Host "Smart Door Python: $python"
+if (-not $ManualUpload -and ($Port -notmatch '^COM[0-9]+$' -or $Port -notin [System.IO.Ports.SerialPort]::GetPortNames())) {
+    throw "COM port unavailable. Check [System.IO.Ports.SerialPort]::GetPortNames() and specify -Port."
+}
 $data = & $python -B -c "from smartdoor.storage import data_directory; print(data_directory())"
 if ($LASTEXITCODE -ne 0 -or -not $data) { throw "Cannot locate Smart Door data." }
 $nic = @(Get-NetIPAddress -IPAddress $Address -AddressFamily IPv4 -ErrorAction Stop)
@@ -114,7 +119,7 @@ try {
         Profile="Any"
     }
     New-NetFirewallRule @ruleArgs | Out-Null
-    $clock = Start-Process -FilePath $python -NoNewWindow -PassThru -WorkingDirectory $root -ArgumentList @("-u", "-m", "smartdoor.lan_time", "--host", $Address, "--network", $network)
+    $clock = Start-Process -FilePath $python -WindowStyle Hidden -PassThru -WorkingDirectory $root -ArgumentList @("-u", "-m", "smartdoor.lan_time", "--host", $Address, "--network", $network)
     Start-Sleep -Seconds 2
     $clock.Refresh()
     if ($clock.HasExited) { throw "LAN time failed to start." }

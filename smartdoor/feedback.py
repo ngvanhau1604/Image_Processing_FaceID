@@ -1,5 +1,6 @@
 """Signed, optional feedback hints. Never a source of authority for GPIO."""
 from dataclasses import dataclass
+from .protocol import CONFIRM_WINDOW_MS
 
 
 @dataclass
@@ -21,9 +22,9 @@ class Feedback:
 
     def frame(self, now, result, faces, session=None):
         reason = result.reason
-        if not result.waiting or not 0 <= now - self.last <= 4000:
+        if not result.waiting or not 0 <= now - self.last <= CONFIRM_WINDOW_MS:
             self.reset_wait()
-        if now - self.last > 4000:
+        if now - self.last > CONFIRM_WINDOW_MS:
             self.absent = self.bad_since = self.group_since = None
         self.last = now
         if result.status == "ERROR":
@@ -34,14 +35,19 @@ class Feedback:
             self.bad_since = self.absent = None
             first = self.enrollment != session["expires"]
             if first:
+                self.warned = False
                 self.group_since = None
             self.enrollment = session["expires"]
             if reason == "enrollment_complete":
                 self.enrollment = None
+                self.warned = False
                 return "saved", 250
             if reason == "sample_collected":
                 self.group_since = None
                 return ("begin_sample" if first else "sample"), 300
+            if reason in ("inconsistent_sample", "identity_conflict") and not self.warned:
+                self.warned = True
+                return "retry", 500
             if reason != "multiple_faces":
                 self.group_since = None
             elif self.group_since is None:

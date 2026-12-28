@@ -8,6 +8,8 @@ Người dùng nhìn vào camera để yêu cầu mở cửa. Laptop xác địn
 
 Đây là mô hình trình diễn trên bàn. Hệ thống chưa có kiểm tra người sống hay cảm biến vị trí chốt. Không dùng để bảo vệ cửa thật.
 
+**Đang dùng bản cũ?** Xem [cập nhật, đổi Wi-Fi và kiểm tra trước khi demo](docs/DEMO.md) và [cách thu số liệu theo từng lượt](docs/SMART_DOOR_EVALUATION.md). Giữ nguyên CSDL cũ. Cần nạp lại nếu muốn dùng các thay đổi bên ESP32.
+
 ## Từ ảnh đến quyết định
 
 ```mermaid

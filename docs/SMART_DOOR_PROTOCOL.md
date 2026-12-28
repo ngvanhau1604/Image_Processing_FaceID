@@ -54,3 +54,9 @@ Biến `SMARTDOOR_ZONE_PX` điều chỉnh kích thước tối thiểu của c�
 3. C vào trước khi A rời đi. Giữ B trong ảnh suốt bài. Sau hai lần xác nhận C, vẫn được cấp block. Thu hồi quyền C khi A đã đi. Block hiện tại kết thúc, không có block mới. A trở lại thì được cấp lại sau xác nhận.
 4. Che mặt, để khung trống hoặc dừng web trong một block. Không cấp thêm bằng kết quả cũ. Theo dõi thông báo ngắt của simulator. Khởi động lại web, đợi giao diện kết nối lại và đối chiếu ACK. Nếu thiếu ACK, dừng và chạy lại simulator.
 5. Kiểm tra ESP32 riêng theo [hướng dẫn phần cứng](../firmware/README.md). Không dùng kết quả mô phỏng để kết luận về nhiệt độ, độ trễ thực tế hoặc vị trí chốt.
+
+## Xử lý đồng thời và ảnh xem trước
+
+Một tiến trình backend dùng chung hai mạng ONNX. Các yêu cầu verify lần lượt giữ chỗ nonce trong SQLite, nhả khóa ghi để xử lý ảnh rồi đọc lại phiên, mẫu, quyền và trạng thái relay trong giao dịch quyết định. ACK và quản trị có thể ghi trong lúc AI chạy. Khi phiên thay đổi giữa chừng, phản hồi lỗi `context_changed` yêu cầu ảnh mới. Ảnh đến ngược thứ tự không nối tiếp xác nhận. Không chạy nhiều worker cho một cửa.
+
+Chỉ cache ma trận vector theo phiên bản và mô hình. Trigger tăng phiên bản khi mẫu thay đổi hoặc rút đồng ý có mẫu. Quyền được đọc lại trên từng lượt. Thiết bị không được tự chạy lệnh theo bộ đếm. Còi chờ và đếm được giới hạn bởi thời gian nghỉ còn lại. `X-Preview-TTL` là số ms còn lại để hiển thị ảnh, tối đa 3500 ms. Trang quản trị ẩn ảnh khi hết hạn hoặc mất mạng. Lịch sử vẫn giữ xác nhận thiết bị, tách biệt với trạng thái trực tiếp.

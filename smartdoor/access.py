@@ -1,4 +1,5 @@
 import hmac
+import json
 import logging
 from collections import defaultdict
 from time import monotonic
@@ -11,14 +12,15 @@ from pydantic import BaseModel
 from .admin import change, current_admin
 from .enrollment import collect, expire
 from .feedback import Feedback
-from .protocol import BENCH_REST, SIM_REST, PULSE, VERIFY, DEVICE, HEX, WINDOW, Ticket, response_text
+from .protocol import (
+    BENCH_REST, SIM_REST, PULSE, VERIFY, DEVICE, HEX, WINDOW, Ticket, response_text,
+    COMMAND_TTL, CONFIRM_WINDOW_MS,
+)
 from .storage import audit, now_ms
-from .vision import MAX_BYTES, PROFILE, rank_many
+from .vision import MAX_BYTES, PROFILE, Vision, rank_many, revision, calibration_state
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1")
-# Real OV3660 bench requests can arrive 3.0–3.5 s apart.
-CONFIRM_WINDOW_MS = 4000
 
 
 @dataclass
@@ -92,11 +94,11 @@ class FaceResult:
     person: int | None = None
 
 
-def recognize(db, device, obs):
+def recognize(db, device, obs, cache, version):
     """Position matches the preview box. A candidate below threshold is never a label."""
     probes = obs.probes or ((obs,) if obs.vector is not None else ())
-    ranks = rank_many(db, [p.vector for p in probes if p.vector is not None])
-    calibrated = device["profile"] == PROFILE and device["threshold"] is not None
+    ranks = rank_many(db, [p.vector for p in probes if p.vector is not None], cache)
+    calibrated = calibration_state(device, version) in ("current", "legacy")
     threshold, margin = (device["threshold"], device["margin"]) if calibrated else (0.45, 0.06)
     results = []
     permitted = set()
@@ -150,7 +152,7 @@ def interlock(db, device, now):
     if last["execution"] != "stopped":
         # No blind retry after a lost ACK. A different boot still observes the
         # maximum command lifetime, pulse and off time of the previous boot.
-        if last["boot"] == device["boot"] or age < 2500 + PULSE + rest:
+        if last["boot"] == device["boot"] or age < COMMAND_TTL + PULSE + rest:
             return "awaiting_stop"
     elif not device["simulated"] and (last["pulse_ms"] or 0) > PULSE:
         return "pulse_overrun"
@@ -228,7 +230,8 @@ def evaluate(db, device, ticket, obs, body, session, faces, scores, started_at, 
         if eligible and guard == "single_pulse":
             guard = None
 
-    if queued and queued >= now and same_boot and obs.count <= 1 and obs.reason != "multiple_faces":
+    if (queued and queued >= now and same_boot and obs.count <= 1 and obs.reason != "multiple_faces"
+            and (continuous or device["simulated"])):
         if guard:
             return Decision("DENIED", guard)
         return Decision("GRANTED", "manual", actor=device["manual_actor"])
@@ -265,19 +268,56 @@ def evaluate(db, device, ticket, obs, body, session, faces, scores, started_at, 
 
 @router.post("/access/verify", response_class=PlainTextResponse)
 def verify(request: Request, body: bytes = Depends(bounded_body)):
-    with request.app.state.store.transaction() as db:
+    state = request.app.state
+    with state.verify_lock:
+        return verify_frame(request, body, state)
+
+
+def verify_frame(request, body, state):
+    # Commit the nonce reservation before releasing the writer. No model calls under BEGIN IMMEDIATE.
+    with state.store.transaction() as db:
         device, ticket = authenticate(request, db, body)
         expire(db, now_ms())
-        session = db.execute("SELECT * FROM enrollments WHERE device=?", (ticket.device,)).fetchone()
-        state = request.app.state
-        vision = state.vision
-        timings = defaultdict(list) if log.isEnabledFor(logging.DEBUG) else None
-        if timings is not None:
-            obs = vision.observe(body, timings, enrolling=session is not None)
-        else:
-            obs = vision.observe(body, enrolling=session is not None)
+        query = "SELECT * FROM enrollments WHERE device=?"
+        params = (ticket.device,)
+        initial = db.execute(query, params).fetchone()
+        initial_version = revision(db)
+        initial_epoch = state.enrollment_epoch.get(ticket.device, 0)
+        latest = "SELECT id,boot,sent_at FROM events WHERE device=? ORDER BY id DESC LIMIT 1"
+        previous = db.execute(latest, params).fetchone()
+        if (previous and previous["boot"] == ticket.boot and previous["sent_at"] is not None
+                and ticket.sent < previous["sent_at"]):
+            state.continuity.pop(ticket.device, None)
+            state.preview.pop(ticket.device, None)
+            state.feedback.pop(ticket.device, None)
+            db.execute("UPDATE devices SET manual_until=NULL WHERE id=?", params)
+            return response_text(device["secret"], ticket, "ERROR", "processing_timeout",
+                                 min(ticket.sent + WINDOW, now_ms() + COMMAND_TTL))
+    vision = state.vision
+    timings = defaultdict(list) if log.isEnabledFor(logging.DEBUG) else None
+    options = {"enrolling": initial is not None}
+    if isinstance(vision, Vision):
+        options.update(stream=ticket.device, thorough=bool(device["held"]), timings=timings)
+    obs = vision.observe(body, **options)
+    with state.store.transaction() as db:
+        expire(db, now_ms())
+        session = db.execute(query, params).fetchone()
+        current = db.execute("SELECT * FROM devices WHERE id=?", params).fetchone()
+        version = revision(db)
+        if (not current or current["secret"] != device["secret"]
+                or current["simulated"] != device["simulated"] or initial != session
+                or initial_epoch != state.enrollment_epoch.get(ticket.device, 0)
+                or version != initial_version or device["manual_until"] != current["manual_until"]
+                or current["calibration"] != device["calibration"]
+                or previous != db.execute(latest, params).fetchone()):
+            state.continuity.pop(ticket.device, None)
+            state.preview.pop(ticket.device, None)
+            state.feedback.pop(ticket.device, None)
+            return response_text(device["secret"], ticket, "ERROR", "context_changed",
+                                 min(ticket.sent + WINDOW, now_ms() + COMMAND_TTL))
+        device = current
         start = monotonic()
-        faces, scores = ([], {}) if session else recognize(db, device, obs)
+        faces, scores = ([], {}) if session else recognize(db, device, obs, state.gallery, version)
         digest = sha256(body).hexdigest() if any(f.reason == "permitted" for f in faces) else None
         log.debug("stages_ms=%s match_ms=%.1f", timings, (monotonic()-start)*1000)
         # This optional hint can only invalidate evidence, never authorize a grant.
@@ -288,9 +328,13 @@ def verify(request: Request, body: bytes = Depends(bounded_body)):
                           and 0 <= monotonic() - prior[2] <= CONFIRM_WINDOW_MS / 1000
                           and request.headers.get("X-Door-Previous", prior[1]) == prior[1])
         result = evaluate(db, device, ticket, obs, body, session, faces, scores, state.started_at, digest, continuous)
+        if result.reason == "enrollment_complete":
+            state.gallery.clear()
+            state.continuity.clear()
+            state.preview.clear()
         if disabled and (result.status == "GRANTED" or result.waiting):
             result = Decision("DENIED", "camera_only", result.person)
-        expires = min(ticket.sent + WINDOW, now_ms() + 2500)
+        expires = min(ticket.sent + WINDOW, now_ms() + COMMAND_TTL)
         if result.status == "GRANTED":
             expires = min(expires, ticket.sent + (PULSE if device["simulated"] else CONFIRM_WINDOW_MS))
         if now_ms() >= expires:
@@ -300,8 +344,8 @@ def verify(request: Request, body: bytes = Depends(bounded_body)):
             db.executemany("INSERT OR REPLACE INTO served(device,person) VALUES(?,?)",
                            [(ticket.device, f.person) for f in faces if f.reason == "permitted"])
         event = db.execute(
-            """INSERT INTO events(device,boot,request,time,person,decision,reason,actor,score,runner_up,execution,candidate,profile,frame_digest,face_count,sent_at)
-                      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            """INSERT INTO events(device,boot,request,time,person,decision,reason,actor,score,runner_up,execution,candidate,profile,frame_digest,face_count,sent_at,gallery_revision)
+                      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (
                 ticket.device,
                 ticket.boot,
@@ -319,6 +363,7 @@ def verify(request: Request, body: bytes = Depends(bounded_body)):
                 digest,
                 obs.count,
                 ticket.sent,
+                version,
             ),
         ).lastrowid
         if faces:
@@ -338,17 +383,22 @@ def verify(request: Request, body: bytes = Depends(bounded_body)):
             if not feedback or feedback.boot != ticket.boot:
                 feedback = request.app.state.feedback[ticket.device] = Feedback(ticket.boot)
             cue, interval = feedback.frame(now_ms(), result, faces, session)
+            if result.waiting and cue != "none":
+                if result.remaining_ms < 200:
+                    cue = "none"
+                else:
+                    expires = min(expires, now_ms() + result.remaining_ms)
             reason = f"{reason}|{cue}|{interval}"
         reply = response_text(device["secret"], ticket, result.status, reason, expires)
-    if obs.reason not in ("invalid_jpeg", "ai_unavailable"):
-        summary = dict(
-            faces=[vars(f) for f in faces], count=obs.count, reason=result.reason,
-            wait_ms=result.remaining_ms,
-            decision=result.status, enrolling=session is not None, request=ticket.request,
-        )
-        request.app.state.preview[ticket.device] = (now_ms(), body, obs.boxes, summary)
-    else:
-        request.app.state.preview.pop(ticket.device, None)
+        if result.status != "ERROR":
+            summary = dict(
+                faces=[vars(f) for f in faces], count=obs.count, reason=result.reason,
+                wait_ms=result.remaining_ms, waiting=sorted(result.waiting), camera_only=disabled,
+                decision=result.status, enrolling=session is not None, request=ticket.request,
+            )
+            request.app.state.preview[ticket.device] = (now_ms(), body, obs.boxes, summary)
+        else:
+            request.app.state.preview.pop(ticket.device, None)
     return reply
 
 
@@ -380,15 +430,15 @@ def ack(request: Request, body: bytes = Depends(bounded_body)):
 @router.get("/devices/{device}/preview")
 def preview(device: str, request: Request, actor=Depends(current_admin)):
     from fastapi.responses import Response
-    import json
 
     frame = request.app.state.preview.get(device)
     headers = {"Cache-Control": "no-store"}
-    if not frame or now_ms() - frame[0] > 3500:
+    if not frame or not 0 <= now_ms() - frame[0] < 3500:
         return Response(status_code=204, headers=headers)
     headers["ETag"] = '"' + frame[3]["request"] + '"'
     if request.headers.get("if-none-match") == headers["ETag"]:
         return Response(status_code=304, headers=headers)
+    headers["X-Preview-TTL"] = str(max(0, 3500 - (now_ms() - frame[0])))
     headers["X-Face-Boxes"] = json.dumps(frame[2])
     headers["X-Face-Results"] = json.dumps(frame[3])
     return Response(frame[1], media_type="image/jpeg", headers=headers)
@@ -404,8 +454,13 @@ def manual(payload: DeviceChoice, request: Request, actor=Depends(current_admin)
         now = now_ms()
         expire(db, now)
         row = db.execute("SELECT * FROM devices WHERE id=?", (payload.device,)).fetchone()
-        if not row or not row["last_seen"] or now - row["last_seen"] > 10_000:
+        if not row or not row["last_seen"] or not 0 <= now - row["last_seen"] < 3500:
             raise HTTPException(409, "Thiết bị chưa kết nối")
+        snapshot = request.app.state.preview.get(payload.device)
+        if not snapshot and not row["simulated"]:
+            raise HTTPException(409, "Cần ảnh mới từ thiết bị")
+        if snapshot and snapshot[3].get("camera_only"):
+            raise HTTPException(409, "Thiết bị đang ở chế độ chỉ camera")
         if db.execute("SELECT 1 FROM enrollments WHERE device=?", (payload.device,)).fetchone():
             raise HTTPException(409, "Thiết bị đang thu mẫu")
         if interlock(db, row, now) or (row["manual_until"] or 0) >= now or db.execute(
@@ -424,20 +479,33 @@ def manual(payload: DeviceChoice, request: Request, actor=Depends(current_admin)
 def health(request: Request, actor=Depends(current_admin)):
     with request.app.state.store.transaction(False) as db:
         rows = db.execute(
-            """SELECT d.id,simulated,last_seen,d.profile,e.person,e.target,
+            """SELECT d.id,d.simulated,d.last_seen,d.profile,d.threshold,d.margin,d.calibration,
+            d.manual_until,e.person,e.target,e.expires,
             (SELECT COUNT(*) FROM drafts WHERE device=e.device) AS collected,
-            g.execution, g.pulse_ms, g.time AS grant_time, d.held, d.boot FROM devices d
-            LEFT JOIN events g ON g.id=(SELECT id FROM events WHERE device=d.id AND decision='GRANTED'
-                                        ORDER BY id DESC LIMIT 1)
-            LEFT JOIN enrollments e ON e.device=d.id AND e.expires>? ORDER BY simulated DESC""",
-            (now_ms(),),
+            d.held,d.boot FROM devices d LEFT JOIN enrollments e ON e.device=d.id AND e.expires>?
+            ORDER BY simulated DESC""", (now_ms(),),
         )
         now = now_ms()
-        return [
-            dict({k: r[k] for k in r.keys() if k not in ("held", "boot")},
-                 guard=interlock(db, r, now), online=now - (r["last_seen"] or 0) < 10_000)
-            for r in rows
-        ]
+        version = revision(db)
+        result = []
+        for row in rows:
+            last = last_grant(db, row)
+            device = row["id"]
+            snapshot = request.app.state.preview.get(device)
+            recent = snapshot and 0 <= now - snapshot[0] < 3500
+            summary = snapshot[3] if recent else {}
+            result.append(dict(
+                id=device, simulated=row["simulated"], last_seen=row["last_seen"], profile=row["profile"],
+                person=row["person"], target=row["target"], collected=row["collected"],
+                session_ms=max(0, (row["expires"] or 0) - now),
+                grant_time=last["time"] if last else None, execution=last["execution"] if last else None,
+                pulse_ms=last["pulse_ms"] if last else None, guard=interlock(db, row, now),
+                rest_ms=rest_remaining(last, row, now) if last and last["execution"] == "stopped" else 0,
+                online=bool(recent), camera_only=summary.get("camera_only"),
+                waiting=summary.get("waiting", []), manual_pending=(row["manual_until"] or 0) > now,
+                calibration_state=calibration_state(row, version),
+            ))
+        return result
 
 
 @router.get("/access/events")

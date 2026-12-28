@@ -35,7 +35,7 @@
       <div id="workspace" hidden>
         <div class="bar">
           <label>Thiết bị đang quản lý<select id="device"></select></label
-          ><span id="connection"></span>
+          ><span id="mode"></span><span id="connection"></span>
         </div>
         <nav aria-label="Quản trị">
           <button data-page="users">Người dùng và quyền</button
@@ -108,7 +108,8 @@
             ><button id="cancelSession" type="button">Hủy phiên thu</button>
           </form>
           <p id="progress" role="status"></p>
-          <p id="feedback"></p>
+          <progress id="samples" aria-label="Mẫu đã thu" hidden></progress>
+          <p id="feedback" aria-live="polite"></p>
         </section>
         <section id="hardware" class="panel" hidden>
           <h1>Thiết bị</h1>

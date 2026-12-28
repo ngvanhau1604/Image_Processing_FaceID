@@ -22,6 +22,7 @@ class Simulator:
         self.key = config["secret"]
         self.ca = ca
         self.interval = 0.3
+        self.previous = "reset"
         self.boot = secrets.token_hex(16)
         self.http = {VERIFY: requests.Session(), ACK: requests.Session()}
         self.lock = threading.Lock()
@@ -35,6 +36,8 @@ class Simulator:
         headers = ticket.headers(self.key, path, body)
         if path == VERIFY:
             headers["X-Door-Feedback"] = "1"
+            headers["X-Door-Previous"] = self.previous
+            self.previous = "reset"
         headers["Content-Type"] = "image/jpeg" if path == VERIFY else "text/plain"
         response = self.http[path].post(
             self.url + path, headers=headers, data=body, verify=self.ca, timeout=(2, 5), allow_redirects=False
@@ -64,6 +67,8 @@ class Simulator:
         ticket = Ticket.new(self.device, self.boot)
         pending = Pending(ticket)
         decision, reason = pending.consume(self.key, self.send(VERIFY, jpeg, ticket))
+        if decision != "ERROR":
+            self.previous = ticket.request
         if "|" in reason:
             reason, cue, interval = reason.split("|")
             self.interval = max(0.15, min(1, int(interval) / 1000))

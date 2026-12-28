@@ -124,6 +124,7 @@ def update_person(person: int, payload: Person, request: Request, actor=Depends(
         ).rowcount:
             raise HTTPException(404, "Không tìm thấy người dùng")
         if not payload.consent:
+            request.app.state.gallery.clear()
             request.app.state.continuity.clear()
             request.app.state.preview.clear()
             for table in ("permissions", "templates", "enrollments"):

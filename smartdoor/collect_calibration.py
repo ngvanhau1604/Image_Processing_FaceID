@@ -6,7 +6,7 @@ import time
 import uuid
 
 from .storage import Store, data_directory
-from .vision import PROFILE
+from .vision import PROFILE, calibration_state, revision
 
 FIELDS = ("request", "expected_code", "session")
 
@@ -83,8 +83,9 @@ def main():
     folder = data_directory()
     store = Store(folder)
     with store.transaction(False) as db:
-        device = db.execute("SELECT simulated,calibration FROM devices WHERE id=?", (args.device,)).fetchone()
-    if not device or device["simulated"] or device["calibration"]:
+        device = db.execute("SELECT * FROM devices WHERE id=?", (args.device,)).fetchone()
+        version = revision(db)
+    if not device or device["simulated"] or calibration_state(device, version) in ("current", "legacy"):
         parser.error("Use an uncalibrated real device")
     codes = available_codes(store)
     if not codes:
@@ -99,7 +100,7 @@ def main():
     if rows:
         confirm = input(f"Confirm {len(rows)} labeled frames all belong to this subject? [y/N]: ").strip().lower()
         if confirm == "y":
-            path = folder / "labels.csv"
+            path = folder / f"labels-v{version}.csv"
             save_labels(path, rows)
             print("Labels saved:", path)
         else:

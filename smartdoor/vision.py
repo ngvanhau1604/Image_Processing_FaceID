@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from hashlib import sha256
 from io import BytesIO
+import json
 import logging
 from threading import Lock
 from time import perf_counter
@@ -20,7 +21,7 @@ from ai_pipeline.detection import (
 from ai_pipeline.gallery import CompiledGallery
 from ai_pipeline.quality import MIN_FACE_SIZE, assess_face_quality_v2
 
-from .roll import detect
+from .roll import Search, detect
 
 log = logging.getLogger(__name__)
 
@@ -70,6 +71,7 @@ class Vision:
         )
         self.directory = directory
         self.lock = Lock()
+        self.searches = {}
         self.detector = None
         self.recognizer = None
 
@@ -86,7 +88,7 @@ class Vision:
         )
         self.detector = detector
 
-    def observe(self, jpeg, timings=None, *, enrolling=False):
+    def observe(self, jpeg, timings=None, *, enrolling=False, stream=None, thorough=False):
         start = perf_counter()
         try:
             with Image.open(BytesIO(jpeg)) as header:
@@ -122,12 +124,14 @@ class Vision:
                     lab = cv2.cvtColor(frame, cv2.COLOR_BGR2LAB)
                     lab[:, :, 0] = cv2.createCLAHE(2.0, (8, 8)).apply(lab[:, :, 0])
                     detector_frame = cv2.cvtColor(lab, cv2.COLOR_LAB2BGR)
-                faces, passes = detect(self.detector, detector_frame, enrolling)
+                search = self.searches.setdefault(stream, Search()) if stream is not None else None
+                faces, passes = detect(self.detector, detector_frame, enrolling, search, thorough)
                 if log.isEnabledFor(logging.DEBUG):
                     log.debug("detect_ms=%.1f passes=%d count=%d corrections=%s",
                               (perf_counter()-start)*1000, passes, len(faces),
                               [face.angle for face in faces[:MAX_PROBES]])
                 if timings is not None:
+                    timings["passes"].append(passes)
                     timings["detect_ms"].append((perf_counter() - start) * 1000)
                 if not faces:
                     return Observation("no_face")
@@ -155,6 +159,9 @@ class Vision:
             ]
             if min(w, h) < self.min_face:
                 return Probe("small")
+            marks = row[4:14].reshape(5, 2)
+            if not np.isfinite(marks).all() or np.any(marks < 0) or np.any(marks >= frame.shape[1::-1]):
+                return Probe("edge")
             mask = None
             if corners is not None:
                 mask = np.zeros(crop.shape[:2], np.uint8)
@@ -196,9 +203,32 @@ class Vision:
             return Probe("ai_unavailable")
 
 
-def rank_many(db, vectors):
-    if not vectors:
-        return []
+def calibration_state(device, version):
+    if device["profile"] != PROFILE or device["threshold"] is None or device["margin"] is None:
+        return "missing"
+    try:
+        metadata = json.loads(device["calibration"] or "{}")
+    except (TypeError, ValueError):
+        return "stale"
+    if not isinstance(metadata, dict):
+        return "stale"
+    if "gallery_revision" not in metadata:
+        return "legacy" if version == 0 else "stale"
+    return "current" if metadata["gallery_revision"] == version else "stale"
+
+
+def revision(db):
+    return db.execute("SELECT revision FROM gallery_state WHERE id=1").fetchone()[0]
+
+
+def compiled_gallery(db, cache=None):
+    key = (PROFILE, revision(db))
+    if cache is not None and key in cache:
+        return cache[key]
+    return build_gallery(db, cache, key)
+
+
+def build_gallery(db, cache, key):
     gallery = {}
     for row in db.execute(
         """SELECT t.person,t.vector FROM templates t JOIN people p ON t.person=p.id
@@ -207,6 +237,15 @@ def rank_many(db, vectors):
     ):
         gallery.setdefault(row[0], []).append(np.frombuffer(row[1], dtype="<f4"))
     compiled = CompiledGallery(gallery, 128, metric="cosine")
-    return compiled.match_many(
+    if cache is not None:
+        cache.clear()
+        cache[key] = compiled
+    return compiled
+
+
+def rank_many(db, vectors, cache=None):
+    if not vectors:
+        return []
+    return compiled_gallery(db, cache).match_many(
         [np.frombuffer(vector, dtype="<f4") for vector in vectors], threshold=-1, margin=0
     )

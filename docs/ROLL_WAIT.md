@@ -9,10 +9,8 @@
 git status -sb
 git pull --ff-only origin main
 .\scripts\start_demo.ps1 -Mode Check
-$py = ".\.venv\Scripts\python.exe"
-$data = & $py -B -c "from smartdoor.storage import data_directory; print(data_directory())"
-$tls = Join-Path $data 'tls'
-& $py scripts\run_web.py --host 0.0.0.0 --port 8443 --cert "$tls/server.pem" --key "$tls/server.key"
+$ip = Read-Host "IPv4 Wi-Fi laptop"
+.\scripts\start_demo.ps1 -Mode Lan -Address $ip
 ~~~
 
 3. Giữ cửa sổ đầu chạy. Mở PowerShell thứ hai bằng quyền Administrator tại cùng thư mục. Thay IP và cổng COM theo ipconfig và Device Manager. Nếu IP đã đổi, xem [cấp lại cấu hình LAN](../firmware/README.md) và dùng hồ sơ riêng đã xác minh với --enable-verified-buzzer. Không gửi nội dung private_config.h cho người khác.
@@ -23,7 +21,7 @@ $port = "COM10"
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\run_integrated_lan.ps1 -Address $ip -Port $port
 ~~~
 
-4. Lần đầu dùng chế độ chỉ camera. Xác nhận CAMERA nếu script yêu cầu sau khi đã ngắt tải. Script chép cả sketch lẫn buzzer.h vào thư mục riêng, giữ cấu hình còi. Kiểm tra Serial 115200 có OV3660 ready, Buzzer enabled, Clock ready và phản hồi HTTPS. Nếu thấy log_only, kiểm tra hồ sơ PWM GPIO14. Mở https://<IPv4-laptop>:8443 bằng trình duyệt đã tin cậy CA riêng, chọn door-kit. Kiểm tra ảnh thẳng, xoay, mặt mờ, hai mặt, xác nhận quyền và camera_only. Chế độ này không cấp xung.
+4. Lần đầu dùng chế độ chỉ camera. Xác nhận CAMERA nếu script yêu cầu sau khi đã ngắt tải. Script chép cả sketch lẫn buzzer.h vào thư mục riêng, giữ cấu hình còi. Kiểm tra Serial 115200 có OV3660 ready, Buzzer enabled, Clock ready và phản hồi HTTPS. Nếu thấy log_only, kiểm tra hồ sơ còi riêng đã xác minh. Mở https://<IPv4-laptop>:8443 bằng trình duyệt đã tin cậy CA riêng, chọn door-kit. Kiểm tra ảnh thẳng, xoay, mặt mờ, hai mặt, xác nhận quyền và camera_only. Chế độ này không cấp xung.
 5. Ctrl+C cửa sổ LAN. Vẫn tháo relay và nguồn khóa. Để thử đường điều khiển GPIO21 HIGH đã đối chiếu cho đúng bộ này, chạy lệnh sau rồi xác nhận BENCH. Không dùng tùy chọn này cho bo khác.
 
 ~~~powershell
