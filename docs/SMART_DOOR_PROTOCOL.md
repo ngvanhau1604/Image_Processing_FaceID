@@ -33,11 +33,19 @@ Preview quản trị trả JPEG cùng X-Face-Boxes và X-Face-Results cho đúng
 - Quyết định GRANTED được ghi trước khi gửi. Khi mất ACK, lịch sử hiển thị chưa có xác nhận. ACK stopped có thể cập nhật trực tiếp nếu mất started. ACK đến muộn không làm trạng thái lùi. Chưa có cảm biến xác nhận cửa.
 - Mỗi lệnh gắn với một yêu cầu. Khi đang chạy, ảnh mới chỉ cung cấp bằng chứng nhận diện. Mất nhận diện không cắt ngang block và không cấp thêm. Nếu mất ACK ngắt, không cấp lại trong cùng boot. Boot mới vẫn phải chờ hết thời hạn tối đa của lệnh trước, xung và thời gian nghỉ, rồi xác nhận lại.
 - Giả lập có timer riêng 2 giây, nghỉ tối thiểu 200 ms sau ACK ngắt. Không xếp hàng. Hai ảnh mới phải cùng có một người hợp lệ. A có thể được thay bằng C, người lạ B không cần rời đi. Console tách thời gian ảo của block và thời gian callback thực.
-- ESP32 chỉ cho một xung mỗi lượt. Backend và firmware đều chặn kích lại ít nhất 10 giây sau khi ngắt. Chỉ kết thúc lượt khi quan sát ít nhất một giây liên tiếp không còn ai đủ quyền, kể cả khi vẫn có người lạ. Không tính mất kết nối hoặc ảnh kém chất lượng. Đây là giới hạn demo bổ sung, chưa có dữ liệu chứng minh chu kỳ nhiệt an toàn. Xung thật báo quá 2 giây sẽ chặn cấp tiếp để kiểm tra.
+- ESP32 dùng một xung chung cho các danh tính có quyền trong ảnh cấp lệnh. Bảng `served` ghi các danh tính này theo thiết bị qua cả lần khởi động lại. Khi hết nghỉ, người mới vẫn có thể được phục vụ dù người trước đứng cạnh. Người đã được phục vụ phải vắng trong các quan sát hợp lệ kéo dài ít nhất 1,5 giây rồi quay lại. Ảnh mờ, bỏ sót do giới hạn số mặt, mất liên lạc kéo dài hoặc đổi boot không được tính làm chuỗi vắng liên tục. Bản ghi cũ thiếu danh tính vẫn dùng chốt chặn chung cho đến khi không còn người có quyền. Backend và firmware cùng chặn kích lại ít nhất 10 giây sau ngắt. Đây là giới hạn demo bổ sung, chưa có dữ liệu chứng minh chu kỳ nhiệt an toàn. Xung thật báo quá 2 giây sẽ chặn cấp tiếp để kiểm tra.
 - Đăng ký là một phiên riêng theo người và thiết bị, hạn 3 phút. Người đăng ký lại dùng bộ mẫu cũ cho đến khi đủ bộ mới. Hủy phiên hoặc rút đồng ý xóa mẫu tạm. Trong lúc thu, cả thao tác mở thử cũng bị chặn.
 - Đăng nhập quản trị dùng cookie HttpOnly, SameSite Strict, Secure khi chạy HTTPS. Danh sách người, cấp quyền, lịch sử, trạng thái máy, mở phiên thu và mở thử đều yêu cầu đăng nhập. Mở thử có thời hạn 5 giây và ghi tài khoản thao tác.
 
 Giao diện quản trị lấy ảnh mới nhất đã xác thực và các khung YuNet từ bộ nhớ; quá 3,5 giây ảnh không còn được phục vụ. Ưu tiên duy nhất một frame đang xử lý trên mỗi nguồn. [Luồng OV3660 và đo offline](OV3660.md).
+
+## Phản hồi có chữ ký và nhịp gửi ảnh
+
+Thiết bị hỗ trợ âm thanh gửi `X-Door-Feedback: 1`. Khi đó dòng lý do có dạng `reason|cue|interval_ms` và toàn bộ dòng được ký như trước. Thiết bị cũ vẫn nhận lý do gốc. Hai header tùy chọn không cấp quyền. `X-Door-Output: disabled` chỉ hạ quyết định mở thành `DENIED camera_only` khi firmware tắt relay. Không tạo lệnh treo chờ ACK ở chế độ này.
+
+Chỉ ESP32 được phát tín hiệu mở và sắp ngắt. Ngắt relay chạy bằng timer độc lập. Mất ACK ngắt sẽ thử gửi lại với nonce mới, không lặp lệnh mở. Khởi động backend nạp sẵn hai mô hình nếu đã cài. Khoảng cách mục tiêu giữa các lần gửi ảnh là 600 ms khi trống, 180 ms khi cần xác nhận, 260–300 ms khi đang xử lý và 400 ms khi chờ. Thời gian thực còn phụ thuộc camera, HTTPS và CPU. Hệ thống bỏ qua ảnh đệm cũ trên ESP32.
+
+Biến `SMARTDOOR_ZONE_PX` điều chỉnh kích thước tối thiểu của cạnh ngắn khung mặt theo pixel trước khi trích đặc trưng khi truy cập. Mặc định 80 px, không hạ dưới giới hạn chất lượng. Dùng kích thước khung mặt đo trên JPEG thực để hiệu chỉnh, không suy ra khoảng cách tuyệt đối. Thiết lập trước khi khởi động web. Không áp dụng vùng này vào bước thu mẫu, vẫn giữ kiểm tra chất lượng ban đầu.
 
 ## Thử trên webcam với relay giả lập
 

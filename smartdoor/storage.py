@@ -36,6 +36,9 @@ CREATE TABLE IF NOT EXISTS people (id INTEGER PRIMARY KEY, code TEXT NOT NULL UN
 CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, simulated INTEGER NOT NULL, secret TEXT NOT NULL,
     boot TEXT, last_seen INTEGER, held INTEGER NOT NULL DEFAULT 0, empty_since INTEGER,
     threshold REAL, margin REAL, profile TEXT, calibration TEXT, manual_until INTEGER, manual_actor TEXT);
+CREATE TABLE IF NOT EXISTS served (
+    device TEXT NOT NULL REFERENCES devices, person INTEGER NOT NULL REFERENCES people,
+    absent_since INTEGER, PRIMARY KEY(device,person));
 CREATE TABLE IF NOT EXISTS permissions (person INTEGER NOT NULL REFERENCES people, device TEXT NOT NULL REFERENCES devices,
     PRIMARY KEY(person, device));
 CREATE TABLE IF NOT EXISTS templates (id INTEGER PRIMARY KEY, person INTEGER NOT NULL REFERENCES people,

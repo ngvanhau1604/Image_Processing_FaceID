@@ -512,7 +512,7 @@ def test_hardware_cannot_loop_on_presence_even_after_reset(lab):
     assert lab.scan(b"?")[0] == "DENIED"
     assert lab.scan(b"X")[0] == "DENIED"
     with lab.store.transaction() as db:
-        db.execute("UPDATE devices SET empty_since=? WHERE id=?", (now_ms() - 1100, lab.device))
+        db.execute("UPDATE served SET absent_since=? WHERE device=?", (now_ms() - 1600, lab.device))
     assert lab.scan(b"X:still")[0] == "DENIED"
     assert lab.scan(b"XA:back")[1] == "confirm_face"
     assert lab.scan(b"XA:again")[0] == "GRANTED"
@@ -553,3 +553,107 @@ def test_physical_overrun_blocks_later_grants(lab):
     state = next(r for r in lab.admin("devices/health").json() if r["id"] == lab.device)
     assert state["guard"] == "pulse_overrun"
     assert lab.admin("access/manual-unlock", "POST", dict(device=lab.device)).status_code == 409
+
+
+def feedback_scan(lab, body, camera_only=False):
+    ticket = Ticket.new(lab.device, lab.boot)
+    key = lab.keys[lab.device]
+    headers = ticket.headers(key, VERIFY, body)
+    headers["X-Door-Feedback"] = "1"
+    if camera_only:
+        headers["X-Door-Output"] = "disabled"
+    reply = lab.post(VERIFY, body, ticket, headers)
+    status, hint = Pending(ticket).consume(key, reply.text)
+    reason, cue, interval = hint.split("|")
+    assert 150 <= int(interval) <= 1000
+    return status, reason, cue, ticket
+
+
+def physical_group(lab):
+    lab.device = "door-kit"
+    a, b, c, d = register_group(lab)
+    allow_people(lab, a, b, c)
+    with lab.store.transaction() as db:
+        db.execute("UPDATE devices SET profile=?,threshold=0.6,margin=0.1 WHERE id=?", (PROFILE, lab.device))
+    return a, b, c, d
+
+
+def test_one_pulse_for_group_and_new_visitor_without_clearing(lab):
+    a, b, c, _ = physical_group(lab)
+    assert feedback_scan(lab, b"XAB")[2] == "seen"
+    status, reason, cue, ticket = feedback_scan(lab, b"BAX")
+    assert (status, reason, cue) == ("GRANTED", "authorized", "none")
+    lab.stop(ticket, ago=3000)
+    assert feedback_scan(lab, b"A:only")[2] == "none"
+    assert feedback_scan(lab, b"CAB")[2] == "none"
+    assert feedback_scan(lab, b"CBA")[2] == "wait"
+    assert feedback_scan(lab, b"AC")[2] == "none"
+    lab.stop(ticket, ago=11000)
+    assert feedback_scan(lab, b"AC:X")[0] == "GRANTED"
+    assert lab.admin("access/events").json()[0]["person"] == c
+    with lab.store.transaction(False) as db:
+        assert {r[0] for r in db.execute("SELECT person FROM served")} == {a, b, c}
+
+
+@pytest.mark.parametrize("revoke", [True, False])
+def test_no_pending_open_after_wait(lab, revoke):
+    _, _, c, _ = physical_group(lab)
+    lab.scan(b"AB")
+    ticket = lab.scan(b"AB:2")[2]
+    lab.stop(ticket, ago=5000)
+    assert lab.scan(b"CAB")[1] == "cooldown"
+    assert feedback_scan(lab, b"CAB:2")[2] == "wait"
+    if revoke:
+        lab.admin(f"people/{c}/permission", "PUT", dict(device=lab.device, allowed=False))
+    lab.stop(ticket, ago=11000)
+    assert lab.scan(b"CAB:3" if revoke else b"AB:3")[1] == "single_pulse"
+    assert lab.scan(b"AB:4")[1] == "single_pulse"
+    assert len(lab.admin("access/events?decision=GRANTED").json()) == 1
+
+
+def test_no_rearm_after_blur_or_disconnection(lab):
+    physical_group(lab)
+    lab.scan(b"AB")
+    ticket = lab.scan(b"AB:2")[2]
+    lab.stop(ticket, ago=11000)
+    lab.scan(b"B:3")
+    with lab.store.transaction() as db:
+        db.execute("UPDATE served SET absent_since=?", (now_ms() - 2000,))
+        db.execute("UPDATE devices SET last_seen=?", (now_ms() - 8000,))
+    assert lab.scan(b"B:4")[1] == "single_pulse"
+    assert lab.scan(b"?B")[1] == "single_pulse"
+    assert lab.scan(b"AB:5")[1] == "single_pulse"
+    assert lab.scan(b"AB:6")[1] == "single_pulse"
+
+
+def test_camera_only_feedback_never_starts_relay(lab):
+    physical_group(lab)
+    assert feedback_scan(lab, b"AX", True)[2] == "seen"
+    assert feedback_scan(lab, b"AX:2", True)[:3] == ("DENIED", "camera_only", "none")
+    assert lab.admin("access/events?decision=GRANTED").json() == []
+    assert lab.scan(b"AX:3")[1] == "confirm_face"
+
+
+def test_feedback_header_is_bound_to_signed_reply(lab):
+    allow_people(lab, lab.enroll())
+    ticket = Ticket.new(lab.device, lab.boot)
+    key = lab.keys[lab.device]
+    headers = ticket.headers(key, VERIFY, b"valid")
+    headers["X-Door-Feedback"] = "1"
+    reply = lab.post(VERIFY, b"valid", ticket, headers).text
+    assert "confirm_face|seen|180" in reply
+    with pytest.raises(ValueError, match="signature"):
+        Pending(ticket).consume(key, reply.replace("seen", "open"))
+
+
+def test_zone_skips_embedding_only_for_small_bystanders(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    vision = Vision(tmp_path)
+    vision.activation_px = 105
+    vision.detector = SimpleNamespace(landmark_rows=lambda _: [[0, 0, 90, 90], [100, 0, 120, 120]])
+    calls = []
+    monkeypatch.setattr(vision, "_probe", lambda *args: calls.append(1) or Probe("face", b"ok"))
+    jpeg = cv2.imencode(".jpg", np.zeros((240, 320, 3), np.uint8))[1].tobytes()
+    assert [p.reason for p in vision.observe(jpeg).probes] == ["small", "face"]
+    assert len(calls) == 1

@@ -122,8 +122,22 @@ def board_pins(profile, relay_enabled):
     return pins, pin, bool(relay.get("active_high"))
 
 
-def prepare_firmware(store, profile, url, ssid, password, ntp, relay_enabled=False):
+def sound_pin(profile, pins, relay):
+    info = profile.get("buzzer", {})
+    gpio = info.get("gpio")
+    mode = info.get("mode", "pwm")
+    if (type(gpio) is not int or gpio not in {1, *range(4, 19), 47}
+            or gpio in pins or gpio in (relay, profile.get("relay", {}).get("gpio"))
+            or mode not in ("pwm", "on_off") or info.get(f"verified_{mode}_driver") is not True
+            or not isinstance(info.get("source"), str) or not info["source"].strip()):
+        raise ValueError("Cần GPIO riêng và mạch điều khiển còi đã xác minh")
+    return gpio
+
+
+def prepare_firmware(store, profile, url, ssid, password, ntp, relay_enabled=False, buzzer_enabled=False):
     pins, gpio, polarity = board_pins(profile, relay_enabled)
+    buzzer = sound_pin(profile, pins, gpio) if buzzer_enabled else -1
+    active = buzzer_enabled and profile["buzzer"].get("mode") == "on_off"
     endpoint = urlsplit(url)
     if (
         endpoint.scheme != "https"
@@ -141,7 +155,7 @@ def prepare_firmware(store, profile, url, ssid, password, ntp, relay_enabled=Fal
         raise ValueError("Chạy smartdoor.setup trước")
     directory = store.folder / "firmware" / "smart_door"
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-    for name in ("smart_door.ino", "defaults.h"):
+    for name in ("smart_door.ino", "defaults.h", "buzzer.h"):
         shutil.copyfile(ROOT / "firmware" / "smart_door" / name, directory / name)
     constants = {
         "WIFI_NAME": ssid,
@@ -154,6 +168,8 @@ def prepare_firmware(store, profile, url, ssid, password, ntp, relay_enabled=Fal
     }
     lines = [
         "#pragma once",
+        f"#define DOOR_BUZZER_PIN ({buzzer})",
+        f"#define DOOR_BUZZER_ACTIVE {int(active)}",
         "constexpr bool CAMERA_CONFIGURED = true;",
         "constexpr int CAM_PINS[16] = {" + ",".join(map(str, pins)) + "};",
         f"constexpr int RELAY_PIN = {gpio};",
@@ -179,6 +195,7 @@ def main():
     board.add_argument("--ssid", required=True)
     board.add_argument("--ntp", required=True)
     board.add_argument("--enable-verified-relay", action="store_true")
+    board.add_argument("--enable-verified-buzzer", action="store_true")
     args = parser.parse_args()
     folder = data_directory()
     if args.command == "tls":
@@ -193,6 +210,7 @@ def main():
                 getpass.getpass("Wi-Fi password: "),
                 args.ntp,
                 args.enable_verified_relay,
+                args.enable_verified_buzzer,
             )
         )
 

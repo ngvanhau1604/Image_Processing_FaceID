@@ -31,6 +31,14 @@ flowchart TD
 - **Duy trì** trên giả lập dùng block 2 giây. Phải có xác nhận ngắt, nghỉ ít nhất 200 ms và ảnh mới đạt yêu cầu. Không có người hợp lệ thì không cấp tiếp. Trên ESP32 chỉ cho một xung mỗi lượt, chưa xác minh chu kỳ làm việc của LY-03. Xem [cách kiểm tra](docs/SMART_DOOR_PROTOCOL.md).
 - **Mở thử** là lệnh riêng của quản trị viên, có ghi nhật ký. ACK cho biết thiết bị báo đã điều khiển đầu ra. Muốn xác nhận chốt dịch chuyển phải quan sát trực tiếp.
 
+## Dùng tại cửa, không cần màn hình
+
+Đứng trong vùng camera, nhìn thẳng và chờ hai tiếng tăng dần trước khi kéo. Âm này chỉ phát sau khi ESP32 kích đầu ra relay. Một tiếng trầm ngắn là đang nghỉ, hai tiếng trầm là chưa có quyền, ba tiếng ngắn là cần thử nhận diện lại. Không dùng âm thanh làm bằng chứng chốt đã di chuyển.
+
+Còi mặc định **chỉ ghi log** đến khi xác minh mạch điều khiển và GPIO. Có thể nghe trước trên laptop bằng `python scripts/preview_buzzer.py`, xem [bảng âm và cách kiểm tra](firmware/README.md#phản-hồi-bằng-còi).
+
+Nhóm có mặt lúc cấp lệnh được phục vụ chung. Trong khi nghỉ vẫn nhận diện. Khi hết nghỉ, người mới vẫn phải hiện diện, có quyền và được xác nhận bằng ảnh mới. Không lưu lệnh để mở sau. Giữ nguyên chế độ lặp riêng của simulator.
+
 ## Chọn chế độ
 
 | Thiết bị trên web | Đường đi của ảnh | Đầu ra |

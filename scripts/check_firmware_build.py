@@ -2,6 +2,7 @@
 
 import argparse
 import subprocess
+import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -17,6 +18,11 @@ def main():
     args = parser.parse_args()
     with TemporaryDirectory() as temporary:
         root = Path(temporary)
+        if sys.platform == "linux":
+            binary = root / "buzzer_test"
+            test = Path(__file__).resolve().parents[1] / "tests" / "buzzer_host.cpp"
+            subprocess.run(["g++", "-std=c++17", str(test), "-o", str(binary)], check=True)
+            subprocess.run([str(binary)], check=True)
         store = Store(root)
         provision(store, "ci", "disposable-build-fixture")
         make_tls(root, "127.0.0.1")
@@ -26,9 +32,10 @@ def main():
             pinout_source="compile fixture",
             camera=dict(zip(PIN_NAMES, [11, 9, 8, 10, 12, 18, 17, 16, 15, 13, 6, 7, 4, 5, -1, -1])),
             relay=dict(gpio=21, active_high=True),
+            buzzer=dict(gpio=14, verified_pwm_driver=True, source="synthetic compile only"),
         )
         sketch = prepare_firmware(
-            store, profile, "https://127.0.0.1:8443", "fixture", "fixture", "127.0.0.1", True
+            store, profile, "https://127.0.0.1:8443", "fixture", "fixture", "127.0.0.1", True, True
         )
         cmd = [args.cli, "compile", "--fqbn", "esp32:esp32:esp32s3:FlashSize=16M,PSRAM=opi,USBMode=hwcdc,CDCOnBoot=cdc"]
         if args.build_path:

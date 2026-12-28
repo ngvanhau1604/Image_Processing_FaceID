@@ -14,6 +14,12 @@
 #include "defaults.h"
 #endif
 
+#include "buzzer.h"
+Sound::Link linkState;
+esp_timer_handle_t closingCue = nullptr;
+uint32_t nextStopRetry = 0;
+bool stopReported = false;
+
 struct Ticket { String request, nonce, binding; int64_t sent; };
 const char* VERIFY = "/api/v1/access/verify";
 const char* ACK = "/api/v1/access/ack";
@@ -100,6 +106,10 @@ bool post(const char* path, const Ticket& t, uint8_t* data, size_t len, String& 
   String signature = signText(String("v1\n")+path+"\n"+t.binding+"\n"+bodyHash);
   if (signature.isEmpty()) return false;
   http.addHeader("Content-Type",strcmp(path,VERIFY)==0 ? "image/jpeg" : "text/plain");
+  if (!strcmp(path,VERIFY)) {
+    http.addHeader("X-Door-Feedback","1");
+    if (RELAY_PIN<0) http.addHeader("X-Door-Output","disabled");
+  }
   http.addHeader("X-Device",DEVICE_ID); http.addHeader("X-Boot",bootId);
   http.addHeader("X-Request",t.request); http.addHeader("X-Nonce",t.nonce);
   http.addHeader("X-Sent",String(t.sent)); http.addHeader("X-Signature",signature);
@@ -140,10 +150,19 @@ void turnOff(void*) {
   portEXIT_CRITICAL(&relayMux);
 }
 
-void acknowledge(const String& target,const char* state,uint32_t elapsed) {
+bool acknowledge(const String& target,const char* state,uint32_t elapsed) {
   String body=target+"\n"+state+"\n"+String(elapsed), reply;
   for (int i=0;i<2 && WiFi.status()==WL_CONNECTED;++i) {
-    if (post(ACK,makeTicket(),reinterpret_cast<uint8_t*>(body.begin()),body.length(),reply)) break;
+    if (post(ACK,makeTicket(),reinterpret_cast<uint8_t*>(body.begin()),body.length(),reply)) return true;
+  }
+  return false;
+}
+
+void closingReminder(void*) {
+  // The shared ESP timer task must never wait for Serial, audio or the network.
+  if (!stopped && Sound::queue && millis()-pulseBegan<1880) {
+    const auto* cue=Sound::lookup("closing",true);
+    xQueueOverwrite(Sound::queue,&cue);
   }
 }
 
@@ -158,25 +177,33 @@ void pulse(const String& target) {
   if (esp_timer_start_once(cutOff,PULSE_MS*1000ULL-TIMER_GUARD_US)!=ESP_OK) { turnOff(nullptr); return; }
   portENTER_CRITICAL(&relayMux);
   bool energized = !stopped && millis()-began < PULSE_MS-TIMER_GUARD_US/1000;
-  if (energized) gpio_set_level(static_cast<gpio_num_t>(RELAY_PIN),RELAY_ACTIVE_HIGH);
+  if (energized) energized=gpio_set_level(static_cast<gpio_num_t>(RELAY_PIN),RELAY_ACTIVE_HIGH)==ESP_OK;
   portEXIT_CRITICAL(&relayMux);
   if (!energized) return;
   activeRequest=target;
   pulseBegan=began;
+  stopReported=false;
+  Sound::play("open");
+  if (closingCue && Sound::queue) esp_timer_start_once(closingCue,1650000ULL);
   acknowledge(target,"started",0);
 }
 
 // Network delays must never postpone the local cut-off or pause capture for a pulse.
 void reportStopped() {
   if (activeRequest.isEmpty() || !stopped) return;
+  if (stopReported && int32_t(millis()-nextStopRetry)<0) return;
   uint32_t elapsed=stoppedAt-pulseBegan;
   Serial.printf("request=%s pulse_ms=%lu\n",activeRequest.c_str(),(unsigned long)elapsed);
   if (elapsed>PULSE_MS) {
     ready=false;
     idleReason="Relay disabled: timer overrun";
   }
-  acknowledge(activeRequest,"stopped",elapsed);
-  activeRequest="";
+  if (acknowledge(activeRequest,"stopped",elapsed)) {
+    activeRequest="";
+  } else {
+    stopReported=true;
+    nextStopRetry=millis()+3000;
+  }
 }
 
 bool initCamera() {
@@ -226,6 +253,9 @@ void setup() {
   }
   esp_timer_create_args_t args={}; args.callback=turnOff; args.name="relay_off";
   if (esp_timer_create(&args,&cutOff)!=ESP_OK) { idleReason="Relay timer initialization failed"; return; }
+  Serial.println(Sound::begin() ? "Buzzer enabled" : "Buzzer log only");
+  esp_timer_create_args_t notice={}; notice.callback=closingReminder; notice.name="relay_notice";
+  if (esp_timer_create(&notice,&closingCue)!=ESP_OK) closingCue=nullptr;
   tls.setCACert(TRUST_CA);
   WiFi.mode(WIFI_STA); WiFi.setAutoReconnect(true); WiFi.begin(WIFI_NAME,WIFI_PASS);
   Serial.println("Wi-Fi connection started");
@@ -235,7 +265,9 @@ void setup() {
 void loop() {
   if (!ready) { reportWait(idleReason); delay(500); return; }
   auto wifiStatus=WiFi.status();
+  static uint32_t lastReconnect=0;
   if (wifiStatus!=WL_CONNECTED) {
+    if (linkState.failure(millis())) Sound::play("offline");
     if (networkReady) tls.stop();
     networkReady=false;
     clockReported=false;
@@ -244,7 +276,11 @@ void loop() {
       Serial.printf("Waiting for Wi-Fi status=%d\n",static_cast<int>(wifiStatus));
       lastWaitLog=now;
     }
-    delay(500); return;
+    if (now-lastReconnect>=15000) {
+      lastReconnect=now;
+      WiFi.reconnect();
+    }
+    delay(linkState.retryMs()); return;
   }
   if (!networkReady) {
     Serial.printf("Wi-Fi connected IP=%s RSSI=%d dBm\n",WiFi.localIP().toString().c_str(),static_cast<int>(WiFi.RSSI()));
@@ -253,6 +289,7 @@ void loop() {
     Serial.println("NTP synchronization requested");
   }
   if (utcMs()<1700000000000LL) {
+    if (linkState.failure(millis())) Sound::play("offline");
     reportWait("Waiting for NTP time; check DNS and NTP connectivity");
     delay(500); return;
   }
@@ -263,18 +300,48 @@ void loop() {
   uint32_t started=millis();
   // A single framebuffer can hold a JPEG from before a network stall.
   auto* buffered=esp_camera_fb_get();
-  if (!buffered) { reportWait("Camera not ready"); delay(500); return; }
+  if (!buffered) {
+    if (linkState.failure(millis())) Sound::play("offline");
+    reportWait("Camera not ready"); delay(linkState.retryMs()); return;
+  }
   esp_camera_fb_return(buffered);
   auto* frame=esp_camera_fb_get();
-  if (!frame) { reportWait("Camera JPEG capture failed"); delay(500); return; }
+  if (!frame) {
+    if (linkState.failure(millis())) Sound::play("offline");
+    reportWait("Camera JPEG capture failed"); delay(linkState.retryMs()); return;
+  }
   Ticket pending=makeTicket();
   String reply;
   bool ok=frame->format==PIXFORMAT_JPEG && post(VERIFY,pending,frame->buf,frame->len,reply);
   esp_camera_fb_return(frame);
   String decision="ERROR", reason="transport_or_invalid_reply";
   bool verified=ok && verifyReply(reply,pending,started,decision,reason);
+  String cue;
+  uint32_t interval=300;
+  if (verified) {
+    int first=reason.indexOf('|'), last=reason.lastIndexOf('|');
+    if (first>0 && last>first) {
+      cue=reason.substring(first+1,last);
+      long period=reason.substring(last+1).toInt();
+      if (period>=150 && period<=1000) interval=period;
+      reason=reason.substring(0,first);
+    }
+  }
   Serial.printf("request=%s decision=%s reason=%s latency_ms=%lu\n",pending.request.c_str(),decision.c_str(),reason.c_str(),(unsigned long)(millis()-started));
-  if (verified && decision=="GRANTED" && WiFi.status()==WL_CONNECTED) pulse(pending.request);
+  if (!verified || decision=="ERROR" || WiFi.status()!=WL_CONNECTED) {
+    if (linkState.failure(millis())) Sound::play("offline");
+    reportStopped();
+    delay(linkState.retryMs());
+    return;
+  }
+  bool recovered=linkState.success(millis());
+  if (decision=="GRANTED") {
+    pulse(pending.request);
+  } else if (stopped) {
+    if (cue.length() && cue!="none") Sound::play(cue.c_str(),false);
+    else if (recovered && reason=="no_face") Sound::play("ready");
+  }
   reportStopped();
-  delay(verified ? 150 : 600);
+  uint32_t spent=millis()-started;
+  delay(spent<interval ? interval-spent : 10);
 }

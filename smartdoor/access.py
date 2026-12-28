@@ -7,6 +7,7 @@ from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel
 from .admin import change, current_admin
 from .enrollment import collect, expire
+from .feedback import Feedback
 from .protocol import BENCH_REST, SIM_REST, PULSE, VERIFY, DEVICE, HEX, WINDOW, Ticket, response_text
 from .storage import audit, now_ms
 from .vision import MAX_BYTES, PROFILE, rank_many
@@ -25,6 +26,7 @@ class Decision:
     score: float | None = None
     runner_up: float | None = None
     candidate: int | None = None
+    waiting: bool = False
 
 
 async def bounded_body(request: Request):
@@ -141,6 +143,48 @@ def interlock(db, device, now):
     return None
 
 
+def served_people(db, device, obs, faces, guard, same_boot, now):
+    """Hold everyone admitted together. A new visitor may enter after the shared rest."""
+    name = device["id"]
+    served = dict(db.execute("SELECT person,absent_since FROM served WHERE device=?", (name,)))
+    had_served = bool(served)
+    known = {f.person for f in faces if f.person is not None}
+    reliable = obs.reason == "no_face" or (
+        faces and len(faces) >= obs.count and all(
+            f.reason in ("permitted", "permission_denied", "unknown") for f in faces
+        )
+    )
+    can_release = reliable and guard in ("single_pulse", "cooldown")
+    continuous = same_boot and 0 <= now - (device["last_seen"] or 0) <= CONFIRM_WINDOW_MS
+    for person, since in list(served.items()):
+        new = None
+        if can_release and person not in known:
+            new = since if continuous and since is not None else now
+            if now - new >= 1500:
+                db.execute("DELETE FROM served WHERE device=? AND person=?", (name, person))
+                del served[person]
+                continue
+        if since != new:
+            db.execute("UPDATE served SET absent_since=? WHERE device=? AND person=?", (new, name, person))
+
+    if had_served and not served:
+        db.execute("UPDATE devices SET held=0,empty_since=NULL WHERE id=?", (name,))
+        return set()
+    if not served:
+        # Legacy latch or a manual opening without an identified visitor.
+        since = device["empty_since"] if continuous else None
+        if not can_release or any(f.reason == "permitted" for f in faces):
+            since = None
+        elif since is None:
+            since = now
+        elif now - since >= 1500:
+            db.execute("UPDATE devices SET held=0,empty_since=NULL WHERE id=?", (name,))
+            return set()
+        db.execute("UPDATE devices SET empty_since=? WHERE id=?", (since, name))
+        return None
+    return set(served)
+
+
 def evaluate(db, device, ticket, obs, body, session, faces, scores, started_at, digest):
     now = now_ms()
     name = device["id"]
@@ -149,28 +193,22 @@ def evaluate(db, device, ticket, obs, body, session, faces, scores, started_at, 
     db.execute("UPDATE devices SET last_seen=?,boot=?,manual_until=NULL WHERE id=?", (now, ticket.boot, name))
     deadline = ticket.sent + (PULSE if device["simulated"] else CONFIRM_WINDOW_MS)
     if obs.reason in ("ai_unavailable", "invalid_jpeg") or now >= deadline:
+        db.execute("UPDATE served SET absent_since=NULL WHERE device=?", (name,))
         db.execute("UPDATE devices SET empty_since=NULL WHERE id=?", (name,))
         return Decision("ERROR", "processing_timeout" if now >= deadline else obs.reason)
     if session:
+        db.execute("UPDATE served SET absent_since=NULL WHERE device=? AND absent_since IS NOT NULL", (name,))
         reason = collect(db, session, obs, body)
         return Decision("DENIED", reason, session["person"] if obs.vector is not None else None)
 
     allowed = {f.person for f in faces if f.reason == "permitted"}
     guard = interlock(db, device, now)
+    eligible = allowed
     if not device["simulated"] and device["held"]:
-        # A bystander may remain. Poor-quality frames and disconnects are not departures.
-        absent = obs.reason == "no_face" or (
-            faces and len(faces) >= obs.count and all(f.reason in ("unknown", "permission_denied") for f in faces)
-        )
-        since = device["empty_since"]
-        if not absent or guard not in ("single_pulse", "cooldown"):
-            since = None
-        elif not same_boot or since is None or now - (device["last_seen"] or 0) > CONFIRM_WINDOW_MS:
-            since = now
-        elif now - since >= 1000:
-            db.execute("UPDATE devices SET held=0 WHERE id=?", (name,))
-            since = None
-        db.execute("UPDATE devices SET empty_since=? WHERE id=?", (since, name))
+        served = served_people(db, device, obs, faces, guard, same_boot, now)
+        eligible = allowed - served if served is not None else set()
+        if eligible and guard == "single_pulse":
+            guard = None
 
     if queued and queued >= now and same_boot and obs.count <= 1 and obs.reason != "multiple_faces":
         if guard:
@@ -192,12 +230,12 @@ def evaluate(db, device, ticket, obs, body, session, faces, scores, started_at, 
             and previous["frame_digest"] and previous["sent_at"] is not None
             and 0 <= ticket.sent - previous["sent_at"] <= CONFIRM_WINDOW_MS
             and 0 <= now - previous["time"] <= CONFIRM_WINDOW_MS):
-        confirmed = allowed.intersection(r[0] for r in db.execute(
+        confirmed = eligible.intersection(r[0] for r in db.execute(
             "SELECT person FROM event_faces WHERE event=? AND reason='permitted'", (previous["id"],)
         ))
-    person = min(confirmed or allowed)
+    person = min(confirmed or eligible or allowed)
     if guard:
-        return Decision("DENIED", guard, person, **scores)
+        return Decision("DENIED", guard, person, waiting=bool(confirmed), **scores)
     if not confirmed:
         return Decision("DENIED", "confirm_face", person, **scores)
     return Decision("GRANTED", "authorized", person, **scores)
@@ -213,6 +251,8 @@ def verify(request: Request, body: bytes = Depends(bounded_body)):
         faces, scores = ([], {}) if session else recognize(db, device, obs)
         digest = sha256(body).hexdigest() if any(f.reason == "permitted" for f in faces) else None
         result = evaluate(db, device, ticket, obs, body, session, faces, scores, request.app.state.started_at, digest)
+        if result.status == "GRANTED" and request.headers.get("X-Door-Output") == "disabled":
+            result = Decision("DENIED", "camera_only", result.person)
         expires = min(ticket.sent + WINDOW, now_ms() + 2500)
         if result.status == "GRANTED":
             expires = min(expires, ticket.sent + (PULSE if device["simulated"] else CONFIRM_WINDOW_MS))
@@ -220,6 +260,8 @@ def verify(request: Request, body: bytes = Depends(bounded_body)):
             result = Decision("ERROR", "processing_timeout")
         if result.status == "GRANTED" and not device["simulated"]:
             db.execute("UPDATE devices SET held=1,empty_since=NULL WHERE id=?", (ticket.device,))
+            db.executemany("INSERT OR REPLACE INTO served(device,person) VALUES(?,?)",
+                           [(ticket.device, f.person) for f in faces if f.reason == "permitted"])
         event = db.execute(
             """INSERT INTO events(device,boot,request,time,person,decision,reason,actor,score,runner_up,execution,candidate,profile,frame_digest,face_count,sent_at)
                       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
@@ -247,7 +289,14 @@ def verify(request: Request, body: bytes = Depends(bounded_body)):
                 "INSERT INTO event_faces(event,position,person,reason) VALUES(?,?,?,?)",
                 [(event, i, face.person, face.reason) for i, face in enumerate(faces)],
             )
-        reply = response_text(device["secret"], ticket, result.status, result.reason, expires)
+        reason = result.reason
+        if request.headers.get("X-Door-Feedback") == "1":
+            feedback = request.app.state.feedback.get(ticket.device)
+            if not feedback or feedback.boot != ticket.boot:
+                feedback = request.app.state.feedback[ticket.device] = Feedback(ticket.boot)
+            cue, interval = feedback.frame(now_ms(), result, faces, session)
+            reason = f"{reason}|{cue}|{interval}"
+        reply = response_text(device["secret"], ticket, result.status, reason, expires)
     if obs.reason not in ("invalid_jpeg", "ai_unavailable"):
         summary = dict(
             faces=[vars(f) for f in faces], count=obs.count, reason=result.reason,

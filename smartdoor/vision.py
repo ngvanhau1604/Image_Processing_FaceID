@@ -54,6 +54,7 @@ class Vision:
         alignment="landmarks",
     ):
         self.min_face = min_face
+        self.activation_px = min_face
         self.preprocess = preprocess
         self.alignment = alignment
         self.options = FaceDetectionOptions(
@@ -126,7 +127,10 @@ class Vision:
                 boxes = tuple(tuple(float(v) for v in row[:4]) for row in rows)
                 if enrolling and len(faces) > 1:
                     return Observation("multiple_faces", boxes=boxes, count=len(faces))
-                probes = tuple(self._probe(frame, row, timings) for row in rows)
+                probes = tuple(
+                    Probe("small") if not enrolling and min(row[2:4]) < self.activation_px
+                    else self._probe(frame, row, timings) for row in rows
+                )
                 if len(faces) > 1:
                     return Observation("multiple_faces", boxes=boxes, probes=probes, count=len(faces))
                 return Observation(probes[0].reason, probes[0].vector, boxes, probes, 1)

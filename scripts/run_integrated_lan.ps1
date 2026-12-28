@@ -65,6 +65,12 @@ $replacement = 'constexpr char NTP_HOST[] = "' + $Address + '";'
 [IO.File]::WriteAllText($config, [regex]::Replace($header,$pattern,$replacement), ([System.Text.UTF8Encoding]::new($false)))
 Copy-Item -LiteralPath (Join-Path $root "firmware\smart_door\smart_door.ino") -Destination $firmware -Force
 Copy-Item -LiteralPath (Join-Path $root "firmware\smart_door\defaults.h") -Destination $firmware -Force
+Copy-Item -LiteralPath (Join-Path $root "firmware\smart_door\buzzer.h") -Destination $firmware -Force
+if ($header -match '(?m)^#define DOOR_BUZZER_PIN \(\d+\)') {
+    Write-Host "Buzzer enabled by verified private profile."
+} else {
+    Write-Host "Buzzer log only. No audio GPIO enabled."
+}
 Write-Host "Private firmware updated to LAN NTP: $mode."
 
 if (-not $ArduinoCli -and -not $ManualUpload) {

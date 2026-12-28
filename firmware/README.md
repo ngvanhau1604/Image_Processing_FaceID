@@ -79,3 +79,34 @@ Giữ GPIO21 kích HIGH trên bộ Hậu, xoay OV3660 180° tại cảm biến. 
 Chỉ thử lặp trên relay giả lập. Đầu ra thật có thêm khoảng nghỉ tối thiểu 10 giây và một xung mỗi lượt. Không suy ra chu kỳ an toàn của LY-03 từ khoảng nghỉ này. Khóa [12 V, 0,35 A do Nshop mô tả](https://nshopvn.com/product/khoa-chot-dien-tu-ly-03-12vdc-tiet-kiem-nang-luong/) có điều kiện nhiệt độ. [Một biến thể cùng tên](https://www.mantech.co.za/Datasheets/Products/ly-03-190204a.pdf) lại ghi 0,8 A. Cần đúng tài liệu của khóa đang cầm và xác minh chu kỳ, nhiệt độ trước khi cân nhắc thay đổi chế độ.
 
 Giữ nguồn 12 V ngắt và tháo relay khi nạp. Thử camera trước, sau đó relay không tải. Kiểm tra lúc khởi động và reset không tự kích, người có quyền đứng cùng người lạ chỉ tạo một xung, dừng backend giữa xung vẫn tự ngắt. Nếu xung quá 2 giây, kích bất thường hoặc thiếu xác nhận, dừng thử và kiểm tra log. Không thử nối tiếp các block trên khóa thật.
+
+## Phản hồi bằng còi
+
+Không cần màn hình ở cửa. Bản mặc định chỉ in `cue=... output=log_only` trên Serial. Không cấp điện cho còi khi chỉ có dấu PCDZ+, màu dây và thông tin về khả năng đổi cao độ. Cần xác nhận điện áp, dòng, mạch điều khiển và chân trống trên đúng bo. GPIO21 dành riêng cho relay.
+
+| Sự kiện | Âm thanh |
+|---|---|
+| Sẵn sàng sau phản hồi hợp lệ khi khung trống | 1 tiếng 1.500 Hz |
+| Đang xác nhận lần hai | 1 tiếng ngắn 1.200 Hz |
+| Đã kích đầu ra | 2 tiếng tăng từ 1.600 lên 2.400 Hz |
+| Sắp ngắt | 1 tiếng 1.800 Hz khoảng 0,35 giây trước khi ngắt |
+| Người mới đang chờ hết nghỉ | 1 tiếng trầm 800 Hz |
+| Chưa có quyền | 2 tiếng trầm 600 Hz |
+| Ảnh chưa đủ để nhận diện | 3 tiếng 900 Hz |
+| Gián đoạn kết nối hoặc xử lý kéo dài | 1 tiếng dài 500 Hz |
+| Đăng ký | 2 tiếng bắt đầu, 1 tiếng ngắn mỗi mẫu, 3 tiếng tăng dần khi đủ mẫu |
+| Nhiều mặt kéo dài khi thu mẫu hoặc hết hạn | 1 tiếng 750 Hz hoặc 650 Hz dài |
+
+Không báo từ chối theo từng ảnh. Chờ ít nhất 1,5 giây cho lỗi nhận diện, bỏ qua người quá xa và ưu tiên người hợp lệ trong nhóm. Tín hiệu cấp lệnh từ backend không thể tự phát tiếng mở. Các cảnh báo có thể được thay thế bởi sự kiện mới hơn. Không nghe âm thành công nếu GPIO relay tắt.
+
+**Nghe thử trên Windows** tại thư mục repo. Mức âm thực tế trên còi còn tùy linh kiện.
+
+```powershell
+.\.venv\Scripts\python.exe scripts\preview_buzzer.py --list
+.\.venv\Scripts\python.exe scripts\preview_buzzer.py open
+.\.venv\Scripts\python.exe scripts\preview_buzzer.py
+```
+
+**Cấu hình sau khi xác minh.** Trong bản sao riêng của hồ sơ camera ngoài Git, thêm đối tượng `buzzer` với `gpio` đã đối chiếu, `source` ghi căn cứ, `mode` là `pwm` cho còi đa cao độ và `verified_pwm_driver` bằng true sau khi xác minh mạch kích mức HIGH. Khi chuẩn bị firmware mới thêm cờ `--enable-verified-buzzer` vào lệnh `smartdoor.hardware prepare`. Không lấy GPIO giả trong kiểm thử để đấu dây. Không có cờ sẽ tắt đầu ra. Chế độ dự phòng `on_off` yêu cầu `verified_on_off_driver` riêng, chỉ phân biệt nhịp. Script LAN giữ cấu hình còi riêng và sao chép cả buzzer.h. PWM dùng LEDC timer 3, kênh 7. Camera dùng timer 0, kênh 0.
+
+**Kiểm tra trên bàn.** Ngắt nguồn khóa và tháo relay khi nạp. Kiểm tra chế độ camera, ảnh xoay, âm sẵn sàng, các mẫu đăng ký và mất kết nối trước. Sau đó thử relay không tải. Đối chiếu tiếng mở với GPIO, ACK và thời gian xung. Thử A+B cùng có quyền, sau đó thêm C khi đang nghỉ. A và B không được tự kích lại. Nếu C rời đi hoặc bị thu hồi quyền trước khi hết nghỉ thì không cấp lệnh mới. Nếu C ở lại, phải có ảnh mới hợp lệ sau thời gian nghỉ. Chưa dùng khóa LY-03 cho bài thử lặp.

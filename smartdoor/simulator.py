@@ -21,6 +21,7 @@ class Simulator:
         self.device = config["device"]
         self.key = config["secret"]
         self.ca = ca
+        self.interval = 0.3
         self.boot = secrets.token_hex(16)
         self.http = {VERIFY: requests.Session(), ACK: requests.Session()}
         self.lock = threading.Lock()
@@ -32,6 +33,8 @@ class Simulator:
 
     def send(self, path, body, ticket):
         headers = ticket.headers(self.key, path, body)
+        if path == VERIFY:
+            headers["X-Door-Feedback"] = "1"
         headers["Content-Type"] = "image/jpeg" if path == VERIFY else "text/plain"
         response = self.http[path].post(
             self.url + path, headers=headers, data=body, verify=self.ca, timeout=(2, 5), allow_redirects=False
@@ -61,6 +64,11 @@ class Simulator:
         ticket = Ticket.new(self.device, self.boot)
         pending = Pending(ticket)
         decision, reason = pending.consume(self.key, self.send(VERIFY, jpeg, ticket))
+        if "|" in reason:
+            reason, cue, interval = reason.split("|")
+            self.interval = max(0.15, min(1, int(interval) / 1000))
+            if cue != "none" and decision == "DENIED":
+                print(f"cue={cue} output=log_only", flush=True)
         latency = round((time.monotonic() - started) * 1000)
         print(f"{ticket.request} {decision} {reason} latency_ms={latency}", flush=True)
         if decision == "GRANTED":
@@ -71,7 +79,7 @@ class Simulator:
                 self.timer = threading.Timer(PULSE / 1000, self.stop, (ticket.request, start))
                 self.timer.start()
                 self.acks.put(f"{ticket.request}\nstarted\n0".encode())
-                print("simulated_relay=ON", flush=True)
+                print("simulated_relay=ON cue=open output=log_only", flush=True)
         return decision, reason, latency
 
     def stop(self, request, start):
@@ -131,6 +139,7 @@ def main():
     try:
         if camera is not None and not camera.isOpened():
             raise RuntimeError("Không mở được webcam. Chọn lại --camera.")
+        failures = 0
         while True:
             start = time.monotonic()
             try:
@@ -145,11 +154,16 @@ def main():
                         raise ValueError("JPEG encode failed")
                     jpeg = encoded.tobytes()
                 client.scan(jpeg, start)
+                if failures:
+                    print("Đã kết nối lại.", flush=True)
+                failures = 0
             except (OSError, ValueError, requests.RequestException) as exc:
-                print("Không cấp xung mới, thử kết nối lại:", exc, flush=True)
-                time.sleep(0.6)
+                if not failures:
+                    print("Không cấp xung mới, thử kết nối lại:", exc, flush=True)
+                failures = min(failures + 1, 4)
+                time.sleep(min(3, 0.2 * 2**failures))
                 continue
-            time.sleep(max(0, 0.3 - (time.monotonic() - start)))
+            time.sleep(max(0.01, client.interval - (time.monotonic() - start)))
     except KeyboardInterrupt:
         pass
     finally:
