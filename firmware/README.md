@@ -59,6 +59,10 @@ Chạy server HTTPS thay cho server demo. Ví dụ PowerShell khi Python của d
 
 Mở cổng server cho mạng LAN thử nghiệm. ESP32 xác minh CA và hostname/IP. Thiếu đồng hồ, lỗi TLS, sai mã cảm biến, mất camera hoặc mất backend đều không tạo xung mở.
 
+## Hướng ảnh camera
+
+Firmware door-kit xoay ảnh OV3660 180 độ tại cảm biến (đảo cả hai trục so với hướng khởi tạo), trước khi gửi JPEG. Backend và webcam dự phòng không đổi. Sau khi nạp kiểm tra log `OV3660 rotation=180`, ảnh đúng hướng và nhận diện lại hồ sơ có quyền; chỉ hiệu chỉnh lại nếu kết quả thực tế cho thấy cần thiết.
+
 ## Thử trên bàn
 
 1. Giữ nhánh khóa 12 V ngắt nguồn. Nạp cấu hình chỉ-camera. Đọc Serial 115200 để xác nhận OV3660, thử ảnh JPEG và trạng thái thiết bị trên UI. Khi sử dụng cổng USB Serial/JTAG tích hợp (VID 303A, PID 1001), chọn Tools → USB CDC On Boot → Enabled và USB Mode → Hardware CDC and JTAG trong Arduino IDE. Khi dùng USB-UART bên ngoài, Serial qua UART0 dùng cấu hình CDC disabled. Nhật ký hiển thị Wi-Fi, đồng bộ giờ NTP và lỗi HTTP; không in mật khẩu, khóa thiết bị hay nội dung chứng chỉ. Nếu chờ NTP, kiểm tra DNS và máy chủ thời gian đã chọn; đồng bộ được khởi tạo khi mạng Wi-Fi đã kết nối.

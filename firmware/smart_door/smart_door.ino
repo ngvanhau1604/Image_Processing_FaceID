@@ -170,7 +170,21 @@ bool initCamera() {
   c.fb_count=1; c.fb_location=CAMERA_FB_IN_PSRAM; c.grab_mode=CAMERA_GRAB_WHEN_EMPTY;
   if (esp_camera_init(&c)!=ESP_OK) return false;
   auto* sensor=esp_camera_sensor_get();
-  return sensor && sensor->id.PID==OV3660_PID;
+  if (!sensor || sensor->id.PID!=OV3660_PID) return false;
+  // Rotate the existing OV3660 orientation by 180 degrees at the sensor.
+  // Invert both axes so the result is a rotation, not a mirror image.
+  const int mirror=!sensor->status.hmirror;
+  const int flip=!sensor->status.vflip;
+  if (sensor->set_hmirror(sensor,mirror)!=0 || sensor->set_vflip(sensor,flip)!=0) {
+    Serial.println("OV3660 rotation configuration failed");
+    return false;
+  }
+  // Discard any JPEG buffered before the orientation was changed.
+  auto* initial=esp_camera_fb_get();
+  if (!initial) return false;
+  esp_camera_fb_return(initial);
+  Serial.println("OV3660 rotation=180");
+  return true;
 }
 
 void setup() {
