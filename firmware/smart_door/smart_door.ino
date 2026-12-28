@@ -19,6 +19,13 @@ const char* VERIFY = "/api/v1/access/verify";
 const char* ACK = "/api/v1/access/ack";
 constexpr int PULSE_MS = 2000;
 static_assert(PULSE_MS > 0 && PULSE_MS < 5000, "LY-03 requires pulses shorter than five seconds");
+// No automatic looping on the physical output. Additional local bench interlock.
+constexpr uint32_t MIN_OFF_MS = 10000;
+constexpr uint32_t TIMER_GUARD_US = 10000;
+WiFiClientSecure tls;
+HTTPClient http;
+String activeRequest;
+uint32_t pulseBegan = 0;
 String bootId;
 uint8_t keyBytes[32];
 esp_timer_handle_t cutOff = nullptr;
@@ -85,9 +92,7 @@ bool sameSignature(const String& a, const String& b) {
 }
 
 bool post(const char* path, const Ticket& t, uint8_t* data, size_t len, String& reply) {
-  WiFiClientSecure tls;
-  tls.setCACert(TRUST_CA);
-  HTTPClient http;
+  http.setReuse(true);
   http.setTimeout(4500); http.setConnectTimeout(2200);
   if (!http.begin(tls,String(BASE_URL)+path)) return false;
   String bodyHash = digest(data,len,false);
@@ -103,6 +108,7 @@ bool post(const char* path, const Ticket& t, uint8_t* data, size_t len, String& 
   if (!ok) Serial.printf("HTTPS path=%s status=%d response_bytes=%d\n",path,status,http.getSize());
   if (ok) reply=http.getString();
   http.end();
+  if (!ok) tls.stop();
   return ok;
 }
 
@@ -142,20 +148,35 @@ void acknowledge(const String& target,const char* state,uint32_t elapsed) {
 }
 
 void pulse(const String& target) {
-  if (RELAY_PIN<0 || !cutOff || !stopped) return;
+  if (RELAY_PIN<0 || !cutOff || !stopped || !activeRequest.isEmpty()) return;
+  if (pulseBegan && millis()-stoppedAt < MIN_OFF_MS) {
+    Serial.println("Relay inhibited: minimum off time");
+    return;
+  }
   uint32_t began=millis();
   stopped=false;
-  if (esp_timer_start_once(cutOff,PULSE_MS*1000ULL)!=ESP_OK) { turnOff(nullptr); return; }
+  if (esp_timer_start_once(cutOff,PULSE_MS*1000ULL-TIMER_GUARD_US)!=ESP_OK) { turnOff(nullptr); return; }
   portENTER_CRITICAL(&relayMux);
-  bool energized = !stopped && millis()-began < PULSE_MS;
+  bool energized = !stopped && millis()-began < PULSE_MS-TIMER_GUARD_US/1000;
   if (energized) gpio_set_level(static_cast<gpio_num_t>(RELAY_PIN),RELAY_ACTIVE_HIGH);
   portEXIT_CRITICAL(&relayMux);
   if (!energized) return;
+  activeRequest=target;
+  pulseBegan=began;
   acknowledge(target,"started",0);
-  while (!stopped) delay(1);
-  uint32_t elapsed=stoppedAt-began;
-  Serial.printf("request=%s pulse_ms=%lu\n",target.c_str(),(unsigned long)elapsed);
-  acknowledge(target,"stopped",elapsed);
+}
+
+// Network delays must never postpone the local cut-off or pause capture for a pulse.
+void reportStopped() {
+  if (activeRequest.isEmpty() || !stopped) return;
+  uint32_t elapsed=stoppedAt-pulseBegan;
+  Serial.printf("request=%s pulse_ms=%lu\n",activeRequest.c_str(),(unsigned long)elapsed);
+  if (elapsed>PULSE_MS) {
+    ready=false;
+    idleReason="Relay disabled: timer overrun";
+  }
+  acknowledge(activeRequest,"stopped",elapsed);
+  activeRequest="";
 }
 
 bool initCamera() {
@@ -205,6 +226,7 @@ void setup() {
   }
   esp_timer_create_args_t args={}; args.callback=turnOff; args.name="relay_off";
   if (esp_timer_create(&args,&cutOff)!=ESP_OK) { idleReason="Relay timer initialization failed"; return; }
+  tls.setCACert(TRUST_CA);
   WiFi.mode(WIFI_STA); WiFi.setAutoReconnect(true); WiFi.begin(WIFI_NAME,WIFI_PASS);
   Serial.println("Wi-Fi connection started");
   ready=true;
@@ -214,6 +236,7 @@ void loop() {
   if (!ready) { reportWait(idleReason); delay(500); return; }
   auto wifiStatus=WiFi.status();
   if (wifiStatus!=WL_CONNECTED) {
+    if (networkReady) tls.stop();
     networkReady=false;
     clockReported=false;
     uint32_t now=millis();
@@ -235,7 +258,13 @@ void loop() {
   }
   if (!clockReported) { Serial.println("Clock ready"); clockReported=true; }
   if (bootId.isEmpty()) bootId=randomId();
+  reportStopped();
+  if (!ready) return;
   uint32_t started=millis();
+  // A single framebuffer can hold a JPEG from before a network stall.
+  auto* buffered=esp_camera_fb_get();
+  if (!buffered) { reportWait("Camera not ready"); delay(500); return; }
+  esp_camera_fb_return(buffered);
   auto* frame=esp_camera_fb_get();
   if (!frame) { reportWait("Camera JPEG capture failed"); delay(500); return; }
   Ticket pending=makeTicket();
@@ -245,6 +274,7 @@ void loop() {
   String decision="ERROR", reason="transport_or_invalid_reply";
   bool verified=ok && verifyReply(reply,pending,started,decision,reason);
   Serial.printf("request=%s decision=%s reason=%s latency_ms=%lu\n",pending.request.c_str(),decision.c_str(),reason.c_str(),(unsigned long)(millis()-started));
-  if (verified && decision=="GRANTED") pulse(pending.request);
-  delay(600);
+  if (verified && decision=="GRANTED" && WiFi.status()==WL_CONNECTED) pulse(pending.request);
+  reportStopped();
+  delay(verified ? 150 : 600);
 }

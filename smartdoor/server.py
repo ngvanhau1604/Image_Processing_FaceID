@@ -4,13 +4,16 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from . import access, admin, enrollment  # noqa: F401
 from .vision import Vision
-from .storage import ROOT, Store, data_directory
+from .storage import ROOT, Store, data_directory, now_ms
 
 
 def create_app(folder=None):
     @asynccontextmanager
     async def lifespan(app):
         app.state.store = Store(folder or data_directory())
+        app.state.started_at = now_ms()
+        with app.state.store.transaction() as db:
+            db.execute("UPDATE devices SET manual_until=NULL, empty_since=NULL")
         app.state.preview = {}
         app.state.vision = Vision(app.state.store.folder / "models")
         try:

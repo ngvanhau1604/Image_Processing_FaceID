@@ -37,7 +37,7 @@ def start(payload: Enrollment, request: Request, actor=Depends(current_admin)):
             (payload.device, payload.person, now_ms() + 180_000, payload.samples),
         )
         db.execute(
-            "UPDATE devices SET held=1,empty_since=NULL,manual_until=NULL WHERE id=?", (payload.device,)
+            "UPDATE devices SET empty_since=NULL,manual_until=NULL WHERE id=?", (payload.device,)
         )
         audit(db, actor, "start_enrollment", f"{payload.person}/{payload.device}")
     return {"target": payload.samples}

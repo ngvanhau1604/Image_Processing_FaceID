@@ -11,7 +11,7 @@ from pathlib import Path
 import cv2
 import requests
 
-from .protocol import ACK, VERIFY, PULSE, Pending, Ticket
+from .protocol import ACK, VERIFY, PULSE, SIM_REST, Pending, Ticket
 from .storage import data_directory
 
 
@@ -22,6 +22,10 @@ class Simulator:
         self.key = config["secret"]
         self.ca = ca
         self.boot = secrets.token_hex(16)
+        self.http = {VERIFY: requests.Session(), ACK: requests.Session()}
+        self.lock = threading.Lock()
+        self.timer = None
+        self.ready_at = 0.0
         self.acks = queue.Queue()
         self.worker = threading.Thread(target=self.deliver_acks, daemon=True)
         self.worker.start()
@@ -29,7 +33,7 @@ class Simulator:
     def send(self, path, body, ticket):
         headers = ticket.headers(self.key, path, body)
         headers["Content-Type"] = "image/jpeg" if path == VERIFY else "text/plain"
-        response = requests.post(
+        response = self.http[path].post(
             self.url + path, headers=headers, data=body, verify=self.ca, timeout=(2, 5), allow_redirects=False
         )
         if response.status_code != 200:
@@ -48,6 +52,8 @@ class Simulator:
                         break
                     except (ValueError, requests.RequestException) as exc:
                         print("ACK", attempt + 1, str(exc))
+                        if attempt < 2:
+                            time.sleep(0.25 * (attempt + 1))
             finally:
                 self.acks.task_done()
 
@@ -58,20 +64,34 @@ class Simulator:
         latency = round((time.monotonic() - started) * 1000)
         print(f"{ticket.request} {decision} {reason} latency_ms={latency}", flush=True)
         if decision == "GRANTED":
-            pulse_start = time.monotonic()
-            print("simulated_relay=ON", flush=True)
-            try:
+            with self.lock:
+                if self.timer is not None or time.monotonic() < self.ready_at:
+                    raise ValueError("Relay đang chạy hoặc đang nghỉ, bỏ lệnh")
+                start = time.monotonic()
+                self.timer = threading.Timer(PULSE / 1000, self.stop, (ticket.request, start))
+                self.timer.start()
                 self.acks.put(f"{ticket.request}\nstarted\n0".encode())
-                time.sleep(PULSE / 1000)
-            finally:
-                elapsed = round((time.monotonic() - pulse_start) * 1000)
-                print(f"simulated_relay=OFF pulse_ms={elapsed}", flush=True)
-                self.acks.put(f"{ticket.request}\nstopped\n{elapsed}".encode())
+                print("simulated_relay=ON", flush=True)
         return decision, reason, latency
 
+    def stop(self, request, start):
+        with self.lock:
+            # A virtual pulse expires at its deadline even if the OS delays this notification.
+            notified = round((time.monotonic() - start) * 1000)
+            self.ready_at = time.monotonic() + SIM_REST / 1000
+            self.timer = None
+            self.acks.put(f"{request}\nstopped\n{PULSE}".encode())
+            print(f"simulated_relay=OFF virtual_ms={PULSE} callback_ms={notified}", flush=True)
+
     def close(self):
+        with self.lock:
+            timer = self.timer
+        if timer:
+            timer.join()
         self.acks.put(None)
         self.worker.join()
+        for session in self.http.values():
+            session.close()
 
 
 def main():
@@ -126,8 +146,10 @@ def main():
                     jpeg = encoded.tobytes()
                 client.scan(jpeg, start)
             except (OSError, ValueError, requests.RequestException) as exc:
-                print("simulated_relay=OFF error:", exc, flush=True)
-            time.sleep(0.6)
+                print("Không cấp xung mới, thử kết nối lại:", exc, flush=True)
+                time.sleep(0.6)
+                continue
+            time.sleep(max(0, 0.3 - (time.monotonic() - start)))
     except KeyboardInterrupt:
         pass
     finally:

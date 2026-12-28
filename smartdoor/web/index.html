@@ -31,6 +31,7 @@
         ><button>Đăng nhập</button>
       </form>
       <p id="message" role="status" aria-live="polite"></p>
+      <p id="network" role="alert" hidden></p>
       <div id="workspace" hidden>
         <div class="bar">
           <label>Thiết bị đang quản lý<select id="device"></select></label
@@ -82,13 +83,14 @@
             <div>
               <strong id="frameStatus">Đang chờ ảnh</strong>
               <ol id="faceList"></ol>
+              <p id="policy"></p>
               <p id="relayStatus"></p>
-              <p>Nếu phát hiện từ hai mặt, hệ thống giữ khóa dù cả hai người có quyền.</p>
+              <p>Chỉ cần một người có quyền được xác nhận qua hai ảnh liên tiếp.</p>
             </div>
           </div>
           <h1>Đăng ký khuôn mặt</h1>
           <p>
-            Chỉ một người đứng trong khung hình. Chỉ hồ sơ đã đồng ý mới có thể đăng ký. Nhìn thẳng rồi nghiêng nhẹ
+            Khi thu mẫu, chỉ để người đăng ký trong ảnh. Bộ cũ chỉ được thay khi đủ mẫu mới. Chỉ hồ sơ đã đồng ý mới có thể đăng ký. Nhìn thẳng rồi nghiêng nhẹ
             sang hai bên. Relay giữ tắt trong khi thu mẫu.
           </p>
           <form id="enrollForm">
@@ -112,11 +114,13 @@
           <h1>Thiết bị</h1>
           <p id="hardwareState"></p>
           <p id="calibration"></p>
+          <p id="lastPulse"></p>
           <button id="manual">Mở thử trong 2 giây</button>
         </section>
         <section id="history" class="panel" hidden>
           <h1>Lịch sử truy cập</h1>
-          <p>Mỗi dòng là một khung hình của thiết bị đang chọn. Quyền được ghi tại thời điểm nhận diện.</p>
+          <p>Các khung liên tiếp có cùng nhóm người được gộp trên từng trang. Lọc để xem từng khung và phản hồi relay.</p>
+          <label class="check"><input id="detail" type="checkbox" /> Hiện từng khung hình</label>
           <form id="filters">
             <label>Người dùng<select id="filterPerson"></select></label>
             <label>Quyết định<select id="filterDecision"></select></label>

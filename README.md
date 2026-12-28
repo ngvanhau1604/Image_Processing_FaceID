@@ -26,8 +26,9 @@ flowchart TD
 ```
 
 - **Nhận dạng** dùng OpenCV trên CPU. YuNet phát hiện mặt và các điểm mốc. Hệ thống loại ảnh kém chất lượng, căn chỉnh, trích vector 128 chiều bằng SFace rồi so độ tương đồng cosine với mẫu đã đăng ký. Điểm cao nhất phải đạt ngưỡng và cách đủ xa ứng viên thứ hai.
-- **Xác thực tự động** cần đúng một mặt, cùng người có quyền trong hai JPEG khác nhau liên tiếp trong 4 giây, cùng lần khởi động thiết bị. Thiết bị thật phải được hiệu chỉnh trước. Sau khi mở, người dùng cần rời khung để bắt đầu lượt mới.
-- **Nhiều mặt** có thể hiện tên và quyền riêng của từng người. Khi phát hiện từ hai mặt, quyết định chung là giữ khóa, kể cả khi cả hai đều có quyền. Nếu camera bỏ sót một mặt thì quy tắc này không phát hiện được nhóm.
+- **Xác thực tự động** cần cùng một người có quyền trong hai JPEG mới liên tiếp cách nhau tối đa 4 giây, cùng phiên thiết bị. Không phụ thuộc thứ tự người đứng. Thiết bị thật phải được hiệu chỉnh trước.
+- **Nhiều mặt** được kiểm tra riêng, tối đa 8 mặt đầu do YuNet phát hiện. Một người đạt yêu cầu là đủ, kể cả khi có người lạ, chưa có quyền hoặc ảnh mặt bên cạnh bị mờ. Đăng ký mẫu vẫn chỉ nhận một người.
+- **Duy trì** trên giả lập dùng block 2 giây. Phải có xác nhận ngắt, nghỉ ít nhất 200 ms và ảnh mới đạt yêu cầu. Không có người hợp lệ thì không cấp tiếp. Trên ESP32 chỉ cho một xung mỗi lượt, chưa xác minh chu kỳ làm việc của LY-03. Xem [cách kiểm tra](docs/SMART_DOOR_PROTOCOL.md).
 - **Mở thử** là lệnh riêng của quản trị viên, có ghi nhật ký. ACK cho biết thiết bị báo đã điều khiển đầu ra. Muốn xác nhận chốt dịch chuyển phải quan sát trực tiếp.
 
 ## Chọn chế độ
@@ -68,8 +69,8 @@ Sau khi cài đủ thư viện và mô hình, demo có thể chạy cục bộ. 
 ## Kiểm tra trên web
 
 1. Chọn đúng thiết bị ở đầu trang. Trong **Người dùng và quyền**, tạo mã, nhập tên, ghi nhận đồng ý và cấp quyền.
-2. Vào **Camera và đăng ký khuôn mặt**, chọn người và thu 5–10 mẫu. Mỗi lần chỉ một người trong ảnh, nhìn thẳng rồi nghiêng nhẹ. Chờ đủ mẫu, rời khung khoảng 2 giây rồi quay lại.
-3. Trong **Lịch sử truy cập**, đối chiếu tên, quyền, lý do và phản hồi relay. Với giả lập, xem cửa sổ simulator để kiểm tra `confirm_face` rồi `GRANTED` với lý do `authorized`. Thử người lạ, hai người và người vừa bị thu hồi quyền. Các lượt đó phải giữ khóa.
+2. Vào **Camera và đăng ký khuôn mặt**, chọn người và thu 5–10 mẫu. Mỗi lần chỉ một người trong ảnh, nhìn thẳng rồi nghiêng nhẹ. Khi đủ mẫu, nhận diện tự chạy lại. Kiểm tra quyền của đúng thiết bị.
+3. Trong **Lịch sử truy cập**, đối chiếu tên, quyền, lý do và phản hồi relay. Với giả lập, xem cửa sổ simulator để kiểm tra `confirm_face` rồi `GRANTED` với lý do `authorized`. Thử nhóm có một người hợp lệ, sau đó chỉ để người lạ hoặc người bị thu hồi quyền. Chỉ nhóm đầu được cấp lệnh.
 4. Dừng simulator rồi dừng web bằng Ctrl+C trong từng cửa sổ. **Rút đồng ý sẽ xóa mẫu và mọi quyền**. Chỉ thu hồi quyền tại thiết bị nếu muốn giữ bộ mẫu.
 
 ## Trạng thái và bằng chứng

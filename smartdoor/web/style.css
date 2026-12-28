@@ -149,3 +149,8 @@ td button {
   .panel, .bar { padding: 14px; }
   label { max-width: 100%; min-width: 0; }
 }
+
+#network { background: #ffeddd; color: #762522; padding: 12px; }
+#policy { border-left: 3px solid #17605b; padding-left: 10px; }
+#relayStatus, #lastPulse { font-size: .94rem; color: #425859; }
+#connection[data-state="offline"] { color: #9b2839; }

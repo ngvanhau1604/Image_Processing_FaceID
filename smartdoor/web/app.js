@@ -16,8 +16,15 @@ const reasons = {
   unknown: "Người lạ · Không đủ độ tin cậy",
   manual: "Quản trị mở thử",
   no_face: "Không có mặt",
-  multiple_faces: "Nhiều khuôn mặt · chỉ mở khi có một mặt",
-  wait_until_clear: "Chờ rời khung hình",
+  multiple_faces: "Nhiều khuôn mặt",
+  wait_until_clear: "Lượt cũ đã kết thúc",
+  no_authorized: "Không có người nào đủ điều kiện",
+  duplicate_frame: "Ảnh trùng · chờ ảnh mới",
+  block_active: "Đã cấp block 2 giây · không cộng thêm thời gian",
+  cooldown: "Đang nghỉ giữa hai xung",
+  single_pulse: "Đã cấp một xung cho lượt này · không tự lặp trên khóa thật",
+  awaiting_stop: "Thiếu xác nhận ngắt · kiểm tra kết nối và chế độ relay",
+  pulse_overrun: "Xung vượt 2 giây · ngừng thử và kiểm tra thiết bị",
   ai_unavailable: "Mô hình chưa sẵn sàng",
   invalid_jpeg: "Ảnh không hợp lệ",
   small: "Hãy tiến gần camera",
@@ -36,7 +43,7 @@ const execution = {
   started: "Thiết bị báo đã kích",
   stopped: "Thiết bị báo đã ngắt",
 };
-const states = { GRANTED: "Cấp lệnh", DENIED: "Giữ khóa", ERROR: "Lỗi" };
+const states = { GRANTED: "Cấp lệnh", DENIED: "Không cấp lệnh mới", ERROR: "Lỗi" };
 const deviceName = (d) =>
   d.id === "esp-demo" ? "OV3660 — relay giả lập" : d.simulated ? "Webcam · thiết bị giả lập" : "ESP32-S3 N16R8 · OV3660 · LY-03";
 const msg = (text) => {
@@ -53,14 +60,28 @@ function signedIn(active) {
   el("workspace").hidden = !active;
   el("logout").hidden = !active;
 }
+function offline() {
+  el("network").hidden = false;
+  el("network").textContent = "Mất kết nối với máy chủ. Đang tự thử lại…";
+  el("connection").textContent = "Chưa rõ trạng thái thiết bị";
+  el("hardwareState").textContent = "Chưa rõ trạng thái thiết bị";
+  el("manual").disabled = el("startSession").disabled = true;
+  clearPreview();
+}
 async function api(path, method = "GET", body) {
   const options = { method, headers: {} };
   if (body !== undefined) {
     options.headers["Content-Type"] = "application/json";
     options.body = JSON.stringify(body);
   }
-  const r = await fetch("/api/v1/" + path, options);
-  if (r.status === 401) signedIn(false);
+  let r;
+  try {
+    r = await fetch("/api/v1/" + path, {...options, signal: AbortSignal.timeout(5000)});
+  } catch {
+    offline();
+    throw Error(method === "GET" ? "Chưa tải được dữ liệu." : "Chưa xác nhận thao tác. Kiểm tra lại trước khi thử tiếp.");
+  }
+  if (r.status === 401) { el("network").hidden = true; signedIn(false); }
   if (!r.ok) {
     const data = await r.json().catch(() => ({}));
     throw Error(
@@ -108,7 +129,11 @@ function render() {
   );
   const device = devices.find((d) => d.id === el("device").value);
   if (!device) return;
-  el("connection").textContent = device.online ? "Đang kết nối" : "Ngoại tuyến";
+  el("connection").textContent = device.online ? "Đang nhận ảnh" : "Ngoại tuyến · chưa có ảnh mới";
+  el("connection").dataset.state = device.online ? "online" : "offline";
+  if (el("preview").hidden || !device.simulated) el("policy").textContent = device.simulated
+    ? "Giả lập · duy trì theo block 2 giây khi có xác thực mới."
+    : "ESP32 · một xung mỗi lượt. Chưa bật lặp cho LY-03.";
   el("hardwareState").textContent =
     deviceName(device) + " · " + el("connection").textContent;
   el("calibration").textContent = device.simulated
@@ -119,9 +144,14 @@ function render() {
   el("relayStatus").textContent = device.grant_time
     ? "Lệnh relay gần nhất · " + new Date(device.grant_time).toLocaleString("vi-VN") + " · " + relayText(device)
     : "Chưa có lệnh mở relay";
+  el("lastPulse").textContent = el("relayStatus").textContent;
+  if (device.guard) {
+    el("lastPulse").textContent += " · " + reasons[device.guard];
+    el("relayStatus").textContent = el("lastPulse").textContent;
+  }
   el("startSession").disabled = Boolean(device.person) || !el("subject").value;
   el("cancelSession").disabled = !device.person;
-  el("manual").disabled = !device.online || Boolean(device.person);
+  el("manual").disabled = !device.online || Boolean(device.person || device.guard);
   el("progress").textContent = device.person
     ? "Đang thu mẫu cho " + (people.find(p => p.id === device.person)?.name || "") + " · " + device.collected + "/" + device.target
     : "Chưa có phiên thu đang chạy";
@@ -152,6 +182,7 @@ function render() {
           device: device.id,
           allowed: !allowed,
         });
+        msg((allowed ? "Đã thu hồi quyền của " : "Đã cấp quyền cho ") + p.name + " trên " + deviceName(device) + ".");
         await refresh();
       });
   }
@@ -173,6 +204,22 @@ function historyText(e) {
     lines.push("Chưa xử lý " + (e.face_count - e.faces.length) + " mặt còn lại");
   return lines.join("\n");
 }
+const blockReasons = ["authorized", "block_active", "cooldown", "confirm_face"];
+function historyGroups(rows) {
+  const groups = [];
+  const detail = el("detail").checked || Object.keys(filters).length;
+  for (const e of rows) {
+    const kind = blockReasons.includes(e.reason) ? "cycle" : e.reason;
+    const key = JSON.stringify([e.boot, kind, e.face_count, e.faces.map(f => [f.person, f.reason]).sort()]);
+    const prev = groups.at(-1);
+    if (!detail && prev?.key === key && prev.last - e.time <= 4000 && kind !== "manual") {
+      prev.items.push(e);
+      prev.last = e.time;
+    } else groups.push({ key, last: e.time, items: [e] });
+  }
+  return groups;
+}
+el("detail").onchange = action(loadHistory);
 async function loadHistory() {
   const seq = ++historyVersion;
   const device = devices.find(d => d.id === el("device").value);
@@ -187,12 +234,19 @@ async function loadHistory() {
     ? Math.min(rows.length, 25) + " khung hình" + (before ? " · đang xem lịch sử" : " · tự cập nhật")
     : "Không có khung hình phù hợp";
   el("events").replaceChildren();
-  for (const e of rows.slice(0, 25))
+  for (const {items} of historyGroups(rows.slice(0, 25))) {
+    const e = items[0], grants = items.filter(x => x.decision === "GRANTED");
+    const summary = items.length > 1 ? " · " + items.length + " ảnh" : "";
+    const stopped = grants.filter(x => x.execution === "stopped").length;
     cells(el("events"), [
-      new Date(e.time).toLocaleString("vi-VN") + "\n#" + e.id,
-      deviceName(device), historyText(e), states[e.decision],
-      reasons[e.reason] || e.reason, relayText(e),
+      new Date(e.time).toLocaleString("vi-VN") + "\n#" + e.id + summary,
+      deviceName(device), historyText(e),
+      grants.length ? "Cấp " + grants.length + " lệnh" : states[e.decision],
+      reasons[e.reason] || e.reason,
+      grants.length > 1 ? stopped + "/" + grants.length + " đã báo ngắt · xem từng khung để đối chiếu" :
+        relayText(grants[0] || e),
     ]);
+  }
 }
 function firstPage() {
   before = null;
@@ -229,21 +283,37 @@ async function refresh() {
   const seq = ++version;
   const rows = await Promise.all([api("people"), api("devices/health")]);
   if (seq !== version) return;
+  if (!el("network").hidden && el("message").textContent === "Chưa tải được dữ liệu.") msg("");
+  el("network").hidden = true;
   [people, devices] = rows;
   signedIn(true);
   render();
   if (!before) await loadHistory();
 }
+let previewTag = "";
 function clearPreview() {
+  previewTag = "";
   el("preview").hidden = true;
   el("faceList").replaceChildren();
   el("frameStatus").textContent = "Đang chờ ảnh";
+  el("policy").textContent = "";
   el("feedback").textContent = "";
 }
 function drawFaces(ctx, boxes, result) {
   el("faceList").replaceChildren();
-  el("frameStatus").textContent = result.count + " mặt · " + states[result.decision] +
+  const stopped = !result.enrolling && result.decision !== "GRANTED" &&
+    !result.faces.some(f => f.reason === "permitted");
+  const state = stopped ? "Dừng cấp block" : states[result.decision];
+  el("frameStatus").textContent = result.count + " mặt · Backend · " + state +
     " · " + (reasons[result.reason] || result.reason);
+  const current = devices.find(d => d.id === el("device").value);
+  if (current?.simulated) {
+    el("policy").textContent = result.enrolling ? "Tạm dừng mở khóa khi đăng ký mẫu." :
+      stopped ? "Không gia hạn. Block đã cấp sẽ tự kết thúc." :
+      result.reason === "authorized" || result.reason === "block_active" || result.reason === "cooldown"
+        ? "Giả lập · duy trì theo block 2 giây, nghỉ ít nhất 200 ms giữa các block."
+        : "Giả lập · chờ xác thực mới.";
+  }
   el("feedback").textContent = result.enrolling && result.count > 1
     ? "Không lưu mẫu. Chỉ để người đăng ký trong khung hình." : "";
   ctx.lineWidth = 3;
@@ -252,7 +322,7 @@ function drawFaces(ctx, boxes, result) {
   boxes.forEach(([x, y, w, h], i) => {
     const f = result.faces[i];
     const color = !f ? "#185693" : f.reason === "permitted" ? "#096447" :
-      f.person ? "#985500" : "#9b2839";
+      f.person ? "#985500" : f.reason === "unknown" ? "#9b2839" : "#555076";
     ctx.strokeStyle = color;
     ctx.strokeRect(x, y, w, h);
     const text = f ? faceText(f) : "Thu mẫu";
@@ -277,14 +347,20 @@ let previewBusy = false;
 setInterval(async () => {
   const canvas = el("preview");
   const device = el("device").value;
-  if (el("faces").hidden || el("workspace").hidden || !device) {
-    canvas.hidden = true;
+  if (document.hidden || el("faces").hidden || el("workspace").hidden || !device) {
+    clearPreview();
     return;
   }
   if (previewBusy) return;
   previewBusy = true;
   try {
-    const response = await fetch("/api/v1/devices/" + encodeURIComponent(device) + "/preview", {cache: "no-store"});
+    const response = await fetch("/api/v1/devices/" + encodeURIComponent(device) + "/preview", {
+      cache: "no-store", signal: AbortSignal.timeout(3500),
+      headers: previewTag ? {"If-None-Match": previewTag} : {},
+    });
+    if (device !== el("device").value) return;
+    if (response.status === 304) return;
+    if (response.status === 401) signedIn(false);
     if (response.status !== 200) { clearPreview(); return; }
     const image = await createImageBitmap(await response.blob());
     if (el("device").value !== device || el("workspace").hidden || el("faces").hidden) { image.close(); canvas.hidden = true; return; }
@@ -295,10 +371,11 @@ setInterval(async () => {
     image.close();
     drawFaces(ctx, JSON.parse(response.headers.get("X-Face-Boxes")),
       JSON.parse(response.headers.get("X-Face-Results")));
+    previewTag = response.headers.get("ETag");
     canvas.hidden = false;
-  } catch { clearPreview(); }
+  } catch { clearPreview(); el("frameStatus").textContent = "Gián đoạn ảnh · đang kết nối lại…"; }
   finally { previewBusy = false; }
-}, 750);
+}, 400);
 function resetForm() {
   editing = null;
   el("personForm").reset();
@@ -334,14 +411,15 @@ el("personForm").onsubmit = action(async () => {
     !confirm("Rút đồng ý sẽ xóa mẫu khuôn mặt và thu hồi mọi quyền. Tiếp tục?")
   )
     return;
-  await api(
+  const saved = await api(
     editing ? "people/" + editing : "people",
     editing ? "PUT" : "POST",
     person,
   );
   resetForm();
-  msg("Đã lưu hồ sơ.");
+  msg("Đã lưu hồ sơ. Kiểm tra quyền trên thiết bị đang chọn và đăng ký mẫu nếu cần.");
   await refresh();
+  if (person.consent) el("subject").value = saved.id;
 });
 el("cancelEdit").onclick = resetForm;
 el("device").onchange = () => {
@@ -368,6 +446,7 @@ el("manual").onclick = action(async () => {
   if (!confirm("Gửi lệnh mở thử cho thiết bị đang chọn?")) return;
   await api("access/manual-unlock", "POST", { device: el("device").value });
   msg("Đã yêu cầu mở thử. Xem xác nhận trong lịch sử.");
+  el("manual").disabled = true;
 });
 for (const b of document.querySelectorAll("nav button"))
   b.onclick = () => {
@@ -379,7 +458,15 @@ for (const b of document.querySelectorAll("nav button"))
     loadHistory().catch(e => msg(e.message));
   };
 document.querySelector("nav button").click();
-refresh().catch(() => signedIn(false));
+let refreshing = false;
+async function poll() {
+  if (refreshing || document.hidden) return;
+  refreshing = true;
+  try { await refresh(); } catch (e) {
+    if (el("network").hidden && !el("workspace").hidden) msg(e.message);
+  } finally { refreshing = false; }
+}
+poll();
 setInterval(() => {
-  if (!el("workspace").hidden) refresh().catch((e) => msg(e.message));
+  if (!el("workspace").hidden || !el("network").hidden) poll();
 }, 2000);

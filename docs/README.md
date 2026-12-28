@@ -54,7 +54,9 @@ Mở lại bằng cách cài ban đầu. Với `.venv`, cập nhật thư viện
 | --- | --- |
 | Cổng 8000 đã được sử dụng | Mở địa chỉ web hiện tại. Nếu đã có đúng server, chỉ chạy simulator. Dừng đúng tiến trình cũ trước khi đổi bản |
 | Đăng nhập sai hoặc thiếu người dùng | Đối chiếu thư mục dữ liệu và tài khoản. Để đặt lại mật khẩu admin hiện có trên laptop, chạy `python -m smartdoor.setup --username admin --reset-password` bằng Python của dự án; các phiên của tài khoản này hết hiệu lực, hồ sơ và khóa thiết bị vẫn giữ nguyên. |
-| Có tên nhưng không mở | Kiểm tra quyền trên thiết bị đang chọn, lý do từ chối, yêu cầu hiệu chỉnh và trạng thái chờ rời khung |
+| Có tên nhưng không mở | Kiểm tra quyền trên thiết bị đang chọn, lý do từ chối, yêu cầu hiệu chỉnh và xác nhận ngắt xung trước. Ảnh trùng không được dùng lại |
+| Không có ACK ngắt | Đối chiếu request trên Serial và lịch sử. Bản chỉ-camera không kích GPIO nên không có ACK. Nếu mất ACK, kiểm tra đầu ra đã tắt, khắc phục kết nối rồi khởi động lại simulator hoặc bo không tải. Không phát lại lệnh |
+| Mất kết nối với máy chủ | Kiểm tra tiến trình web, địa chỉ, chứng chỉ và mạng. Giao diện tự thử lại phần đọc. Kiểm tra trạng thái trước khi gửi lại thao tác ghi |
 | Hai người chỉ hiện một khung | Ghi ánh sáng, khoảng cách và kích thước ảnh. Kiểm tra phát hiện mặt trước khi đánh giá quyền |
 | Không nhận ảnh ESP | Phân biệt sketch HTTP `/capture` với firmware gửi HTTPS. Kiểm tra nguồn ảnh, địa chỉ LAN và trạng thái thiết bị |
 

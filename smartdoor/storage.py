@@ -81,9 +81,13 @@ class Store:
                 if statement.strip():
                     db.execute(statement)
             columns = {r[1] for r in db.execute("PRAGMA table_info(events)")}
-            for column, kind in (("candidate", "INTEGER"), ("profile", "TEXT"), ("frame_digest", "TEXT"), ("face_count", "INTEGER")):
+            for column, kind in (("candidate", "INTEGER"), ("profile", "TEXT"), ("frame_digest", "TEXT"), ("face_count", "INTEGER"),
+                                 ("stopped_at", "INTEGER"), ("sent_at", "INTEGER")):
                 if column not in columns:
                     db.execute(f"ALTER TABLE events ADD COLUMN {column} {kind}")
+
+            db.execute("CREATE INDEX IF NOT EXISTS frame_seen ON events(device,frame_digest,time) "
+                       "WHERE frame_digest IS NOT NULL")
 
     @contextmanager
     def transaction(self, write=True):

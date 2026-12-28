@@ -7,7 +7,7 @@ from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel
 from .admin import change, current_admin
 from .enrollment import collect, expire
-from .protocol import VERIFY, DEVICE, HEX, WINDOW, Ticket, response_text
+from .protocol import BENCH_REST, SIM_REST, PULSE, VERIFY, DEVICE, HEX, WINDOW, Ticket, response_text
 from .storage import audit, now_ms
 from .vision import MAX_BYTES, PROFILE, rank_many
 
@@ -92,6 +92,9 @@ def recognize(db, device, obs):
     calibrated = device["profile"] == PROFILE and device["threshold"] is not None
     threshold, margin = (device["threshold"], device["margin"]) if calibrated else (0.45, 0.06)
     results = []
+    permitted = set()
+    if ranks:
+        permitted = {r[0] for r in db.execute("SELECT person FROM permissions WHERE device=?", (device["id"],))}
     valid = iter(ranks)
     for probe in probes:
         if probe.vector is None:
@@ -103,9 +106,7 @@ def recognize(db, device, obs):
         elif rank.person_id is None or rank.score < threshold or rank.score - rank.second_score < margin:
             results.append(FaceResult("unknown"))
         else:
-            allowed = db.execute(
-                "SELECT 1 FROM permissions WHERE device=? AND person=?", (device["id"], rank.person_id)
-            ).fetchone()
+            allowed = rank.person_id in permitted
             results.append(FaceResult("permitted" if allowed else "permission_denied", rank.person_id))
     # Calibration consumes only a single-face frame's raw ranking.
     scores = {}
@@ -115,56 +116,91 @@ def recognize(db, device, obs):
     return results, scores
 
 
-def evaluate(db, device, ticket, obs, body, session, faces, scores):
+def interlock(db, device, now):
+    last = db.execute(
+        "SELECT * FROM events WHERE device=? AND decision='GRANTED' ORDER BY id DESC LIMIT 1",
+        (device["id"],),
+    ).fetchone()
+    if not last:
+        return None
+    rest = SIM_REST if device["simulated"] else BENCH_REST
+    age = now - last["time"]
+    if age < PULSE:
+        return "block_active"
+    if last["execution"] != "stopped":
+        # No blind retry after a lost ACK. A different boot still observes the
+        # maximum command lifetime, pulse and off time of the previous boot.
+        if last["boot"] == device["boot"] or age < 2500 + PULSE + rest:
+            return "awaiting_stop"
+    elif not device["simulated"] and (last["pulse_ms"] or 0) > PULSE:
+        return "pulse_overrun"
+    if age < PULSE + rest or now - (last["stopped_at"] or 0) < rest:
+        return "cooldown"
+    if not device["simulated"] and device["held"]:
+        return "single_pulse"
+    return None
+
+
+def evaluate(db, device, ticket, obs, body, session, faces, scores, started_at, digest):
     now = now_ms()
     name = device["id"]
-    if device["boot"] != ticket.boot:
-        db.execute("UPDATE devices SET manual_until=NULL, empty_since=NULL WHERE id=?", (name,))
-    db.execute("UPDATE devices SET last_seen=?,boot=? WHERE id=?", (now, ticket.boot, name))
-    if obs.reason != "no_face":
+    same_boot = device["boot"] == ticket.boot
+    queued = device["manual_until"]
+    db.execute("UPDATE devices SET last_seen=?,boot=?,manual_until=NULL WHERE id=?", (now, ticket.boot, name))
+    deadline = ticket.sent + (PULSE if device["simulated"] else CONFIRM_WINDOW_MS)
+    if obs.reason in ("ai_unavailable", "invalid_jpeg") or now >= deadline:
         db.execute("UPDATE devices SET empty_since=NULL WHERE id=?", (name,))
-    if obs.reason == "ai_unavailable":
-        return Decision("ERROR", obs.reason)
+        return Decision("ERROR", "processing_timeout" if now >= deadline else obs.reason)
     if session:
         reason = collect(db, session, obs, body)
-        # A rejected group frame is not evidence the enrollment subject was present.
-        subject = session["person"] if obs.vector is not None else None
-        return Decision("DENIED", reason, subject)
-    if obs.reason == "invalid_jpeg":
-        return Decision("ERROR", obs.reason)
-    if obs.count > 1 or obs.reason == "multiple_faces":
-        # Consume a queued manual request too. Never defer it to the next empty frame.
-        if device["manual_until"]:
-            db.execute("UPDATE devices SET manual_until=NULL WHERE id=?", (name,))
-        return Decision("DENIED", "multiple_faces")
-    if device["manual_until"] and device["manual_until"] >= now and device["boot"] == ticket.boot:
-        db.execute("UPDATE devices SET manual_until=NULL WHERE id=?", (name,))
+        return Decision("DENIED", reason, session["person"] if obs.vector is not None else None)
+
+    allowed = {f.person for f in faces if f.reason == "permitted"}
+    guard = interlock(db, device, now)
+    if not device["simulated"] and device["held"]:
+        # A bystander may remain. Poor-quality frames and disconnects are not departures.
+        absent = obs.reason == "no_face" or (
+            faces and len(faces) >= obs.count and all(f.reason in ("unknown", "permission_denied") for f in faces)
+        )
+        since = device["empty_since"]
+        if not absent or guard not in ("single_pulse", "cooldown"):
+            since = None
+        elif not same_boot or since is None or now - (device["last_seen"] or 0) > CONFIRM_WINDOW_MS:
+            since = now
+        elif now - since >= 1000:
+            db.execute("UPDATE devices SET held=0 WHERE id=?", (name,))
+            since = None
+        db.execute("UPDATE devices SET empty_since=? WHERE id=?", (since, name))
+
+    if queued and queued >= now and same_boot and obs.count <= 1 and obs.reason != "multiple_faces":
+        if guard:
+            return Decision("DENIED", guard)
         return Decision("GRANTED", "manual", actor=device["manual_actor"])
-    if obs.reason == "no_face":
-        if device["held"]:
-            start = device["empty_since"] if device["boot"] == ticket.boot else None
-            # A long offline interval cannot count as continued absence.
-            if start is None or now - (device["last_seen"] or 0) > 3500:
-                db.execute("UPDATE devices SET empty_since=? WHERE id=?", (now, name))
-            elif now - start >= 1000:
-                db.execute("UPDATE devices SET held=0,empty_since=NULL WHERE id=?", (name,))
-        return Decision("DENIED", "no_face")
-    if obs.vector is None:
-        return Decision("DENIED", obs.reason)
-    if device["held"]:
-        return Decision("DENIED", "wait_until_clear")
-    face = faces[0]
-    if face.reason != "permitted":
-        return Decision("DENIED", face.reason, face.person, **scores)
-    previous = db.execute(
-        "SELECT boot,time,reason,person,frame_digest FROM events WHERE device=? ORDER BY id DESC LIMIT 1",
-        (name,),
-    ).fetchone()
-    if not (previous and previous["boot"] == ticket.boot and previous["reason"] == "confirm_face"
-            and previous["person"] == face.person and 0 <= now - previous["time"] <= CONFIRM_WINDOW_MS
-            and previous["frame_digest"] != sha256(body).hexdigest()):
-        return Decision("DENIED", "confirm_face", face.person, **scores)
-    return Decision("GRANTED", "authorized", face.person, **scores)
+    if not allowed:
+        if len(faces) == 1:
+            return Decision("DENIED", faces[0].reason, faces[0].person, **scores)
+        return Decision("DENIED", "no_authorized" if faces else obs.reason)
+
+    previous = db.execute("SELECT * FROM events WHERE device=? ORDER BY id DESC LIMIT 1", (name,)).fetchone()
+    # Re-signing a frozen JPEG does not produce a new observation.
+    if db.execute("SELECT 1 FROM events WHERE device=? AND frame_digest=? AND time>=? LIMIT 1",
+                  (name, digest, now - 60_000)).fetchone():
+        return Decision("DENIED", "duplicate_frame", **scores)
+    confirmed = set()
+    if (previous and previous["boot"] == ticket.boot and previous["time"] >= started_at
+            and previous["reason"] in ("confirm_face", "block_active", "cooldown")
+            and previous["frame_digest"] and previous["sent_at"] is not None
+            and 0 <= ticket.sent - previous["sent_at"] <= CONFIRM_WINDOW_MS
+            and 0 <= now - previous["time"] <= CONFIRM_WINDOW_MS):
+        confirmed = allowed.intersection(r[0] for r in db.execute(
+            "SELECT person FROM event_faces WHERE event=? AND reason='permitted'", (previous["id"],)
+        ))
+    person = min(confirmed or allowed)
+    if guard:
+        return Decision("DENIED", guard, person, **scores)
+    if not confirmed:
+        return Decision("DENIED", "confirm_face", person, **scores)
+    return Decision("GRANTED", "authorized", person, **scores)
 
 
 @router.post("/access/verify", response_class=PlainTextResponse)
@@ -175,15 +211,18 @@ def verify(request: Request, body: bytes = Depends(bounded_body)):
         session = db.execute("SELECT * FROM enrollments WHERE device=?", (ticket.device,)).fetchone()
         obs = request.app.state.vision.observe(body, enrolling=session is not None)
         faces, scores = ([], {}) if session else recognize(db, device, obs)
-        result = evaluate(db, device, ticket, obs, body, session, faces, scores)
+        digest = sha256(body).hexdigest() if any(f.reason == "permitted" for f in faces) else None
+        result = evaluate(db, device, ticket, obs, body, session, faces, scores, request.app.state.started_at, digest)
         expires = min(ticket.sent + WINDOW, now_ms() + 2500)
+        if result.status == "GRANTED":
+            expires = min(expires, ticket.sent + (PULSE if device["simulated"] else CONFIRM_WINDOW_MS))
         if now_ms() >= expires:
             result = Decision("ERROR", "processing_timeout")
-        if result.status == "GRANTED":
+        if result.status == "GRANTED" and not device["simulated"]:
             db.execute("UPDATE devices SET held=1,empty_since=NULL WHERE id=?", (ticket.device,))
         event = db.execute(
-            """INSERT INTO events(device,boot,request,time,person,decision,reason,actor,score,runner_up,execution,candidate,profile,frame_digest,face_count)
-                      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            """INSERT INTO events(device,boot,request,time,person,decision,reason,actor,score,runner_up,execution,candidate,profile,frame_digest,face_count,sent_at)
+                      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (
                 ticket.device,
                 ticket.boot,
@@ -198,8 +237,9 @@ def verify(request: Request, body: bytes = Depends(bounded_body)):
                 "pending" if result.status == "GRANTED" else None,
                 result.candidate,
                 PROFILE,
-                sha256(body).hexdigest() if result.reason == "confirm_face" else None,
+                digest,
                 obs.count,
+                ticket.sent,
             ),
         ).lastrowid
         if faces:
@@ -211,7 +251,7 @@ def verify(request: Request, body: bytes = Depends(bounded_body)):
     if obs.reason not in ("invalid_jpeg", "ai_unavailable"):
         summary = dict(
             faces=[vars(f) for f in faces], count=obs.count, reason=result.reason,
-            decision=result.status, enrolling=session is not None,
+            decision=result.status, enrolling=session is not None, request=ticket.request,
         )
         request.app.state.preview[ticket.device] = (now_ms(), body, obs.boxes, summary)
     else:
@@ -238,8 +278,8 @@ def ack(request: Request, body: bytes = Depends(bounded_body)):
             raise HTTPException(404, "Unknown grant")
         if row["execution"] != "stopped":
             db.execute(
-                "UPDATE events SET execution=?,pulse_ms=? WHERE id=?",
-                (state, elapsed if state == "stopped" else None, row["id"]),
+                "UPDATE events SET execution=?,pulse_ms=?,stopped_at=? WHERE id=?",
+                (state, elapsed if state == "stopped" else None, now_ms() if state == "stopped" else None, row["id"]),
             )
     return {"ok": True}
 
@@ -253,6 +293,9 @@ def preview(device: str, request: Request, actor=Depends(current_admin)):
     headers = {"Cache-Control": "no-store"}
     if not frame or now_ms() - frame[0] > 3500:
         return Response(status_code=204, headers=headers)
+    headers["ETag"] = '"' + frame[3]["request"] + '"'
+    if request.headers.get("if-none-match") == headers["ETag"]:
+        return Response(status_code=304, headers=headers)
     headers["X-Face-Boxes"] = json.dumps(frame[2])
     headers["X-Face-Results"] = json.dumps(frame[3])
     return Response(frame[1], media_type="image/jpeg", headers=headers)
@@ -272,7 +315,7 @@ def manual(payload: DeviceChoice, request: Request, actor=Depends(current_admin)
             raise HTTPException(409, "Thiết bị chưa kết nối")
         if db.execute("SELECT 1 FROM enrollments WHERE device=?", (payload.device,)).fetchone():
             raise HTTPException(409, "Thiết bị đang thu mẫu")
-        if (row["manual_until"] or 0) >= now or db.execute(
+        if interlock(db, row, now) or (row["manual_until"] or 0) >= now or db.execute(
             "SELECT 1 FROM events WHERE device=? AND decision='GRANTED' AND time>?",
             (payload.device, now - 5000),
         ).fetchone():
@@ -290,13 +333,18 @@ def health(request: Request, actor=Depends(current_admin)):
         rows = db.execute(
             """SELECT d.id,simulated,last_seen,d.profile,e.person,e.target,
             (SELECT COUNT(*) FROM drafts WHERE device=e.device) AS collected,
-            g.execution, g.pulse_ms, g.time AS grant_time FROM devices d
+            g.execution, g.pulse_ms, g.time AS grant_time, d.held, d.boot FROM devices d
             LEFT JOIN events g ON g.id=(SELECT id FROM events WHERE device=d.id AND decision='GRANTED'
                                         ORDER BY id DESC LIMIT 1)
             LEFT JOIN enrollments e ON e.device=d.id AND e.expires>? ORDER BY simulated DESC""",
             (now_ms(),),
         )
-        return [dict(r, online=now_ms() - (r["last_seen"] or 0) < 10_000) for r in rows]
+        now = now_ms()
+        return [
+            dict({k: r[k] for k in r.keys() if k not in ("held", "boot")},
+                 guard=interlock(db, r, now), online=now - (r["last_seen"] or 0) < 10_000)
+            for r in rows
+        ]
 
 
 @router.get("/access/events")

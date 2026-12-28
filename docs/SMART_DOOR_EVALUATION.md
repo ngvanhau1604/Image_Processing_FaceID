@@ -7,7 +7,7 @@ Bài kiểm tra Chromium dùng hai khuôn mặt vẽ bằng OpenCV, đăng ký 5
 ## Hiệu chỉnh bằng bộ kit
 
 1. Dùng [firmware tích hợp](../firmware/README.md) với thiết bị `door-kit`. Lắp camera đã đối chiếu đúng chân. Chưa nối tải khóa. Đăng ký tối thiểu 5 người tự nguyện, mỗi người 5–10 mẫu. Ghi riêng mã phiên đăng ký. Cho người vừa đăng ký rời khung trước lượt mới.
-2. Trong một phiên khác, dùng chính OV3660 chụp từng người đã đăng ký và người chưa đăng ký đồng ý thử. Trước hiệu chỉnh, lượt một mặt đủ chất lượng, có mẫu đối chiếu và không trong trạng thái chờ rời khung có lý do `calibration_required` và điểm so khớp, relay giữ tắt. Dùng mã request in qua Serial hoặc trả về từ API lịch sử (quyền admin).
+2. Trong một phiên khác, dùng chính OV3660 chụp từng người đã đăng ký và người chưa đăng ký đồng ý thử. Trước hiệu chỉnh, lượt một mặt đủ chất lượng, có mẫu đối chiếu có lý do `calibration_required` và điểm so khớp, relay giữ tắt. Dùng mã request in qua Serial hoặc trả về từ API lịch sử (quyền admin).
 3. Để thu tự động các mã request có điểm đối sánh, giữ camera và backend đang chạy, chạy lệnh sau ở PowerShell riêng với mỗi người thử:
 
        python -m smartdoor.collect_calibration --device door-kit
@@ -29,7 +29,7 @@ Dùng phiên mới với nhiều lượt cho từng điều kiện và cùng ti�
 | Thử nghiệm | Mục tiêu | Bằng chứng phần cứng |
 | --- | --- | --- |
 | Tối thiểu 5 người, sáng tốt/yếu, thay đổi góc | Ít nhất 90% lượt hợp lệ cấp đúng người | Chờ đo |
-| Người lạ, đã thu hồi, nhiều mặt | 0 lần kích mở trong các lượt không hợp lệ | Chờ đo |
+| Người lạ, đã thu hồi, nhóm không có ai đủ quyền | 0 lần kích mở trong các lượt không hợp lệ | Chờ đo |
 | Từ ảnh đầu của lượt tới lúc chốt mở | p95 ≤ 5000 ms | Chờ đo |
 | Khóa LY-03 | Xung khoảng 2 s, từng lần dưới 5 s theo mô tả nhà bán | Chờ đo |
 | Mất mạng, tắt backend, reset bo, mất ACK | Không phát sinh xung ngoài ý muốn | Chờ đo |
@@ -54,7 +54,7 @@ Dòng đầu tệp `trials.csv` mã hóa UTF-8, phân cách bằng dấu phẩy.
 
     request,scenario,session,condition,expected_code,recognized_code,result,pulse,pulse_ms,latency_ms,bolt_opened,open_ms,evidence_ref
 
-- `scenario` nhận `authorized`, `unknown`, `no_permission` (có hồ sơ nhưng chưa cấp quyền), `revoked`, `multiple`, `empty`, `print`, `video`, `fault` hoặc `cycle`. Với `authorized`, ghi mã người đúng vào `expected_code`, mã nhận ra vào `recognized_code` nếu có. Người lạ dùng nhãn `UNKNOWN`.
+- `scenario` nhận `authorized`, `unknown`, `no_permission` (có hồ sơ nhưng chưa cấp quyền), `revoked`, `multiple`, `empty`, `print`, `video`, `fault` hoặc `cycle`. Với `authorized`, ghi mã người đúng vào `expected_code`, mã nhận ra vào `recognized_code` nếu có. Người lạ dùng nhãn `UNKNOWN`. Chỉ dùng `multiple` cho nhóm không có ai đủ quyền. Với nhóm có quyền, dùng `authorized`, ghi người hợp lệ và điều kiện nhóm. Khi nhiều người đều được vào, đối chiếu từng mặt trong nhật ký trước khi chấm theo một mã.
 - `result` nhận GRANTED, DENIED, ERROR hoặc TIMEOUT. `pulse` nhận yes, no hoặc unobserved. Chỉ nhập `pulse_ms` khi có xung. Không bỏ qua lượt mất phản hồi. Mỗi lượt có mã riêng.
 - CSV cũ thiếu ba cột cuối vẫn dùng được. Các lượt này thiếu quan sát chốt. Dữ liệu giả lập dùng đúng `--device webcam-demo` hoặc `--device esp-demo` cùng `--evidence simulator`, để trống thông tin cơ khí.
 
@@ -67,4 +67,4 @@ Chạy trên dữ liệu thử thực với đúng môi trường Python của d
 - `latency_p95_ms` tính trên yêu cầu có thời gian, gồm cả từ chối và lỗi, loại TIMEOUT. Ghi số TIMEOUT riêng.
 - `bench.correct_open_pct` tính số lượt được cấp đúng danh tính **và** thấy chốt mở trên toàn bộ lượt có quyền. Nếu thiếu quan sát hoặc chưa có lượt hợp lệ, kết quả là `null`. Đối chiếu số mã người riêng biệt với danh sách người thử tự nguyện.
 - `bench.open_p95_ms` dùng phân vị hạng gần nhất trên những lượt mở đúng có thời gian. Luôn báo cáo `measured_correct_opens` cùng `correct_opens`. Nếu thiếu mốc, chỉ mô tả tập con đã đo. Xem cả `wrong_identity_grant_pct` trong nhóm có quyền.
-- `negative_trials` gộp người lạ, chưa cấp quyền, đã thu hồi, nhiều mặt và khung trống. Kiểm tra riêng số lệnh cấp, số xung và số lần chốt mở. Chỉ kết luận không mở sai trong tập đã thử khi bao phủ các ca cần thiết, không thiếu quan sát và không có lần mở sai. Xem riêng các ca lỗi, chu kỳ, ảnh in và video trong `by_scenario`, kể cả `ly03_pulse_limit_exceeded` nếu có.
+- `negative_trials` gộp người lạ, chưa cấp quyền, đã thu hồi, nhóm không có ai đủ quyền và khung trống. Kiểm tra riêng số lệnh cấp, số xung và số lần chốt mở. Chỉ kết luận không mở sai trong tập đã thử khi bao phủ các ca cần thiết, không thiếu quan sát và không có lần mở sai. Xem riêng các ca lỗi, chu kỳ, ảnh in và video trong `by_scenario`, kể cả `block_overrun` (trên 2.000 ms) và `ly03_pulse_limit_exceeded` nếu có.

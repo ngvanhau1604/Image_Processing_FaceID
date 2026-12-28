@@ -167,6 +167,8 @@ def summarize(rows, *, bench=False):
             if not math.isfinite(width) or width < 0 or row["pulse"] != "yes":
                 raise ValueError("Độ dài xung không hợp lệ")
             pulses.append(width)
+            if width > 2000:
+                counts["block_overrun"] += 1
             if width >= 5000:
                 counts["ly03_pulse_limit_exceeded"] += 1
     for scenario, counts in groups.items():

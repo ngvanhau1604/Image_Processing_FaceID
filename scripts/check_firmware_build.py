@@ -25,12 +25,12 @@ def main():
             sensor="OV3660",
             pinout_source="compile fixture",
             camera=dict(zip(PIN_NAMES, [11, 9, 8, 10, 12, 18, 17, 16, 15, 13, 6, 7, 4, 5, -1, -1])),
-            relay=dict(gpio=21, active_high=False),
+            relay=dict(gpio=21, active_high=True),
         )
         sketch = prepare_firmware(
             store, profile, "https://127.0.0.1:8443", "fixture", "fixture", "127.0.0.1", True
         )
-        cmd = [args.cli, "compile", "--fqbn", "esp32:esp32:esp32s3:FlashSize=16M,PSRAM=opi"]
+        cmd = [args.cli, "compile", "--fqbn", "esp32:esp32:esp32s3:FlashSize=16M,PSRAM=opi,USBMode=hwcdc,CDCOnBoot=cdc"]
         if args.build_path:
             cmd.extend(["--build-path", str(args.build_path)])
         subprocess.run(cmd + [str(sketch)], check=True)

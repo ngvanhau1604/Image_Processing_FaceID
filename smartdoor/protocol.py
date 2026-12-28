@@ -13,6 +13,8 @@ VERIFY = "/api/v1/access/verify"
 ACK = "/api/v1/access/ack"
 WINDOW = 6500
 PULSE = 2000
+SIM_REST = 200
+BENCH_REST = 10_000  # Extra interlock, not a verified coil duty rating.
 HEX = re.compile("[0-9a-f]{32}")
 DEVICE = re.compile("[a-z0-9-]{1,40}")
 

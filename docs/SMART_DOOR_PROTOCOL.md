@@ -22,15 +22,27 @@ Dấu | trong tài liệu biểu thị ranh giới trường. Kiểm tra thời 
 
 YuNet chạy một lần trên ảnh. Hệ thống giữ tổng số mặt phát hiện, kiểm tra chất lượng và căn chỉnh riêng tối đa 8 mặt đầu theo thứ tự YuNet để giới hạn chi phí CPU. Các vector đạt yêu cầu được so cùng một lượt với thư viện mẫu hiện tại. Ngưỡng điểm và chênh lệch hai ứng viên không thay đổi. Trong phiên thu, ảnh nhiều mặt bị loại trước khi trích đặc trưng. Thiết bị thật chưa hiệu chỉnh không gán danh tính.
 
-Từ hai mặt phát hiện, kể cả mặt nhỏ, mờ hoặc ngoài giới hạn xử lý, quyết định là DENIED multiple_faces. Không xác nhận tiếp chuỗi mở tự động, hủy yêu cầu mở thử đang chờ. Chính sách dựa trên số mặt **phát hiện được**. Nếu camera bỏ sót người, phần mềm không thể bảo đảm nhận biết nhóm.
+Hai khung liên tiếp phải cùng có ít nhất một danh tính được cấp quyền, cùng boot, cùng phiên backend, cách nhau tối đa 4 giây. Tính giao hai tập người đủ quyền, không ghép theo vị trí. Một mặt mờ, người lạ hoặc chưa có quyền không loại người khác. Khi có nhiều người hợp lệ, ghi một người đại diện và giữ kết quả từng mặt. Đăng ký nhiều mặt vẫn bị từ chối. Yêu cầu mở thử thủ công gặp ảnh nhóm sẽ bị hủy, xác thực tự động vẫn chạy.
+
+Backend kiểm tra lại quyền mỗi ảnh. Với ảnh có người đủ quyền, lưu dấu vân tay SHA-256 để từ chối JPEG trùng trong 60 giây. Không dùng ảnh của lệnh vừa cấp làm xác nhận cho lệnh tiếp. Lệnh mở còn bị giới hạn tuổi tính từ X-Sent, tối đa 2 giây với simulator và 4 giây với ESP32. Các giới hạn này không thay thế kiểm tra người sống.
 
 Preview quản trị trả JPEG cùng X-Face-Boxes và X-Face-Results cho đúng ảnh, không chứa vector. Nhật ký thêm face_count và bảng event_faces liên kết theo ID sự kiện và vị trí, chỉ lưu mã hồ sơ khớp và lý do từng mặt. Tên hiển thị lấy từ hồ sơ hiện tại. GET /api/v1/access/events nhận device, person, decision, reason, since (bao gồm), until (không bao gồm) theo Unix ms, before (ID nhỏ hơn) và limit 1–100. Giao thức trả lời thiết bị và ACK giữ nguyên.
 
 ## Trạng thái điều khiển
 
 - Quyết định GRANTED được ghi trước khi gửi. Khi mất ACK, lịch sử hiển thị chưa có xác nhận. ACK stopped có thể cập nhật trực tiếp nếu mất started. ACK đến muộn không làm trạng thái lùi. Chưa có cảm biến xác nhận cửa.
-- Mỗi phản hồi gắn với đúng lượt chờ. Thiết bị phát tối đa một xung rồi hủy lượt đó. Backend khóa lượt tự động tiếp theo cho đến khi nhận nhiều khung không mặt liên tiếp trong ít nhất một giây. Bản ghi này nằm trong SQLite qua các lần khởi động.
+- Mỗi lệnh gắn với một yêu cầu. Khi đang chạy, ảnh mới chỉ cung cấp bằng chứng nhận diện. Mất nhận diện không cắt ngang block và không cấp thêm. Nếu mất ACK ngắt, không cấp lại trong cùng boot. Boot mới vẫn phải chờ hết thời hạn tối đa của lệnh trước, xung và thời gian nghỉ, rồi xác nhận lại.
+- Giả lập có timer riêng 2 giây, nghỉ tối thiểu 200 ms sau ACK ngắt. Không xếp hàng. Hai ảnh mới phải cùng có một người hợp lệ. A có thể được thay bằng C, người lạ B không cần rời đi. Console tách thời gian ảo của block và thời gian callback thực.
+- ESP32 chỉ cho một xung mỗi lượt. Backend và firmware đều chặn kích lại ít nhất 10 giây sau khi ngắt. Chỉ kết thúc lượt khi quan sát ít nhất một giây liên tiếp không còn ai đủ quyền, kể cả khi vẫn có người lạ. Không tính mất kết nối hoặc ảnh kém chất lượng. Đây là giới hạn demo bổ sung, chưa có dữ liệu chứng minh chu kỳ nhiệt an toàn. Xung thật báo quá 2 giây sẽ chặn cấp tiếp để kiểm tra.
 - Đăng ký là một phiên riêng theo người và thiết bị, hạn 3 phút. Người đăng ký lại dùng bộ mẫu cũ cho đến khi đủ bộ mới. Hủy phiên hoặc rút đồng ý xóa mẫu tạm. Trong lúc thu, cả thao tác mở thử cũng bị chặn.
 - Đăng nhập quản trị dùng cookie HttpOnly, SameSite Strict, Secure khi chạy HTTPS. Danh sách người, cấp quyền, lịch sử, trạng thái máy, mở phiên thu và mở thử đều yêu cầu đăng nhập. Mở thử có thời hạn 5 giây và ghi tài khoản thao tác.
 
-Xác thực tự động yêu cầu hai JPEG khác nhau, cùng danh tính có quyền, cùng lần khởi động, hai quyết định liên tiếp trong 4 giây. Mỗi yêu cầu đều kiểm tra lại quyền trong SQLite. Giao diện quản trị lấy ảnh mới nhất đã xác thực và các khung YuNet từ bộ nhớ; quá 3,5 giây ảnh không còn được phục vụ. Ưu tiên duy nhất một frame đang xử lý trên mỗi nguồn. [Luồng OV3660 và đo offline](OV3660.md).
+Giao diện quản trị lấy ảnh mới nhất đã xác thực và các khung YuNet từ bộ nhớ; quá 3,5 giây ảnh không còn được phục vụ. Ưu tiên duy nhất một frame đang xử lý trên mỗi nguồn. [Luồng OV3660 và đo offline](OV3660.md).
+
+## Thử trên webcam với relay giả lập
+
+1. Đăng ký riêng A và C, cấp quyền cho cả hai tại webcam-demo. Để B chưa có quyền. Kiểm tra từng khuôn mặt và đúng thiết bị ở đầu trang.
+2. A đứng cùng B qua 2–3 block. Trong lịch sử, bật **Hiện từng khung hình**. Đối chiếu thời gian, lệnh, ACK ngắt và lý do từng mặt. Không được có hai lệnh cho cùng block.
+3. C vào trước khi A rời đi. Giữ B trong ảnh suốt bài. Sau hai lần xác nhận C, vẫn được cấp block. Thu hồi quyền C khi A đã đi. Block hiện tại kết thúc, không có block mới. A trở lại thì được cấp lại sau xác nhận.
+4. Che mặt, để khung trống hoặc dừng web trong một block. Không cấp thêm bằng kết quả cũ. Theo dõi thông báo ngắt của simulator. Khởi động lại web, đợi giao diện kết nối lại và đối chiếu ACK. Nếu thiếu ACK, dừng và chạy lại simulator.
+5. Kiểm tra ESP32 riêng theo [hướng dẫn phần cứng](../firmware/README.md). Không dùng kết quả mô phỏng để kết luận về nhiệt độ, độ trễ thực tế hoặc vị trí chốt.

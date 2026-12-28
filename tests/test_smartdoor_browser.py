@@ -1,6 +1,7 @@
 """Browser → real HTTP API → CPU ONNX → simulated relay; no physical webcam required."""
 
 import json
+import os
 import socket
 import threading
 import time
@@ -50,7 +51,7 @@ def test_three_access_attempts_in_browser(tmp_path, request):
                 assert scan(empty) == ("DENIED", "no_face")
 
             with sync_playwright() as runtime:
-                browser = runtime.chromium.launch()
+                browser = runtime.chromium.launch(executable_path=os.getenv("DOOR_CHROMIUM"))
                 page = browser.new_page()
                 errors = []
                 page.on("pageerror", lambda err: errors.append(str(err)))
@@ -73,8 +74,10 @@ def test_three_access_attempts_in_browser(tmp_path, request):
                 assert scan(drawing(0, -2)) == ("DENIED", "confirm_face")
                 assert scan(drawing(0, 0)) == ("GRANTED", "authorized")
                 after_pulse = time.monotonic()
+                assert scan(drawing(0, -10)) == ("DENIED", "block_active")
+                assert scan(drawing(0, 0)) == ("DENIED", "duplicate_frame")
+                time.sleep(2.25)
                 client.acks.join()
-                assert scan(drawing(0, 0)) == ("DENIED", "wait_until_clear")
                 leave()
                 assert scan(drawing(1, -1)) == ("DENIED", "unknown")
                 page.get_by_role("button", name="Người dùng và quyền").click()
@@ -107,7 +110,7 @@ def test_three_access_attempts_in_browser(tmp_path, request):
                 page.locator('[data-page="faces"]').click()
                 page.locator("#subject").select_option(label="Hình B · ART-2")
                 # Enrollment is blocked for five seconds after a grant.
-                time.sleep(max(0, after_pulse + 3.1 - time.monotonic()))
+                time.sleep(max(0, after_pulse + 5.1 - time.monotonic()))
                 page.locator("#startSession").click()
                 expect(page.locator("#progress")).to_contain_text("0/5")
                 assert scan(pair) == ("DENIED", "multiple_faces")
@@ -115,16 +118,16 @@ def test_three_access_attempts_in_browser(tmp_path, request):
                 for i, x in enumerate([-5, -4, -1, 0, 1]):
                     expected = "enrollment_complete" if i == 4 else "sample_collected"
                     assert scan(drawing(1, x)) == ("DENIED", expected)
-                assert scan(pair) == ("DENIED", "multiple_faces")
-                expect(page.locator("#frameStatus")).to_contain_text("2 mặt · Giữ khóa")
+                assert scan(pair) == ("DENIED", "confirm_face")
+                expect(page.locator("#frameStatus")).to_contain_text("2 mặt · Backend")
                 expect(page.locator("#faceList")).to_contain_text("Hình A (ART-1) · Có quyền")
                 expect(page.locator("#faceList")).to_contain_text("Hình B (ART-2) · Có quyền")
                 expect(page.locator("#preview")).to_be_visible()
                 page.locator('[data-page="history"]').click()
-                page.locator("#filterReason").select_option("multiple_faces")
+                page.locator("#filterReason").select_option("confirm_face")
                 page.locator("#filterPerson").select_option(label="Hình A · ART-1")
                 page.get_by_role("button", name="Lọc", exact=True).click()
-                expect(page.locator("#events tr")).to_have_count(1)
+                expect(page.locator("#events tr").first).to_contain_text("Hình B (ART-2)")
                 expect(page.locator("#events")).to_contain_text("Hình B (ART-2)")
                 expect(page.locator("#events")).to_contain_text("Không cấp lệnh")
                 # At a 640px detection cap, downscaling this wide scene hid both
@@ -134,11 +137,24 @@ def test_three_access_attempts_in_browser(tmp_path, request):
                     for i in (0, 1, 1)
                 ]))[1].tobytes()
                 leave()
-                assert scan(drawing(0, -2)) == ("DENIED", "confirm_face")
-                assert scan(group) == ("DENIED", "multiple_faces")
-                assert scan(drawing(0, 0)) == ("DENIED", "confirm_face")
-                expect(page.locator("#events tr")).to_have_count(2)
+                assert scan(drawing(0, -8)) == ("DENIED", "confirm_face")
+                assert scan(group) == ("GRANTED", "authorized")
+                page.locator("#filterReason").select_option("authorized")
+                page.get_by_role("button", name="Lọc", exact=True).click()
                 expect(page.locator("#events tr").first).to_contain_text("3. ")
+                page.locator('[data-page="faces"]').click()
+                expect(page.locator("#faceList li")).to_have_count(3)
+                assert scan(drawing(0, -6)) == ("DENIED", "block_active")
+                time.sleep(2.25)
+                client.acks.join()
+                assert scan(drawing(0, -4)) == ("GRANTED", "authorized")
+                assert scan(empty) == ("DENIED", "no_face")
+                expect(page.locator("#frameStatus")).to_contain_text("Dừng cấp block")
+                page.context.set_offline(True)
+                expect(page.locator("#network")).to_be_visible(timeout=8000)
+                page.context.set_offline(False)
+                expect(page.locator("#network")).to_be_hidden(timeout=8000)
+                expect(page.locator("#relayStatus")).to_contain_text("đã ngắt")
                 assert not errors
                 browser.close()
         finally:
