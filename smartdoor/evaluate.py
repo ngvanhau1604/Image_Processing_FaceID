@@ -33,7 +33,7 @@ def fit(samples):
     return max(choices)
 
 
-def calibrate(store, device, filename, apply):
+def calibrate(store, device, filename, apply, reuse_previous=False):
     digest = hashlib.sha256(filename.read_bytes()).hexdigest()
     with filename.open(encoding="utf-8-sig", newline="") as stream:
         labels = list(csv.DictReader(stream))
@@ -44,7 +44,8 @@ def calibrate(store, device, filename, apply):
         enrolled = {r[0] for r in db.execute(
             "SELECT DISTINCT code FROM people p JOIN templates t ON t.person=p.id WHERE consent=1 AND profile=?",
             (PROFILE,))}
-        if not db.execute("SELECT 1 FROM devices WHERE id=?", (device,)).fetchone():
+        device_row = db.execute("SELECT * FROM devices WHERE id=?", (device,)).fetchone()
+        if not device_row:
             raise ValueError("Không tìm thấy thiết bị")
         for label in labels:
             request = label["request"].strip()
@@ -71,8 +72,34 @@ def calibrate(store, device, filename, apply):
             samples.append(
                 (person[0] if person else None, event["candidate"], event["score"], event["runner_up"])
             )
-        right, threshold, margin = fit(samples)
-        missing = sorted(code for code in enrolled | {"UNKNOWN"} if len(sessions[code]) < 2)
+        recovery = None
+        if reuse_previous:
+            previous = json.loads(device_row["calibration"] or "{}")
+            threshold, margin = device_row["threshold"], device_row["margin"]
+            if (threshold is None or margin is None or device_row["profile"] != PROFILE
+                    or previous.get("profile") != PROFILE
+                    or previous.get("threshold") != threshold
+                    or previous.get("margin") != margin
+                    or not isinstance(previous.get("gallery_revision"), int)
+                    or previous["gallery_revision"] >= version):
+                raise ValueError("Không có hiệu chỉnh cũ hợp lệ để khôi phục")
+            if any(expected is None for expected, *_ in samples):
+                raise ValueError("Khôi phục một mình chỉ dùng khung người đã đăng ký")
+            right = sum(
+                candidate == expected and top >= threshold and top - second >= margin
+                for expected, candidate, top, second in samples
+            )
+            if right != len(samples):
+                raise ValueError("Khung người đã đăng ký chưa đạt ngưỡng cũ; cần hiệu chỉnh đầy đủ với UNKNOWN")
+            missing = sorted(code for code in enrolled if len(sessions[code]) < 2)
+            recovery = dict(
+                mode="reuse_previous_threshold",
+                reused_from_gallery_revision=previous["gallery_revision"],
+                previous_manifest_sha256=previous.get("manifest_sha256"),
+            )
+        else:
+            right, threshold, margin = fit(samples)
+            missing = sorted(code for code in enrolled | {"UNKNOWN"} if len(sessions[code]) < 2)
         report = dict(
             gallery_revision=version,
             known_profiles=len(enrolled),
@@ -85,17 +112,19 @@ def calibrate(store, device, filename, apply):
             known_correct=right,
             manifest_sha256=digest,
             calibration_sessions=sorted({r["session"] for r in labels}),
+            recovery=recovery,
             time=now_ms(),
         )
         if apply:
             if missing:
-                raise ValueError("Cần ít nhất hai phiên riêng cho từng hồ sơ và UNKNOWN: " + ", ".join(missing))
+                raise ValueError("Cần ít nhất hai phiên riêng cho từng hồ sơ"
+                                 + ("" if reuse_previous else " và UNKNOWN") + ": " + ", ".join(missing))
             backup(db, device, version)
             db.execute(
                 "UPDATE devices SET threshold=?,margin=?,profile=?,calibration=? WHERE id=?",
                 (threshold, margin, PROFILE, json.dumps(report), device),
             )
-            audit(db, "local_operator", "calibrate", device)
+            audit(db, "local_operator", "recover_calibration" if reuse_previous else "calibrate", device)
     return report
 
 
@@ -108,7 +137,8 @@ def backup(db, device, version):
 def change_calibration(store, device, restore):
     with store.transaction() as db:
         version = revision(db)
-        if not db.execute("SELECT 1 FROM devices WHERE id=?", (device,)).fetchone():
+        device_row = db.execute("SELECT * FROM devices WHERE id=?", (device,)).fetchone()
+        if not device_row:
             raise ValueError("Không tìm thấy thiết bị")
         values = (None, None, None, None)
         if restore:
@@ -291,6 +321,8 @@ def main():
     cal.add_argument("csv", type=Path)
     cal.add_argument("--device", required=True)
     cal.add_argument("--apply", action="store_true")
+    cal.add_argument("--reuse-previous-threshold", action="store_true",
+                     help="explicit recovery: keep last threshold/margin, verify owner frames only")
     for action in ("pause", "restore"):
         subs.add_parser(action).add_argument("--device", required=True)
     test = subs.add_parser("report")
@@ -303,7 +335,7 @@ def main():
     if args.cmd in ("pause", "restore"):
         report = change_calibration(store, args.device, args.cmd == "restore")
     elif args.cmd == "calibrate":
-        report = calibrate(store, args.device, args.csv, args.apply)
+        report = calibrate(store, args.device, args.csv, args.apply, args.reuse_previous_threshold)
     else:
         with args.csv.open(encoding="utf-8-sig", newline="") as stream:
             reader = csv.DictReader(stream)

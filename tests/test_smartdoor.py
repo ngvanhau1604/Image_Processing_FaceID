@@ -971,3 +971,41 @@ def test_signed_wait_survives_visual_loss_only(lab, loss):
     lab.stop(ticket)
     assert lab.scan(b"BC:return")[1] == "confirm_face"
     assert len(lab.admin("access/events?decision=GRANTED").json()) == 2
+
+
+def test_recover_calibration_alone_reuses_previous_threshold(lab, tmp_path):
+    lab.device = "door-kit"
+    person = lab.enroll()
+    lab.clear()
+    lab.admin(f"people/{person}/permission", "PUT", {"device": lab.device, "allowed": True})
+    a, b = lab.scan(b"sample"), lab.scan(b"stranger")
+    c, d = lab.scan(b"known-next"), lab.scan(b"stranger-next")
+    manifest = tmp_path / "labels.csv"
+    manifest.write_text(
+        "request,expected_code,session\n"
+        f"{a[2].request},A,visit1\n{b[2].request},UNKNOWN,visit1\n"
+        f"{c[2].request},A,visit2\n{d[2].request},UNKNOWN,visit2\n"
+    )
+    first = calibrate(lab.store, lab.device, manifest, True)
+    # Simulate re-enrollment under an old backend: gallery changes, calibration stale.
+    with lab.store.transaction() as db:
+        db.execute(
+            "INSERT INTO templates(person,profile,vector) SELECT person,profile,vector FROM templates LIMIT 1"
+        )
+    e, f = lab.scan(b"owner-alone-1"), lab.scan(b"owner-alone-2")
+    assert e[1] == f[1] == "calibration_required"
+    recovery = tmp_path / "labels-owner.csv"
+    recovery.write_text(
+        f"request,expected_code,session\n{e[2].request},A,alone1\n{f[2].request},A,alone2\n"
+    )
+    with pytest.raises(ValueError):
+        calibrate(lab.store, lab.device, recovery, True)
+    report = calibrate(lab.store, lab.device, recovery, True, reuse_previous=True)
+    assert report["threshold"] == first["threshold"] and report["margin"] == first["margin"]
+    assert report["recovery"]["reused_from_gallery_revision"] == first["gallery_revision"]
+    assert report["need_more_sessions"] == []
+    with lab.store.transaction(False) as db:
+        assert db.execute(
+            "SELECT COUNT(*) FROM audit WHERE action='recover_calibration'"
+        ).fetchone()[0] == 1
+    assert lab.scan(b"sample")[1] != "calibration_required"
