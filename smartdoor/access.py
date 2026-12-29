@@ -693,11 +693,18 @@ def _visit_rows(db, device=None, since=None, until=None, person=None):
             if e['person']: people[e['person']]={'id':e['person'],'name':e.get('name'),'code':e.get('code')}
             for f in e['faces']:
                 if f['person']: people[f['person']]={'id':f['person'],'name':f.get('name'),'code':f.get('code')}
-        visits.append({**rep,'outcome':outcome,'visit_start':items[0]['time'],'visit_end':items[-1]['time'],'frame_count':len(items),'people':list(people.values()),'manual':rep['reason']=='manual'})
+        reasons_all={e['reason'] for e in items}|{f['reason'] for e in items for f in e['faces']}
+        cause=('manual' if rep['reason']=='manual' else 'success' if outcome=='success' else
+               'unknown' if 'unknown' in reasons_all else 'permission' if 'permission_denied' in reasons_all else
+               'liveness' if 'liveness_retry' in reasons_all else 'technical' if any(e['decision']=='ERROR' for e in items) or reasons_all & {'awaiting_stop','pulse_overrun','ai_unavailable','calibration_required','processing_timeout'} else
+               'quality' if reasons_all & {'small','blurry','edge','dark','overexposed','low_detail','ambiguous','multiple_faces'} else 'waiting')
+        tailgating=bool(outcome=='success' and rep['reason']!='manual' and ('unknown' in reasons_all or 'permission_denied' in reasons_all))
+        visits.append({**rep,'outcome':outcome,'cause':cause,'tailgating':tailgating,'visit_start':items[0]['time'],'visit_end':items[-1]['time'],'frame_count':len(items),'people':list(people.values()),'manual':rep['reason']=='manual'})
         cur=None
     for e in rows:
         sig=signature(e)
-        if cur and (sig!=cur['sig'] or e['time']-cur['last']>4000 or cur.get('closed')): finish()
+        duplicate_grant=bool(cur and cur.get('closed') and e['decision']=='GRANTED' and sig==cur['sig'] and e['time']-cur['last']<=1000)
+        if cur and not duplicate_grant and (sig!=cur['sig'] or e['time']-cur['last']>4000 or cur.get('closed')): finish()
         if not cur: cur={'sig':sig,'items':[],'last':e['time'],'closed':False}
         cur['items'].append(e); cur['last']=e['time']
         if e['decision']=='GRANTED': cur['closed']=True
@@ -713,10 +720,14 @@ def visits(request: Request, actor=Depends(current_admin), device: str|None=None
     with request.app.state.store.transaction(False) as db:
         allv=_visit_rows(db,device,since,until,person)
         if q:
-            nq=_norm(q.strip())
-            matched=[v for v in allv if any(nq in _norm(p.get('name')) or nq in _norm(p.get('code')) for p in v['people'])]
-            # Exact-person search: if a person matches, never mix strangers.
-            allv=matched if matched else [v for v in allv if nq in _norm(v['reason'])]
+            nq=' '.join(_norm(q.strip()).split())
+            aliases={'nguoi la':'unknown','stranger':'unknown','unknown':'unknown','chua co quyen':'permission','permission':'permission','loi ky thuat':'technical','technical':'technical','mo thu':'manual','manual':'manual','thanh cong':'success'}
+            if nq in aliases:
+                allv=[v for v in allv if v.get('cause')==aliases[nq] or (aliases[nq]=='unknown' and v.get('tailgating'))]
+            else:
+                matched=[v for v in allv if any(nq in _norm(p.get('name')) or nq==_norm(p.get('code')) for p in v['people'])]
+                # Person search never falls back to reason text and never mixes stranger-only visits.
+                allv=matched
         counts={"all":len(allv),"success":sum(v['outcome']=='success' for v in allv),"failed":sum(v['outcome']=='failed' for v in allv)}
         opens={}
         manual_opens=0

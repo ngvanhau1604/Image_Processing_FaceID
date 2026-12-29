@@ -170,3 +170,9 @@ Bật chặn (chỉ sau khi đo đạt):
 
 ### Nguyên tắc giao diện người dùng đơn giản
 Bản đơn giản bỏ chọn thiết bị, mã người dùng, số mẫu, điểm số và chữ trạng thái kỹ thuật; khuôn mặt chỉ hiện Đủ/Cần bổ sung/Chưa có, quyền chỉ hiện Được vào/Chưa được vào, cửa tốt chỉ hiện chấm xanh, có vấn đề mới hiện nhãn ngắn. Mọi phần tử còn lại phải giúp người dùng quyết định hoặc hành động; chi tiết kỹ thuật chỉ ở bản đầy đủ (demo) theo nguyên tắc tối giản và tiết lộ dần thông tin. Thiết kế theo Nielsen Norman Group (trạng thái hệ thống, ngôn ngữ đời thường, tối giản) https://www.nngroup.com/articles/ten-usability-heuristics/ và WCAG 2.2 (tương phản, vùng chạm lớn; mục tiêu thiết kế 44px) https://www.w3.org/TR/WCAG22/ . Bản đầy đủ (demo) giữ quản lý thiết bị/kỹ thuật.
+
+
+## Nghiệp vụ web (rà soát 29/12/2026)
+- Nielsen Norman Group, 10 Usability Heuristics: https://www.nngroup.com/articles/ten-usability-heuristics/ — trạng thái hệ thống rõ, ngôn ngữ đời thường, phòng lỗi, nhận diện thay vì nhớ, tối giản.
+- WCAG 2.2: https://www.w3.org/TR/WCAG22/ — nhãn/lỗi rõ, focus nhìn thấy, mục tiêu bấm đủ lớn, không truyền đạt chỉ bằng màu.
+- Mẫu quản trị dữ liệu: lọc/tìm/sắp xếp/phân trang giữ ngữ cảnh, phân trang cuối danh sách, bấm tổng hợp theo người để xem chi tiết (drill-down), thao tác chính hiện rõ, lỗi có thử lại và không trắng trang.

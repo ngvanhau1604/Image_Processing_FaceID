@@ -27,7 +27,7 @@ const tabButtons=["all","failed","success"].map(c=>{const b=new El("button");b.d
 els.historyTabs._qsa=tabButtons;
 const body=new El("body");
 const calls=[];
-const people=[{id:1,name:"Hậu",code:"hau",consent:true,samples:10,devices:["door-kit"]}];
+const people=[{id:1,name:"Hậu",code:"hau",consent:true,samples:10,devices:["door-kit"]},{id:2,name:"Nhật",code:"nhat",consent:true,samples:10,devices:[]}];
 const devices=[{id:"webcam-demo",simulated:true,online:false,link:"offline",last_seen:1,camera_only:false,calibration_state:"current",liveness:{mode:"observe",threshold:0.9,ready:true},person:null},{id:"door-kit",simulated:false,online:true,link:"live",last_seen:Date.now(),camera_only:false,calibration_state:"current",liveness:{mode:"observe",threshold:0.9,ready:true},person:null}];
 let authed=false;
 async function fakeFetch(url,opts={}){
@@ -39,17 +39,20 @@ async function fakeFetch(url,opts={}){
   else if(url.endsWith("/people")) data=people;
   else if(url.includes("/devices/health")) data=devices;
   else if(url.includes("/access/visits")){ if(url.includes("q=loi")) return {ok:false,status:500,json:async()=>({detail:"loi"}),headers:{has:()=>false,get:()=>null}};
-    const cat=url.includes("category=failed")?"failed":url.includes("category=success")?"success":"all";
-    const all=[{id:2,time:Date.now(),visit_start:Date.now(),decision:"DENIED",reason:"unknown",outcome:"failed",people:[],faces:[{name:null,reason:"unknown"}]},{id:1,time:Date.now()-1000,visit_start:Date.now()-1000,decision:"GRANTED",reason:"authorized",execution:"stopped",outcome:"success",people:[{id:1,name:"Hậu",code:"hau"}],faces:[{name:"Hậu",reason:"authorized"}]}];
-    let rows=cat==="all"?all:all.filter(r=>r.outcome===cat);
-    if(url.includes("q=Hau")||url.includes("q=H%E1%BA%ADu")) rows=rows.filter(r=>r.people.length);
-    data={rows,total:rows.length,counts:{all:2,failed:1,success:1},opens_by_person:[{name:"Hậu",code:"hau",count:1}],manual_opens:0}; }
+    const u=new URL(url,"http://x"); const cat=u.searchParams.get("category")||"all"; const off=Number(u.searchParams.get("offset")||0); const q=u.searchParams.get("q")||""; const person=u.searchParams.get("person");
+    let all=Array.from({length:1300},(_,i)=>({id:1300-i,time:Date.now()-i*1000,visit_start:Date.now()-i*1000,decision:i%2?"DENIED":"GRANTED",reason:i%2?"unknown":"authorized",execution:"stopped",outcome:i%2?"failed":"success",cause:i%2?"unknown":"success",people:i%2?[]:[{id:1,name:"Hậu",code:"hau"}],faces:[{name:i%2?null:"Hậu",reason:i%2?"unknown":"authorized"}]}));
+    if(q==="nguoi la") all=all.filter(r=>r.cause==="unknown");
+    else if(q) all=all.filter(r=>r.people.length);
+    if(person) all=all.filter(r=>r.people.some(p=>String(p.id)===person));
+    const counts={all:all.length,failed:all.filter(r=>r.outcome==="failed").length,success:all.filter(r=>r.outcome==="success").length};
+    const filtered=cat==="all"?all:all.filter(r=>r.outcome===cat);
+    data={rows:filtered.slice(off,off+25),total:filtered.length,counts,opens_by_person:[{person:1,id:1,name:"Hậu",code:"hau",count:650}],manual_opens:1}; }
   else if(url.includes("enrollment-sessions")) data=[];
   return {ok:true,status:200,json:async()=>data,headers:{has:()=>false,get:()=>null}};
 }
 const sandbox={console,document:{body,hidden:false,getElementById:(id)=>els[id]||(els[id]=new El()),
   querySelector:(sel)=>{const m=sel.match(/data-page="([^"]+)"/); if(m) return navButtons.find(b=>b.dataset.page===m[1]); if(sel==="nav button") return navButtons[0]; return new El();},
-  querySelectorAll:(sel)=> sel==="nav button"?navButtons:[],
+  querySelectorAll:(sel)=> sel==="nav button"?[...navButtons,...tabButtons]:sel==="[data-page]"?navButtons:[],
   createElement:(tag)=>new El(tag)},
   localStorage:{getItem:()=>null,setItem(){}},fetch:fakeFetch,setInterval:()=>0,setTimeout,clearTimeout,
   performance,URLSearchParams,Option,confirm:()=>true,AbortSignal};
@@ -77,7 +80,7 @@ console.log("history hidden:", els.history.hidden, "events rows:", els.events.ch
 // filters/search/pagination/sort/error retry as ordinary user
 for(const b of tabButtons){ await b.onclick({preventDefault(){}}); await tick(); if(!els.events.children.length) throw new Error("blank history filter "+b.dataset.category); }
 els.historySearch.value="Hau"; await els.historyTools.onsubmit({preventDefault(){}}); await tick();
-if(els.events.children.length!==1) throw new Error("accent search failed");
+if(els.events.children.length!==25) throw new Error("accent search failed");
 await els.clearSearch.onclick({preventDefault(){}}); await tick();
 els.historySort.value="name"; await els.historySort.onchange({preventDefault(){}}); await tick();
 if(els.newest.disabled!==true) throw new Error("prev pagination not disabled at first page");
@@ -89,4 +92,17 @@ console.log("history filters/search/sort/pagination/retry ok", els.pageInfo.text
 if (!html.includes("Đăng nhập quản lý cửa") || html.includes("Đăng nhập quản trị")) throw new Error("login title not unified");
 if (html.includes('value="admin"')) throw new Error("admin prefill still present");
 if (html.includes('id="subtitle"')) throw new Error("subtitle still present");
+// large pagination bottom controls + drill-down + add-face primary action
+await tabButtons[0].onclick({preventDefault(){}}); await tick(); await els.lastPage.onclick({preventDefault(){}}); await tick();
+if(!els.pageInfo.textContent.includes("52/52")) throw new Error("last page failed "+els.pageInfo.textContent);
+els.jumpPage.value="3"; await els.goPage.onclick({preventDefault(){}}); await tick();
+if(!els.pageInfo.textContent.includes("3/52")) throw new Error("jump page failed");
+await els.firstPage.onclick({preventDefault(){}}); await tick();
+const card=els.opensCards.children[0]; if(!card||typeof card.onclick!=="function") throw new Error("person card not drill-down button");
+await card.onclick({preventDefault(){}}); await tick();
+if(els.activeFilter.hidden) throw new Error("active person filter not shown");
+if(html.indexOf('class="paging"')<html.indexOf('id="events"')) throw new Error("pagination not at bottom");
+if(!html.includes('</details>')) throw new Error("start face button hidden in details");
+if(js.includes("Chưa mở được")) throw new Error("ambiguous result text remains");
+console.log("large history/drilldown/pagination/add-face ok");
 console.log("HARNESS PASS");

@@ -10,7 +10,7 @@ ACCESS = (ROOT / "smartdoor/access.py").read_text(encoding="utf-8")
 def test_live_panel_has_dedicated_liveness_line():
     assert 'id="liveLiveness"' in INDEX
     assert 'livenessText(result.liveness_status, result.liveness_score, result.liveness_mode)' in APP
-    assert "app.js?v=history-visits-1" in INDEX  # bust cached pre-liveness script
+    assert "app.js?v=audit-fix-1" in INDEX  # bust cached pre-liveness script
 
 
 def test_history_face_cell_shows_liveness():
@@ -33,7 +33,7 @@ def test_simple_view_hides_device_management_and_shows_status_dot():
     assert 'id="doorStatus"' in INDEX
     css = pathlib.Path("smartdoor/web/style.css").read_text()
     assert "body.simple .bar" in css and "min-height:48px" in css
-    assert "setDoorStatus" in APP and "Cửa đang hoạt động tốt" in APP
+    assert "setDoorStatus" in APP and "Camera đang hoạt động" in APP
 
 def test_simple_history_opens_are_cards_not_confusing_line():
     assert 'id="opensCards"' in INDEX and "opensCards" in APP

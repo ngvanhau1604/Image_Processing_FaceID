@@ -220,3 +220,7 @@ body.simple #cancelSession:disabled{display:none}
 body.simple #users .check{font-weight:600}
 body.simple #people td:nth-child(3){font-weight:700}
 body.simple #historySearch{min-width:min(320px,100%)}
+#opensCards .personCard{background:#eef7f4;color:#142a35;border:1px solid #9fc6b8;border-radius:16px;padding:16px 20px;display:grid;gap:2px;min-width:170px;text-align:left}
+#opensCards .personCard:hover,#opensCards .personCard:focus-visible{outline:3px solid #ffb020;outline-offset:2px}
+#personError{color:#9b2839;font-weight:700}.paging{border-top:1px solid #dce4e3;padding-top:16px}
+body.simple #opensCards{display:flex} #opensCards{display:flex}

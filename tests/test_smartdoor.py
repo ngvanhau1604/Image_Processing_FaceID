@@ -1166,3 +1166,18 @@ def test_history_visits_group_frames_and_accent_search(lab):
     assert data["counts"]["success"] == 1 and data["counts"]["failed"] == 1
     found = lab.admin(f"access/visits?device={lab.device}&q=An").json()
     assert found["rows"] and all(any(p["name"] == "An" for p in r["people"]) for r in found["rows"])
+
+
+def test_audit_search_consent_duplicate_delete_suspend(lab):
+    person = lab.enroll()
+    lab.admin(f"people/{person}/permission", "PUT", {"device": lab.device, "allowed": True})
+    lab.clear(); lab.scan(b"first"); lab.scan(b"sample")
+    lab.clear(); lab.scan(b"stranger")
+    stranger = lab.admin(f"access/visits?device={lab.device}&q=nguoi%20la").json()
+    assert stranger["rows"] and all(r["cause"] == "unknown" for r in stranger["rows"])
+    assert lab.admin("people", "POST", {"code": "x1", "name": "X", "consent": False}).status_code == 422
+    assert lab.admin("people", "POST", {"code": "x2", "name": "An", "consent": True}).status_code == 409
+    assert lab.admin(f"people/{person}/suspend", "POST").status_code == 200
+    assert lab.admin("people").json()[0]["devices"] == []
+    assert lab.admin(f"people/{person}", "DELETE").status_code == 200
+    assert lab.admin("people").json() == []

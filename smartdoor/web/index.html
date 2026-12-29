@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Smart Door IoT · Quản lý khóa cửa</title>
     <link rel="stylesheet" href="/assets/style.css" />
-    <script src="/assets/app.js?v=history-visits-1" defer></script>
+    <script src="/assets/app.js?v=audit-fix-1" defer></script>
   </head>
   <body>
     <header>
@@ -39,7 +39,7 @@
           <label>Thiết bị đang quản lý<select id="device"></select></label
           ><span id="mode"></span><span id="connection"></span>
         </div>
-        <nav aria-label="Quản trị">
+        <nav id="mainNav" aria-label="Quản trị">
           <button data-page="users">Người dùng và quyền</button
           ><button data-page="faces">Camera và đăng ký khuôn mặt</button
           ><button data-page="hardware">Thiết bị</button
@@ -47,7 +47,7 @@
         </nav>
         <section id="users" class="panel">
           <h1 id="usersTitle">Người dùng và quyền</h1><p id="registerSteps">Bước 1: thêm người và xác nhận đồng ý. Bước 2: thêm khuôn mặt. Bước 3: cho phép vào cửa nhà bạn.</p>
-          <form id="personForm">
+          <form id="personForm" novalidate><p id="personError" role="alert"></p>
             <label
                id="codeLabel">Mã người dùng<input
                 id="code"
@@ -57,8 +57,7 @@
             /></label>
             <label>Họ tên<input id="name" required maxlength="100" /></label
             ><label class="check"
-              ><input type="checkbox" id="consent" /> Đã đồng ý thu mẫu khuôn
-              mặt</label
+              ><input type="checkbox" id="consent" /> Đã đồng ý thu mẫu khuôn mặt * (bắt buộc khi thêm người)</label
             >
             <button id="save">Thêm người dùng</button
             ><button id="cancelEdit" type="button" hidden>Hủy sửa</button>
@@ -88,7 +87,7 @@
               <p id="liveLiveness" role="status">Liveness: chưa có khung hình</p>
               <ol id="faceList"></ol>
               <p id="policy"></p>
-              <p id="relayStatus"></p>
+              <p id="doorStateText" role="status"></p><p id="relayStatus"></p>
               <p>Chỉ cần một người có quyền được xác nhận qua hai ảnh liên tiếp.</p>
             </div>
           </div>
@@ -112,8 +111,8 @@
                 min="5"
                 max="10"
                 required
-            /></label>
-            <button id="startSession">Bắt đầu thu mẫu</button
+            /></label></details>
+            <button id="startSession">Bắt đầu thu</button
             ><button id="cancelSession" type="button">Hủy phiên thu</button>
           </form>
           <p id="progress" role="status"></p>
@@ -145,11 +144,11 @@
             </select></label>
             <button>Tìm</button><button id="clearSearch" type="button">Xóa tìm</button><button id="pauseHistory" type="button" aria-pressed="false">Tạm dừng cập nhật</button>
           </form>
-          <nav id="historyTabs" aria-label="Danh mục lịch sử">
+          <div id="historyTabs" role="tablist" aria-label="Danh mục lịch sử">
             <button type="button" data-category="all">Chung</button>
             <button type="button" data-category="failed">Thất bại</button>
             <button type="button" data-category="success">Thành công</button>
-          </nav>
+          </div><p id="activeFilter" hidden></p>
           <p id="opensSummary" role="status"></p><div id="opensCards" aria-label="Số lần mở cửa của từng người"></div>
           <label class="check"><input id="detail" type="checkbox" /> Hiện từng khung hình</label>
           <form id="filters">
@@ -160,10 +159,6 @@
             <label>Đến trước<input type="datetime-local" id="until" /></label>
             <button>Lọc</button><button id="resetFilters" type="button">Xóa lọc</button>
           </form>
-          <div class="paging">
-            <button id="newest" type="button">Trang trước</button><button id="older" type="button">Trang sau</button><button id="retryHistory" type="button" hidden>Thử lại</button>
-            <span id="pageInfo" role="status"></span>
-          </div>
           <div class="scroll">
             <table>
               <thead>
@@ -178,6 +173,9 @@
               </thead>
               <tbody id="events"></tbody>
             </table>
+          </div>
+          <div class="paging" aria-label="Phân trang lịch sử">
+            <button id="firstPage" type="button">Trang đầu</button><button id="newest" type="button">Trang trước</button><span id="pageInfo" role="status"></span><button id="older" type="button">Trang sau</button><button id="lastPage" type="button">Trang cuối</button><label>Đến trang<input id="jumpPage" type="number" min="1" inputmode="numeric"></label><button id="goPage" type="button">Đi</button><button id="retryHistory" type="button" hidden>Thử lại</button>
           </div>
         </section>
       </div>

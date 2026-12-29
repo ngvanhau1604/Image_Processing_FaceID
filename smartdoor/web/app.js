@@ -8,7 +8,7 @@ let people = [],
   before = null,
   nextPage = null,
   historyVersion = 0, historyPaused = false, historyTotal = 0,
-  editing = null,
+  editing = null, personFilter = null, personFilterName = "", msgTimer = null,
   peopleSignature = "",
   version = 0;
 const reasons = {
@@ -89,6 +89,8 @@ el("viewToggle").onclick = () => applyView(!document.body.classList.contains("si
 applyView((() => { try { return localStorage.getItem("smartdoor-view") !== "full"; } catch { return true; } })());
 const msg = (text) => {
   el("message").textContent = text;
+  clearTimeout(msgTimer);
+  if (text) msgTimer = setTimeout(() => { el("message").textContent = ""; }, 8000);
 };
 function signedIn(active) {
   if (!active) {
@@ -195,7 +197,11 @@ function render() {
   const relayFault = ["awaiting_stop","pulse_overrun"].includes(device.guard);
   const calibFault = !device.simulated && device.calibration_state === "stale";
   setDoorStatus(relayFault ? "offline" : calibFault || device.link === "slow" ? "slow" : el("connection").dataset.state,
-    relayFault ? "Cửa cần kiểm tra — chưa mở thêm" : calibFault ? "Cửa cần kiểm tra khuôn mặt mẫu" : device.link === "live" ? "Cửa đang hoạt động tốt" : device.link === "slow" ? "Camera đang chậm" : "Camera mất kết nối");
+    relayFault ? "Cửa cần kiểm tra — chưa mở thêm" : calibFault ? "Cửa cần kiểm tra khuôn mặt mẫu" : device.link === "live" ? "Camera đang hoạt động" : device.link === "slow" ? "Camera đang chậm" : "Camera mất kết nối");
+  el("doorStateText").textContent = relayFault ? "Khóa: cần kiểm tra, chưa mở thêm." :
+    device.guard === "pulse_active" || device.guard === "block_active" ? "Khóa: đang mở trong chu kỳ 4 giây." :
+    device.guard === "cooldown" ? "Khóa: đang đóng, nghỉ " + Math.ceil((device.rest_ms||0)/1000) + " giây." :
+    device.manual_pending ? "Khóa: đã nhận yêu cầu mở thử 4 giây." : "Khóa: đang đóng.";
   el("mode").textContent = device.simulated ? "Giả lập" : !device.online ? "ESP32 · chưa rõ đầu ra"
     : device.camera_only ? "Chỉ camera · relay tắt" : "ESP32 · chế độ relay";
   el("mode").dataset.bench = String(!device.simulated && device.online && !device.camera_only);
@@ -232,7 +238,7 @@ function render() {
   el("startSession").disabled = Boolean(device.person) || !el("subject").value;
   el("cancelSession").disabled = !device.person;
   el("recoverCalibration").hidden = device.simulated || device.calibration_state !== "stale";
-  el("manual").disabled = !device.online || Boolean(device.person || device.guard || device.manual_pending || device.camera_only);
+  el("manual").textContent = "Mở thử 4 giây"; el("manual").disabled = !device.online || Boolean(device.person || device.guard || device.manual_pending || device.camera_only); el("manual").title = el("manual").disabled ? "Chưa mở thử được: kiểm tra camera, phiên thu, chu kỳ nghỉ hoặc chế độ relay." : "Mở khóa 4 giây, sau đó nghỉ ít nhất 6 giây.";
   el("samples").hidden = !device.person;
   el("samples").max = device.target || 5;
   el("samples").value = device.collected;
@@ -247,6 +253,7 @@ function render() {
         " · còn " + Math.ceil(device.session_ms/1000) + " giây"
     : isSimple() ? "" : "Chưa có phiên thu đang chạy";
   selectOptions(el("filterPerson"), [["", "Tất cả"], ...people.map(p => [p.id, p.name + " · " + p.code])]);
+  if (el("subject").value && el("subject").dataset.loaded !== el("subject").value) { el("subject").dataset.loaded = el("subject").value; loadSessions().catch(()=>{}); }
   const signature = JSON.stringify([device.id, people]);
   if (signature === peopleSignature) return;
   peopleSignature = signature;
@@ -275,7 +282,7 @@ function render() {
       el("cancelEdit").hidden = false;
       el("name").focus();
     });
-    if (p.consent && isSimple()) button(ops, "Thêm khuôn mặt", () => { el("subject").value=p.id; document.querySelector('[data-page="faces"]').click(); msg("Bấm Bắt đầu thu để thêm khuôn mặt cho " + p.name + "."); });
+    if (p.consent) button(ops, "Thêm khuôn mặt", async () => { el("subject").value=p.id; document.querySelector('[data-page="faces"]').click(); msg("Bấm Bắt đầu thu để thêm khuôn mặt cho " + p.name + "."); await loadSessions(); el("startSession").focus(); });
     if (p.consent)
       button(ops, isSimple() ? (allowed ? "Không cho vào" : "Cho vào") : (allowed ? "Thu hồi" : "Cấp quyền"), async () => {
         await api("people/" + p.id + "/permission", "PUT", {
@@ -285,6 +292,8 @@ function render() {
         msg(isSimple() ? (allowed ? p.name + " sẽ không vào được nữa." : p.name + " đã được vào cửa.") : (allowed ? "Đã thu hồi quyền của " : "Đã cấp quyền cho ") + p.name + " trên " + deviceName(device) + ".");
         await refresh();
       });
+    if (allowed) button(ops, "Tạm khóa", async () => { if (!confirm("Tạm khóa quyền vào của " + p.name + "? Mẫu khuôn mặt vẫn được giữ.")) return; await api("people/" + p.id + "/suspend", "POST"); msg("Đã tạm khóa quyền vào của " + p.name + "."); await refresh(); });
+    button(ops, "Xóa người", async () => { if (!confirm("Xóa hẳn " + p.name + ", mẫu khuôn mặt và quyền vào? Lịch sử cũ sẽ không còn tên người này.")) return; await api("people/" + p.id, "DELETE"); msg("Đã xóa " + p.name + "."); await refresh(); });
   }
 }
 
@@ -347,13 +356,14 @@ async function loadHistory() {
   const seq = ++historyVersion;
   const device = devices.find(d => d.id === el("device").value);
   if (!device || el("history").hidden || el("workspace").hidden) return;
-  el("pageInfo").textContent = "Đang tải lịch sử…";
+  el("historyUpdated").textContent = "Đang tải lịch sử…";
   el("retryHistory").hidden = true;
   const params = new URLSearchParams({ device: device.id, limit: 25, category: historyCategory,
     sort: el("historySort").value, offset: historyOffset });
-  for (const k of ["person","since","until"]) if (filters[k]) params.set(k, filters[k]);
+  for (const k of ["since","until"]) if (filters[k]) params.set(k, filters[k]); if (personFilter) params.set("person", personFilter); else if (filters.person) params.set("person", filters.person);
   const query = el("historySearch").value.trim();
   if (query) params.set("q", query);
+  try { localStorage.setItem("smartdoor-history", JSON.stringify({category:historyCategory,offset:historyOffset,q:query,sort:el("historySort").value,person:personFilter,personName:personFilterName})); } catch {}
   let data;
   try { data = await api("access/visits?" + params); }
   catch (e) {
@@ -366,8 +376,8 @@ async function loadHistory() {
   const rows = data.rows || [];
   historyTotal = data.total || 0;
   nextPage = historyOffset + rows.length < historyTotal ? historyOffset + 25 : null;
-  el("older").disabled = !nextPage;
-  el("newest").disabled = historyOffset === 0;
+  el("older").disabled = !nextPage; el("lastPage").disabled = !nextPage;
+  el("newest").disabled = historyOffset === 0; el("firstPage").disabled = historyOffset === 0;
   const pages = Math.max(1, Math.ceil(historyTotal / 25));
   const page = Math.min(pages, historyOffset / 25 + 1);
   el("pageInfo").textContent = historyTotal
@@ -377,17 +387,22 @@ async function loadHistory() {
     "Cập nhật lúc " + new Date().toLocaleTimeString("vi-VN");
   const labels = { all: "Chung", failed: "Thất bại", success: "Thành công" };
   for (const b of el("historyTabs").querySelectorAll("button")) {
-    b.textContent = labels[b.dataset.category] + " (" + (data.counts?.[b.dataset.category] ?? 0) + ")";
+    b.textContent = isSimple() ? labels[b.dataset.category] : labels[b.dataset.category] + " (" + (data.counts?.[b.dataset.category] ?? 0) + ")";
     b.setAttribute("aria-pressed", String(b.dataset.category === historyCategory)); b.disabled=false;
   }
   const opens=(data.opens_by_person||[]).map(o=>o.name+": "+o.count+" lượt").join(" · ");
   el("opensSummary").textContent="Tổng lượt mở cửa: "+(opens||"chưa có")+(data.manual_opens?" · Mở thử thủ công: "+data.manual_opens+" lượt":"")+".";
-  el("opensCards").replaceChildren(...(data.opens_by_person||[]).map(o=>{const c=document.createElement("article");const n=document.createElement("strong");n.textContent=o.name;const s=document.createElement("span");s.textContent=o.count+" lần mở cửa";c.append(n,s);return c;}));
+  const cards=(data.opens_by_person||[]).map(o=>{const c=document.createElement("button");c.type="button";c.className="personCard";c.setAttribute("aria-label","Xem lịch sử của "+o.name);const n=document.createElement("strong");n.textContent=o.name;const s=document.createElement("span");s.textContent=o.count+" lần mở cửa · bấm để xem lịch sử";c.append(n,s);c.onclick=action(async()=>{personFilter=o.person||o.id;personFilterName=o.name;historyCategory="all";await firstPage();});return c;});
+  if(data.manual_opens){const c=document.createElement("article");const n=document.createElement("strong");n.textContent="Mở thử thủ công";const s=document.createElement("span");s.textContent=data.manual_opens+" lần";c.append(n,s);cards.push(c);}
+  el("opensCards").replaceChildren(...cards);
+  el("activeFilter").hidden=!personFilter;
+  if(personFilter){el("activeFilter").textContent="Đang xem lịch sử của "+personFilterName+". ";const b=document.createElement("button");b.type="button";b.textContent="Bỏ lọc người";b.onclick=action(async()=>{personFilter=null;personFilterName="";await firstPage();});el("activeFilter").append(b);}
   el("events").replaceChildren();
-  if(!rows.length){const r=cells(el("events"),["","",query?"Không tìm thấy người này trong lịch sử":"Chưa có lượt nào trong mục này","","",""]);r.cells[2].colSpan=4;}
+  if(!rows.length){const r=cells(el("events"),["","",query||personFilter?"Không có lượt nào khớp bộ lọc này":"Chưa có lượt nào trong mục này","","",""]);r.cells[2].colSpan=4;}
   for(const e of rows){
     const who=e.people?.map(x=>x.name).join(", ");
-    const text=e.manual?"Mở thử thủ công":e.outcome==="success"?"Đã mở cửa"+(who?" cho "+who:""):e.reason==="unknown"||e.faces?.some(f=>f.reason==="unknown")?"Người lạ — không mở":e.reason==="permission_denied"?(who||"Người này")+" chưa được vào — không mở":e.decision==="ERROR"?"Cửa gặp trục trặc — không mở":"Chưa mở được";
+    const causeText={unknown:"Người lạ — không mở",permission:(who||"Người này")+" chưa được vào — không mở",technical:"Cửa gặp trục trặc kỹ thuật — không mở",liveness:"Chưa chắc người thật — không mở",quality:"Ảnh chưa đủ rõ — không mở",waiting:"Đang chờ xác thực — chưa mở",manual:"Mở thử thủ công",success:"Đã mở cửa"+(who?" cho "+who:"")};
+    const text=(causeText[e.cause]||causeText[e.outcome==="success"?"success":"waiting"])+(e.tailgating?" · Cảnh báo: có người lạ/chưa có quyền đi kèm":"");
     const row=cells(el("events"),[new Date(e.visit_start||e.time).toLocaleString("vi-VN"),deviceName(device),text,e.outcome==="success"?"Thành công":"Thất bại",reasons[e.reason]||e.reason,relayText(e)]);
     if(!isSimple()){const d=document.createElement("details");d.className="technical";const hd=document.createElement("summary");hd.textContent="Chi tiết kỹ thuật";const bd=document.createElement("div");bd.textContent="#"+e.id+" · "+(e.frame_count||1)+" khung hình\n"+historyText(e);d.append(hd,bd);row.cells[2].append(d);}
   }
@@ -426,8 +441,11 @@ el("resetFilters").onclick = action(() => {
   return firstPage();
 });
 el("newest").onclick = action(() => { historyOffset = Math.max(0, historyOffset - 25); return loadHistory(); });
+el("firstPage").onclick = action(() => { historyOffset = 0; return loadHistory(); });
+el("lastPage").onclick = action(() => { historyOffset = Math.max(0, (Math.ceil(historyTotal/25)-1)*25); return loadHistory(); });
+el("goPage").onclick = action(() => { const pages=Math.max(1,Math.ceil(historyTotal/25)); const page=Math.min(pages,Math.max(1,Number(el("jumpPage").value)||1)); historyOffset=(page-1)*25; return loadHistory(); });
 el("retryHistory").onclick = action(loadHistory);
-el("clearSearch").onclick = action(() => { el("historySearch").value=""; return firstPage(); });
+el("clearSearch").onclick = action(() => { el("historySearch").value=""; personFilter=null; personFilterName=""; return firstPage(); });
 el("pauseHistory").onclick = () => { historyPaused=!historyPaused; el("pauseHistory").textContent=historyPaused?"Tiếp tục cập nhật":"Tạm dừng cập nhật"; el("pauseHistory").setAttribute("aria-pressed",String(historyPaused)); el("historyUpdated").textContent=historyPaused?"Đã tạm dừng cập nhật để bạn đọc.":""; if(!historyPaused) loadHistory().catch(()=>{}); };
 el("older").onclick = action(() => {
   if (!nextPage) return;
@@ -658,6 +676,9 @@ el("logout").onclick = action(async () => {
   msg("");
 });
 el("personForm").onsubmit = action(async () => {
+  el("personError").textContent = "";
+  if (!el("name").value.trim()) { el("personError").textContent = "Hãy nhập họ tên."; el("name").focus(); return; }
+  if (!editing && !el("consent").checked) { el("personError").textContent = "Cần xác nhận người này đã đồng ý thu mẫu khuôn mặt."; el("consent").focus(); return; }
   const person = {
     code: el("code").value || ("nguoi-" + Date.now().toString(36)),
     name: el("name").value,
@@ -740,16 +761,16 @@ el("manual").onclick = action(async () => {
   msg("Đã yêu cầu mở thử. Xem xác nhận trong lịch sử.");
   el("manual").disabled = true;
 });
-for (const b of document.querySelectorAll("nav button"))
+for (const b of document.querySelectorAll("[data-page]"))
   b.onclick = () => {
-    for (const n of document.querySelectorAll("nav button")) {
+    for (const n of document.querySelectorAll("[data-page]")) {
       el(n.dataset.page).hidden = n !== b;
       n.setAttribute("aria-current", n === b ? "page" : "false");
     }
-    clearPreview();
+    clearPreview(); msg("");
     if (b.dataset.page === "history") loadHistory().catch(e => msg(e.message));
   };
-document.querySelector("nav button").click();
+document.querySelector("[data-page]").click();
 let refreshing = false;
 async function poll() {
   if (refreshing || document.hidden) return;
@@ -758,6 +779,7 @@ async function poll() {
     if (el("network").hidden && !el("workspace").hidden) msg(e.message);
   } finally { refreshing = false; }
 }
+try { const saved=JSON.parse(localStorage.getItem("smartdoor-history")||"null"); if(saved){historyCategory=saved.category||"all";historyOffset=saved.offset||0;el("historySearch").value=saved.q||"";el("historySort").value=saved.sort||"time_desc";personFilter=saved.person||null;personFilterName=saved.personName||"";} } catch {}
 poll(); loadSessions().catch(()=>{});
 setInterval(() => {
   if (!el("workspace").hidden || !el("network").hidden) poll();
