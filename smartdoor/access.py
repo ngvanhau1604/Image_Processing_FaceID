@@ -13,7 +13,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel
 from .admin import change, current_admin
-from .enrollment import collect, expire
+from .enrollment import collect, expire, progress as enrollment_progress
 from .feedback import Feedback
 from .protocol import (
     BENCH_REST, SIM_REST, PULSE, VERIFY, DEVICE, HEX, WINDOW, Ticket, response_text,
@@ -517,6 +517,7 @@ def verify_frame(request, body, state):
                 liveness_mode=getattr(getattr(state, "liveness", None), "mode", None),
                 wait_ms=result.remaining_ms, waiting=sorted(result.waiting), admitted=sorted(result.admitted), camera_only=disabled,
                 decision=result.status, enrolling=session is not None, request=ticket.request,
+                enroll_progress=enrollment_progress(db,ticket.device) if session else None,
             )
             request.app.state.preview[ticket.device] = (now_ms(), body, obs.boxes, summary)
         else:
@@ -611,7 +612,7 @@ def health(request: Request, actor=Depends(current_admin)):
     with request.app.state.store.transaction(False) as db:
         rows = db.execute(
             """SELECT d.id,d.simulated,d.last_seen,d.profile,d.threshold,d.margin,d.calibration,
-            d.manual_until,e.person,e.target,e.expires,
+            d.manual_until,e.person,e.target,e.expires,e.label AS enroll_label,e.mode AS enroll_mode,e.started_at,
             (SELECT COUNT(*) FROM drafts WHERE device=e.device) AS collected,
             d.boot FROM devices d LEFT JOIN enrollments e ON e.device=d.id AND e.expires>?
             ORDER BY simulated DESC""", (now_ms(),),
@@ -635,6 +636,8 @@ def health(request: Request, actor=Depends(current_admin)):
             result.append(dict(
                 id=device, simulated=row["simulated"], last_seen=row["last_seen"], profile=row["profile"],
                 person=row["person"], target=row["target"], collected=row["collected"],
+                enroll_label=row["enroll_label"], enroll_mode=row["enroll_mode"],
+                enroll_progress=enrollment_progress(db,device) if row["person"] else None,
                 session_ms=max(0, (row["expires"] or 0) - now),
                 grant_time=last["time"] if last else None, execution=last["execution"] if last else None,
                 pulse_ms=last["pulse_ms"] if last else None, guard=interlock(db, row, now),

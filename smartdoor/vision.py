@@ -48,6 +48,21 @@ class Observation(Probe):
     count: int = 0
     scale_vector: bytes | None = None
     liveness: object | None = None  # smartdoor.liveness.LivenessResult when checked
+    pose: dict | None = None
+
+
+def pose_from_row(row):
+    """Relative pose proxies from YuNet landmarks; no image retained."""
+    try:
+        m=np.asarray(row[4:14],dtype=float).reshape(5,2); eye=m[1]-m[0]
+        dist=max(float(np.linalg.norm(eye)),1.0)
+        from math import atan2,degrees
+        roll=degrees(atan2(eye[1],eye[0]))
+        yaw=float((m[2,0]-(m[0,0]+m[1,0])/2)/dist)
+        pitch=float((m[2,1]-(m[0,1]+m[1,1])/2)/dist)
+        return {"roll":roll,"yaw":yaw,"pitch":pitch,"side":float(min(row[2:4])),"score":float(row[14]) if len(row)>14 else 0}
+    except Exception:
+        return None
 
 
 class Vision:
@@ -163,7 +178,7 @@ class Vision:
                 if (stream == "door-kit" and not enrolling and native.vector is not None
                         and rows[0].angle == 0 and rows[0].side >= 150 and self.alignment == "landmarks"):
                     extra = self._near_probe(frame, rows[0], timings)
-                return Observation(native.reason, native.vector, boxes, probes, 1, extra, live)
+                return Observation(native.reason, native.vector, boxes, probes, 1, extra, live, pose_from_row(rows[0].row))
             except (ValueError, OSError, cv2.error):
                 return Observation("ai_unavailable")
 
@@ -270,7 +285,8 @@ def build_gallery(db, cache, key):
     gallery = {}
     for row in db.execute(
         """SELECT t.person,t.vector FROM templates t JOIN people p ON t.person=p.id
-                             WHERE p.consent=1 AND t.profile=?""",
+           LEFT JOIN enrollment_sessions s ON s.id=t.session
+           WHERE p.consent=1 AND t.profile=? AND (t.session IS NULL OR s.active=1)""",
         (PROFILE,),
     ):
         gallery.setdefault(row[0], []).append(np.frombuffer(row[1], dtype="<f4"))

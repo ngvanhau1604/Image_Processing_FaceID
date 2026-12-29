@@ -189,8 +189,13 @@ function render() {
   el("samples").hidden = !device.person;
   el("samples").max = device.target || 5;
   el("samples").value = device.collected;
+  const ep=device.enroll_progress;
+  const checklist=el("binChecklist"); checklist.replaceChildren();
+  if(device.person&&ep){for(const b of ["frontal","turn_left","turn_right","tilt_left","tilt_right","up","down"]){const li=document.createElement("li");li.textContent=(ep.bins.includes(b)?"✓ ":"○ ")+({frontal:"Chính diện",turn_left:"Quay trái",turn_right:"Quay phải",tilt_left:"Nghiêng trái",tilt_right:"Nghiêng phải",up:"Ngửa nhẹ",down:"Cúi nhẹ"})[b];checklist.append(li);}}
   el("progress").textContent = device.person
-    ? "Đang thu mẫu cho " + (people.find(p => p.id === device.person)?.name || "") + " · " + device.collected + "/" + device.target + " · còn " + Math.ceil(device.session_ms/1000) + " giây"
+    ? "Đang thu mẫu cho " + (people.find(p => p.id === device.person)?.name || "") + " · " + device.collected + "/" + device.target +
+      (ep ? " · góc đã đạt " + ep.bins.length + "/7 · " + ep.instruction : "") +
+      " · còn " + Math.ceil(device.session_ms/1000) + " giây"
     : "Chưa có phiên thu đang chạy";
   selectOptions(el("filterPerson"), [["", "Tất cả"], ...people.map(p => [p.id, p.name + " · " + p.code])]);
   const signature = JSON.stringify([device.id, people]);
@@ -586,10 +591,32 @@ el("enrollForm").onsubmit = action(async () => {
     device: el("device").value,
     person: Number(el("subject").value),
     samples: Number(el("count").value),
+    label: el("enrollLabel").value,
+    mode: el("enrollMode").value,
   });
-  msg("Đã mở phiên thu mẫu.");
-  await refresh();
+  msg("Đã mở phiên thu mẫu. Làm theo hướng dẫn góc trên màn hình.");
+  await refresh(); await loadSessions();
 });
+const binNames={frontal:"Chính diện",turn_left:"Quay trái",turn_right:"Quay phải",tilt_left:"Nghiêng trái",tilt_right:"Nghiêng phải",up:"Ngửa nhẹ",down:"Cúi nhẹ"};
+const labelNames={thuong:"Thường",kinh:"Có kính","khong-kinh":"Không kính","sang-yeu":"Ánh sáng yếu",xa:"Khoảng cách xa",khac:"Khác"};
+async function loadSessions(){
+  const person=el("subject").value, box=el("sessionList");
+  if(!person){box.textContent="Chưa chọn người.";return;}
+  try{
+    const rows=await api("people/"+person+"/enrollment-sessions");
+    box.replaceChildren();
+    if(!rows.length){box.textContent="Chưa có phiên mẫu. Thu 1 phiên là dùng được.";return;}
+    for(const s of rows){
+      const line=document.createElement("p");
+      let bins=[]; try{bins=JSON.parse(s.bins||"[]")}catch{}
+      line.textContent=new Date(s.created_at).toLocaleString("vi-VN")+" · "+(labelNames[s.label]||s.label)+" · "+s.sample_count+" mẫu · "+(s.active?"Đang dùng":"Lưu trữ")+(bins.length?" · góc: "+bins.map(b=>binNames[b]||b).join(", "):"");
+      if(!s.active){const b=document.createElement("button");b.textContent="Kích hoạt lại";b.onclick=action(async()=>{await api("enrollment-sessions/"+s.id+"/reactivate","POST");msg("Đã kích hoạt lại phiên mẫu.");await loadSessions();await refresh();});line.append(" ",b);}
+      const d=document.createElement("button");d.textContent="Xóa phiên";d.onclick=action(async()=>{if(!confirm("Xóa hẳn phiên mẫu này?"))return;await api("enrollment-sessions/"+s.id,"DELETE");msg("Đã xóa phiên mẫu.");await loadSessions();await refresh();});line.append(" ",d);
+      box.append(line);
+    }
+  }catch(e){box.textContent=e.message;}
+}
+el("subject").onchange=()=>loadSessions();
 el("cancelSession").onclick = action(async () => {
   await api("enrollments/" + el("device").value, "DELETE");
   msg("Đã hủy phiên thu.");
@@ -620,7 +647,7 @@ async function poll() {
     if (el("network").hidden && !el("workspace").hidden) msg(e.message);
   } finally { refreshing = false; }
 }
-poll();
+poll(); loadSessions().catch(()=>{});
 setInterval(() => {
   if (!el("workspace").hidden || !el("network").hidden) poll();
 }, 2000);

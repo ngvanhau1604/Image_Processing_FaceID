@@ -41,3 +41,6 @@ Tần số/thời lượng trên là thiết kế mặt người dùng; ChatGPT 
 
 ## Việc ChatGPT cần làm với tài liệu này
 Triển khai trải nghiệm trên vào hệ thống, cùng với toàn bộ yêu cầu P0/P1 trong prompt khắc phục sau kiểm thử thực tế (bản kiểm thử 6fa2319, commit dở dang a7d3487). Cách triển khai kỹ thuật do ChatGPT quyết toàn bộ. Cập nhật scripts/preview_buzzer.py để nghe trước bộ tín hiệu. Kiểm thử thực tế: người lần đầu nghe phân biệt được các ý chính, đếm ngược đủ nhịp, còi sắp đóng nghe rõ, khóa LY-03 không nóng bất thường ở chu kỳ mở 4 giây/nghỉ 6 giây.
+
+## Bổ sung: thu mẫu nhiều phiên
+Người dùng thu một phiên là dùng được. Có thể thu thêm phiên có kính/không kính; hệ thống tự dùng tối đa 3 phiên gần nhất và hướng dẫn từng góc còn thiếu bằng chữ rõ ràng trên web, còi chỉ báo đã nhận mẫu/hoàn tất.

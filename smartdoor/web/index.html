@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Smart Door IoT · Quản lý khóa cửa</title>
     <link rel="stylesheet" href="/assets/style.css" />
-    <script src="/assets/app.js?v=liveness-ui-1" defer></script>
+    <script src="/assets/app.js?v=enroll-sessions-1" defer></script>
   </head>
   <body>
     <header>
@@ -92,15 +92,21 @@
           </div>
           <h1>Đăng ký khuôn mặt</h1>
           <p>
-            Khi thu mẫu, chỉ để người đăng ký trong ảnh. Bộ cũ chỉ được thay khi đủ mẫu mới. Chỉ hồ sơ đã đồng ý mới có thể đăng ký. Dùng chính OV3660. Nhìn thẳng, quay nhẹ trái rồi phải khoảng 15°, sau đó nghiêng đầu từng bên. Giữ cả hai mắt trong khung, đổi tư thế sau tiếng nhận mẫu. Nếu chọn thêm mẫu, đổi nhẹ khoảng cách và ánh sáng. Relay giữ tắt trong khi thu mẫu. Thu lại cho người đã có mẫu và đang hiệu chỉnh tốt sẽ giữ nguyên hiệu chỉnh; thu lần đầu hoặc khi hiệu chỉnh đã cũ thì phải hiệu chỉnh lại trước khi mở tự động, xem trạng thái ở tab Thiết bị.
+            Mỗi lần thu tạo một phiên mẫu mới, không xóa phiên cũ. Hệ thống dùng tối đa 3 phiên gần nhất của mỗi người; phiên cũ hơn được lưu trữ. Người mới chỉ cần 1 phiên là dùng được. Chọn nhãn có kính/không kính để thu thêm điều kiện. Chế độ hướng dẫn tự lọc khung theo góc còn thiếu, mục tiêu khoảng 10 giây và tự gia hạn khi chưa đủ. Relay giữ tắt trong khi thu mẫu. Thu thêm cho người đã có mẫu và đang hiệu chỉnh tốt sẽ dùng được ngay; thu lần đầu hoặc khi hiệu chỉnh đã cũ thì phải hiệu chỉnh lại trước khi mở tự động.
           </p>
           <form id="enrollForm">
             <label>Người tham gia<select id="subject" required></select></label
+            ><label>Điều kiện<select id="enrollLabel">
+                <option value="thuong">Thường</option><option value="kinh">Có kính</option>
+                <option value="khong-kinh">Không kính</option><option value="sang-yeu">Ánh sáng yếu</option>
+                <option value="xa">Khoảng cách xa</option><option value="khac">Khác</option></select></label
+            ><label>Chế độ<select id="enrollMode">
+                <option value="guided">Hướng dẫn theo góc</option><option value="manual">Thủ công</option></select></label
             ><label
               >Số mẫu<input
                 id="count"
                 type="number"
-                value="5"
+                value="10"
                 min="5"
                 max="10"
                 required
@@ -111,6 +117,9 @@
           <p id="progress" role="status"></p>
           <progress id="samples" aria-label="Mẫu đã thu" hidden></progress>
           <p id="feedback" aria-live="polite"></p>
+          <ul id="binChecklist" aria-label="Checklist góc thu mẫu"></ul>
+          <h2>Phiên mẫu của người đang chọn</h2>
+          <div id="sessionList">Chưa tải danh sách phiên.</div>
         </section>
         <section id="hardware" class="panel" hidden>
           <h1>Thiết bị</h1>

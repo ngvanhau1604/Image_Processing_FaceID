@@ -143,3 +143,21 @@ Bật chặn (chỉ sau khi đo đạt):
 ~~~
 
 Ở chế độ chặn, khung `spoof/uncertain` bị từ chối bằng lý do `liveness_retry` và còi nhắc chỉnh tư thế; khung tiếp theo luôn được chấm lại nên một lần điểm thấp không khóa cứng người thật ngoài cửa. Lượt chờ đã xác thực không bị xét lại khi mất dấu. Nếu mô hình không khả dụng ở chế độ chặn, hệ thống **mở theo nhận diện như cũ (fail-open)** kèm cảnh báo log và trạng thái trên web, vì đây là mô hình trình diễn ưu tiên thân thiện: thiếu mô hình không được khóa chủ nhà ngoài cửa; đổi lại, khi đó ảnh giả không bị chặn và trạng thái `unavailable` phải được xử lý ngay. Đổi ngưỡng bằng biến môi trường `SMARTDOOR_LIVENESS_THRESHOLD` (0,5–1) trước khi chạy, tắt hẳn bằng `-LivenessMode off`.
+
+## Thu mẫu nhiều phiên có hướng dẫn
+
+- Mỗi lần thu tạo một **phiên mẫu** mới, không xóa phiên cũ. Nhận diện dùng tối đa **3 phiên đang dùng gần nhất** của mỗi người; phiên cũ hơn chuyển sang lưu trữ, có thể kích hoạt lại hoặc xóa trên web.
+- Người mới chỉ cần **1 phiên** là dùng được; không bắt buộc thu đủ 3 phiên. Thu thêm phiên Có kính/Không kính/Ánh sáng yếu/Khoảng cách xa để bổ sung điều kiện.
+- Chế độ **Hướng dẫn theo góc** tự lọc khung real-time theo 7 góc: chính diện, quay trái, quay phải, nghiêng trái, nghiêng phải, ngửa nhẹ, cúi nhẹ. Mục tiêu khoảng 10 giây; chưa đủ góc thì tiếp tục hướng dẫn trong thời hạn phiên, không lưu bộ mẫu thiếu chính diện hoặc thiếu một phía quay. Hoàn tất khi đủ 10 mẫu và ít nhất 5/7 góc gồm chính diện + quay hai phía.
+- Thu thêm cho người đã có mẫu khi hiệu chỉnh đang tốt sẽ giữ hiệu chỉnh và dùng được ngay. Thu lần đầu hoặc hiệu chỉnh đã cũ vẫn cần hiệu chỉnh có hướng dẫn.
+- Không lưu ảnh ứng viên; chỉ lưu vector mẫu và metadata phiên (nhãn, góc đã phủ, thời gian).
+- **Đường lui:** bản ổn định trước nâng cấp là nhánh `stable-2026-12-29-liveness`. Nếu bản mới có lỗi, dừng backend, chuyển mã về nhánh đó và chạy lại RelayBench. Dữ liệu phiên mới nằm trong bảng riêng; bản cũ bỏ qua bảng này nhưng chỉ dùng mẫu gắn phiên nếu quay lui cần kiểm tra lại trên bản sao DB trước khi dùng thật.
+
+### Checklist nghiệm thu bảo vệ
+1. Thu phiên Có kính theo hướng dẫn, ghi thời gian và số góc đạt.
+2. Đứng chính diện khoảng 50 cm, mở ngay không hiệu chỉnh terminal.
+3. Thu phiên Không kính, kiểm tra mở cả đeo kính và tháo kính.
+4. Quay mặt khoảng 15° hai phía, ghi tỉ lệ mở.
+5. Người lạ thật không mở; ảnh/video điện thoại ghi liveness spoof ở observe.
+6. Thu tới phiên thứ tư, kiểm tra phiên cũ vào lưu trữ và danh sách web đúng.
+7. Kiểm tra độ ổn định 15 phút đối chiếu mốc trước.

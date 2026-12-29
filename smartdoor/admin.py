@@ -127,7 +127,7 @@ def update_person(person: int, payload: Person, request: Request, actor=Depends(
             request.app.state.gallery.clear()
             request.app.state.continuity.clear()
             request.app.state.preview.clear()
-            for table in ("permissions", "templates", "enrollments"):
+            for table in ("permissions", "templates", "enrollment_sessions", "enrollments"):
                 db.execute(f"DELETE FROM {table} WHERE person=?", (person,))
         audit(db, actor, "update_person" if payload.consent else "withdraw_consent", person)
     return {"id": person}

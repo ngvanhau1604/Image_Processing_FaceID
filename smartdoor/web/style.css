@@ -169,3 +169,7 @@ td button {
 #feedback:not(:empty) { padding: 10px 14px; background: #eff6fa; border-radius: 8px; }
 #preview[hidden] + div { grid-column: 1 / -1; }
 @media (max-width: 520px) { header span { display: none; } }
+
+#binChecklist{display:flex;flex-wrap:wrap;gap:.4rem 1rem;padding-left:1.2rem}
+#sessionList p{overflow-wrap:anywhere}
+@media(max-width:640px){#enrollForm{display:grid;gap:.6rem}}

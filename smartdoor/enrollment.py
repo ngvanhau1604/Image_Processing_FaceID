@@ -8,10 +8,16 @@ from .storage import audit, now_ms
 from .vision import PROFILE, calibration_state, rank_many, revision
 
 
+LABELS={"thuong","kinh","khong-kinh","sang-yeu","xa","khac"}
+BINS=("frontal","turn_left","turn_right","tilt_left","tilt_right","up","down")
+BIN_TEXT={"frontal":"Nhìn thẳng vào camera","turn_left":"Quay nhẹ sang trái","turn_right":"Quay nhẹ sang phải","tilt_left":"Nghiêng đầu sang trái","tilt_right":"Nghiêng đầu sang phải","up":"Ngửa mặt lên một chút","down":"Cúi mặt xuống một chút"}
+
 class Enrollment(BaseModel):
     device: str
     person: int
     samples: int = Field(default=5, ge=5, le=10)
+    label: str = "thuong"
+    mode: str = "manual"
 
 
 def expire(db, now):
@@ -34,9 +40,11 @@ def start(payload: Enrollment, request: Request, actor=Depends(current_admin)):
             "SELECT 1 FROM enrollments WHERE device=? OR person=?", (payload.device, payload.person)
         ).fetchone():
             raise HTTPException(409, "Thiết bị hoặc người này đang có phiên thu mẫu")
+        if payload.label not in LABELS or payload.mode not in ("guided","manual"):
+            raise HTTPException(422, "Nhãn hoặc chế độ thu mẫu không hợp lệ")
         db.execute(
-            "INSERT INTO enrollments VALUES(?,?,?,?)",
-            (payload.device, payload.person, now_ms() + 180_000, payload.samples),
+            "INSERT INTO enrollments(device,person,expires,target,label,mode,started_at) VALUES(?,?,?,?,?,?,?)",
+            (payload.device, payload.person, now_ms() + 180_000, payload.samples, payload.label, payload.mode, now_ms()),
         )
         db.execute(
             "UPDATE devices SET empty_since=NULL,manual_until=NULL WHERE id=?", (payload.device,)
@@ -46,7 +54,7 @@ def start(payload: Enrollment, request: Request, actor=Depends(current_admin)):
         request.app.state.continuity.pop(payload.device, None)
         request.app.state.preview.pop(payload.device, None)
         audit(db, actor, "start_enrollment", f"{payload.person}/{payload.device}")
-    return {"target": payload.samples}
+    return {"target": payload.samples, "label": payload.label, "mode": payload.mode, "bins": list(BINS)}
 
 
 @router.delete("/enrollments/{device}")
@@ -101,6 +109,79 @@ def sample_issue(db, session, blob):
     return None
 
 
+def pose_bin(pose):
+    if not pose: return "frontal"
+    roll,yaw,pitch=pose.get("roll",0),pose.get("yaw",0),pose.get("pitch",0)
+    if yaw <= -0.18: return "turn_left"
+    if yaw >= 0.18: return "turn_right"
+    if roll <= -10: return "tilt_left"
+    if roll >= 10: return "tilt_right"
+    if pitch <= 0.32: return "up"
+    if pitch >= 0.62: return "down"
+    return "frontal"
+
+def progress(db, device):
+    rows=db.execute("SELECT bin,COUNT(*) FROM drafts WHERE device=? GROUP BY bin",(device,)).fetchall()
+    bins=sorted({r[0] for r in rows if r[0] in BINS})
+    missing=[b for b in BINS if b not in bins]
+    return {"bins":bins,"missing":missing,"next":missing[0] if missing else None,
+            "instruction":BIN_TEXT[missing[0]] if missing else "Đã đủ góc, giữ yên để bổ sung mẫu",
+            "ready":len(bins)>=5 and {"frontal","turn_left","turn_right"} <= set(bins)}
+
+def _apply_transfer(db, device, person, row):
+    metadata=json.loads(row["calibration"] or "{}")
+    metadata["transferred_from_revision"]=metadata.get("gallery_revision")
+    metadata["gallery_revision"]=revision(db); metadata["transferred_at"]=now_ms()
+    db.execute("UPDATE devices SET calibration=? WHERE id=?",(json.dumps(metadata),device))
+    audit(db,device,"transfer_calibration",person)
+
+def _archive_excess(db, person):
+    archived=[]
+    while True:
+        active=db.execute("SELECT * FROM enrollment_sessions WHERE person=? AND active=1 ORDER BY created_at,id",(person,)).fetchall()
+        if len(active)<=3: break
+        counts={}
+        for x in active: counts[x["label"]]=counts.get(x["label"],0)+1
+        victim=next((x for x in active if counts[x["label"]]>1), active[0])
+        db.execute("UPDATE enrollment_sessions SET active=0 WHERE id=?",(victim["id"],)); archived.append(victim["id"])
+    return archived
+
+@router.get("/people/{person}/enrollment-sessions")
+def list_sessions(person:int, request:Request, actor=Depends(current_admin)):
+    with request.app.state.store.transaction(False) as db:
+        return [dict(r) for r in db.execute("SELECT * FROM enrollment_sessions WHERE person=? ORDER BY created_at DESC,id DESC",(person,))]
+
+def _preserve_calibration(db, person):
+    # Active-set changes alter gallery meaning; bump revision and transfer
+    # currently-valid calibrations when the person still has active samples.
+    own=db.execute("SELECT COUNT(*) FROM templates t LEFT JOIN enrollment_sessions s ON s.id=t.session WHERE t.person=? AND (t.session IS NULL OR s.active=1)",(person,)).fetchone()[0]
+    before=revision(db)
+    devices=db.execute("SELECT * FROM devices WHERE simulated=0").fetchall()
+    valid=[d for d in devices if own and calibration_state(d,before)=="current"]
+    db.execute("UPDATE gallery_state SET revision=revision+1 WHERE id=1")
+    for d in valid: _apply_transfer(db,d["id"],person,d)
+
+@router.post("/enrollment-sessions/{sid}/reactivate")
+def reactivate(sid:int, request:Request, actor=Depends(current_admin)):
+    with change(request) as db:
+        row=db.execute("SELECT * FROM enrollment_sessions WHERE id=?",(sid,)).fetchone()
+        if not row: raise HTTPException(404,"Không tìm thấy phiên mẫu")
+        db.execute("UPDATE enrollment_sessions SET active=1,created_at=? WHERE id=?",(now_ms(),sid))
+        archived=_archive_excess(db,row["person"]); _preserve_calibration(db,row["person"]); audit(db,actor,"reactivate_enrollment_session",sid)
+        request.app.state.gallery.clear()
+    return {"ok":True,"archived":archived}
+
+@router.delete("/enrollment-sessions/{sid}")
+def delete_session(sid:int, request:Request, actor=Depends(current_admin)):
+    with change(request) as db:
+        row=db.execute("SELECT * FROM enrollment_sessions WHERE id=?",(sid,)).fetchone()
+        if not row: raise HTTPException(404,"Không tìm thấy phiên mẫu")
+        db.execute("DELETE FROM templates WHERE session=?",(sid,))
+        db.execute("DELETE FROM enrollment_sessions WHERE id=?",(sid,))
+        _preserve_calibration(db,row["person"])
+        audit(db,actor,"delete_enrollment_session",sid); request.app.state.gallery.clear()
+    return {"ok":True}
+
 def collect(db, session, observation, jpeg):
     if observation.count > 1 or observation.reason == "multiple_faces":
         return "multiple_faces"
@@ -110,47 +191,31 @@ def collect(db, session, observation, jpeg):
     issue = sample_issue(db, session, observation.vector)
     if issue:
         return issue
-    result = db.execute(
-        "INSERT OR IGNORE INTO drafts(device,fingerprint,profile,vector) VALUES(?,?,?,?)",
-        (device, sha256(jpeg).hexdigest(), PROFILE, observation.vector),
-    )
-    if not result.rowcount:
-        return "duplicate_sample"
-    count = db.execute("SELECT COUNT(*) FROM drafts WHERE device=?", (device,)).fetchone()[0]
-    if count < session["target"]:
+    guided = (session["mode"] if "mode" in session.keys() else "manual") == "guided"
+    b = pose_bin(getattr(observation,"pose",None)) if guided else None
+    quality = float((getattr(observation,"pose",None) or {}).get("score",0))
+    existing = db.execute("SELECT id,quality FROM drafts WHERE device=? AND bin=?",(device,b)).fetchone() if guided and b else None
+    count = db.execute("SELECT COUNT(*) FROM drafts WHERE device=?",(device,)).fetchone()[0]
+    if existing and count >= session["target"]:
+        if quality <= existing["quality"]: return "duplicate_sample"
+        db.execute("DELETE FROM drafts WHERE id=?",(existing["id"],)); count-=1
+    result=db.execute("INSERT OR IGNORE INTO drafts(device,fingerprint,profile,vector,bin,quality) VALUES(?,?,?,?,?,?)",
+        (device,sha256(jpeg).hexdigest(),PROFILE,observation.vector,b,quality))
+    if not result.rowcount: return "duplicate_sample"
+    count=db.execute("SELECT COUNT(*) FROM drafts WHERE device=?",(device,)).fetchone()[0]
+    prog=progress(db,device)
+    if count < session["target"] or (guided and not prog["ready"]):
         return "sample_collected"
-    # Re-enrolling the same person must not silently break recognition:
-    # every new sample already passed the own-template consistency gate in
-    # sample_issue(), so a currently-valid calibration (threshold/margin
-    # unchanged) transfers to the new gallery revision. First-time
-    # enrollment, or a device whose calibration is already stale/missing,
-    # still requires the guided recalibration before automatic opening.
-    device_row = db.execute("SELECT * FROM devices WHERE id=?", (device,)).fetchone()
-    own_templates = db.execute(
-        "SELECT COUNT(*) FROM templates WHERE person=? AND profile=?",
-        (session["person"], PROFILE),
-    ).fetchone()[0]
-    transfer = (
-        own_templates > 0
-        and device_row is not None
-        and not device_row["simulated"]
-        and calibration_state(device_row, revision(db)) == "current"
-    )
-    db.execute("DELETE FROM templates WHERE person=?", (session["person"],))
-    db.execute(
-        "INSERT INTO templates(person,profile,vector) SELECT ?,profile,vector FROM drafts WHERE device=?",
-        (session["person"], device),
-    )
-    if transfer:
-        metadata = json.loads(device_row["calibration"] or "{}")
-        metadata["transferred_from_revision"] = metadata.get("gallery_revision")
-        metadata["gallery_revision"] = revision(db)
-        metadata["transferred_at"] = now_ms()
-        db.execute(
-            "UPDATE devices SET calibration=? WHERE id=?",
-            (json.dumps(metadata), device),
-        )
-        audit(db, device, "transfer_calibration", session["person"])
-    audit(db, device, "finish_enrollment", session["person"])
-    db.execute("DELETE FROM enrollments WHERE device=?", (device,))
+    device_row=db.execute("SELECT * FROM devices WHERE id=?",(device,)).fetchone()
+    own=db.execute("SELECT COUNT(*) FROM templates t LEFT JOIN enrollment_sessions s ON s.id=t.session WHERE t.person=? AND t.profile=? AND (t.session IS NULL OR s.active=1)",(session["person"],PROFILE)).fetchone()[0]
+    transfer=bool(own and device_row is not None and not device_row["simulated"] and calibration_state(device_row,revision(db))=="current")
+    label=session["label"] if "label" in session.keys() else "thuong"
+    mode=session["mode"] if "mode" in session.keys() else "manual"
+    sid=db.execute("INSERT INTO enrollment_sessions(person,created_at,label,profile,sample_count,active,source,bins,mode) VALUES(?,?,?,?,?,1,'web',?,?)",
+        (session["person"],now_ms(),label,PROFILE,count,json.dumps(prog["bins"]),mode)).lastrowid
+    db.execute("INSERT INTO templates(person,profile,vector,session) SELECT ?,profile,vector,? FROM drafts WHERE device=?",(session["person"],sid,device))
+    archived=_archive_excess(db,session["person"])
+    if transfer: _apply_transfer(db,device,session["person"],device_row)
+    audit(db,device,"finish_enrollment",f"{session['person']}/session:{sid}/archived:{archived}")
+    db.execute("DELETE FROM enrollments WHERE device=?",(device,))
     return "enrollment_complete"

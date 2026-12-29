@@ -9,7 +9,7 @@ ACCESS = (ROOT / "smartdoor/access.py").read_text(encoding="utf-8")
 def test_live_panel_has_dedicated_liveness_line():
     assert 'id="liveLiveness"' in INDEX
     assert 'livenessText(result.liveness_status, result.liveness_score, result.liveness_mode)' in APP
-    assert "app.js?v=liveness-ui-1" in INDEX  # bust cached pre-liveness script
+    assert "app.js?v=enroll-sessions-1" in INDEX  # bust cached pre-liveness script
 
 
 def test_history_face_cell_shows_liveness():
