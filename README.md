@@ -34,7 +34,7 @@ flowchart TD
 - **Nhận dạng** dùng OpenCV trên CPU. YuNet phát hiện mặt và các điểm mốc. Hệ thống loại ảnh kém chất lượng, căn chỉnh, trích vector 128 chiều bằng SFace rồi so độ tương đồng cosine với mẫu đã đăng ký. Điểm cao nhất phải đạt ngưỡng và cách đủ xa ứng viên thứ hai.
 - **Xác thực tự động** cần cùng một người có quyền trong hai JPEG mới liên tiếp cách nhau tối đa 4 giây, cùng phiên thiết bị. Không phụ thuộc thứ tự người đứng. Thiết bị thật phải được hiệu chỉnh trước.
 - **Nhiều mặt** được kiểm tra riêng, tối đa 8 mặt đầu do YuNet phát hiện. Một người đạt yêu cầu là đủ, kể cả khi có người lạ, chưa có quyền hoặc ảnh mặt bên cạnh bị mờ. Đăng ký mẫu vẫn chỉ nhận một người.
-- **Chu kỳ mở** gồm xung 4 giây và nghỉ ít nhất 6 giây. ESP32 chặn tự mở lặp cho người vừa được phục vụ. [Xem giao thức](docs/SMART_DOOR_PROTOCOL.md).
+- **Chu kỳ mở** gồm xung 4 giây và nghỉ ít nhất 6 giây. Người đứng lại hoặc quay lại được xác thực cho chu kỳ tiếp theo, không giới hạn số lượt. [Xem giao thức](docs/SMART_DOOR_PROTOCOL.md).
 - **Mở thử** là lệnh riêng của quản trị viên, có ghi nhật ký. ACK cho biết thiết bị báo đã điều khiển đầu ra. Muốn xác nhận chốt dịch chuyển phải quan sát trực tiếp.
 
 ## Dùng tại cửa, không cần màn hình

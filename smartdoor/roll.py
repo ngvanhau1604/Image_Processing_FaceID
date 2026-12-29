@@ -88,8 +88,7 @@ def detect(detector, frame, enrolling, search=None, thorough=False):
         if thorough or step == 0 or (faces and search.empty):
             angles = RESCUE
         elif not faces and search.empty >= 2:
-            # One extra orientation while idle. Held and enrolling always scan
-            # all views, so this cannot shorten the served-person latch.
+            # One extra orientation while idle.
             angles = (RESCUE[step % len(RESCUE)],)
         elif faces:
             # Spread discovery work across frames. A recovered angle runs again immediately.

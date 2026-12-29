@@ -76,7 +76,7 @@ Firmware door-kit xoay ảnh OV3660 180 độ tại cảm biến (đảo cả ha
 
 Giữ GPIO21 kích HIGH trên bộ Hậu, xoay OV3660 180° tại cảm biến. Firmware dùng lại kết nối HTTPS, bỏ ảnh đệm cũ trước khi chụp, tiếp tục quét trong xung và gửi ACK ngắt sau khi timer chạy. Lệnh là 4.000 ms. Timer đặt sớm 10 ms để dự phòng độ trễ xử lý. Cần đo trên chân và tải thực, ACK không xác nhận vị trí chốt.
 
-Chỉ thử lặp trên relay giả lập. Đầu ra thật có thêm khoảng nghỉ tối thiểu 6 giây và một xung mỗi lượt. Không suy ra chu kỳ an toàn của LY-03 từ khoảng nghỉ này. Khóa [12 V, 0,35 A do Nshop mô tả](https://nshopvn.com/product/khoa-chot-dien-tu-ly-03-12vdc-tiet-kiem-nang-luong/) có điều kiện nhiệt độ. [Một biến thể cùng tên](https://www.mantech.co.za/Datasheets/Products/ly-03-190204a.pdf) lại ghi 0,8 A. Cần đúng tài liệu của khóa đang cầm và xác minh chu kỳ, nhiệt độ trước khi cân nhắc thay đổi chế độ.
+Dùng tải giả để thử lặp. Xác thực mới cho phép mở lại sau ít nhất 6 giây nghỉ, kể cả cùng người. Không suy ra chu kỳ an toàn của LY-03 từ khoảng nghỉ này. Khóa [12 V, 0,35 A do Nshop mô tả](https://nshopvn.com/product/khoa-chot-dien-tu-ly-03-12vdc-tiet-kiem-nang-luong/) có điều kiện nhiệt độ. [Một biến thể cùng tên](https://www.mantech.co.za/Datasheets/Products/ly-03-190204a.pdf) lại ghi 0,8 A. Cần đúng tài liệu của khóa đang cầm và xác minh chu kỳ, nhiệt độ trước khi cân nhắc thay đổi chế độ.
 
 Giữ nguồn 12 V ngắt và tháo relay khi nạp. Thử camera trước, sau đó relay không tải. Kiểm tra lúc khởi động và reset không tự kích, người có quyền đứng cùng người lạ chỉ tạo một xung, dừng backend giữa xung vẫn tự ngắt. Nếu xung quá 4 giây, kích bất thường hoặc thiếu xác nhận, dừng thử và kiểm tra log. Không thử nối tiếp các block trên khóa thật.
 
@@ -109,7 +109,7 @@ Không báo từ chối theo từng ảnh. Ưu tiên người có quyền trong 
 
 **Cấu hình sau khi xác minh.** Trong bản sao riêng của hồ sơ camera ngoài Git, thêm đối tượng `buzzer` với `gpio` đã đối chiếu, `source` ghi căn cứ, `mode` là `pwm` cho còi đa cao độ và `verified_pwm_driver` bằng true sau khi xác minh mạch kích mức HIGH. Khi chuẩn bị firmware mới thêm cờ `--enable-verified-buzzer` vào lệnh `smartdoor.hardware prepare`. Không lấy GPIO giả trong kiểm thử để đấu dây. Không có cờ sẽ tắt đầu ra. Chế độ dự phòng `on_off` yêu cầu `verified_on_off_driver` riêng, chỉ phân biệt nhịp. Script LAN giữ cấu hình còi riêng và sao chép cả buzzer.h. PWM dùng LEDC timer 3, kênh 7. Camera dùng timer 0, kênh 0.
 
-**Kiểm tra trên bàn.** Ngắt nguồn khóa và tháo relay khi nạp. Kiểm tra chế độ camera, ảnh xoay, âm sẵn sàng, các mẫu đăng ký và mất kết nối trước. Sau đó thử relay không tải. Đối chiếu tiếng mở với GPIO, ACK và thời gian xung. Thử A+B cùng có quyền, sau đó thêm C khi đang nghỉ. A và B không được tự kích lại. Nếu C rời đi hoặc bị thu hồi quyền trước khi hết nghỉ thì không cấp lệnh mới. Nếu C ở lại, phải có ảnh mới hợp lệ sau thời gian nghỉ. Chưa dùng khóa LY-03 cho bài thử lặp.
+**Kiểm tra trên bàn.** Ngắt nguồn khóa và tháo relay khi nạp. Kiểm tra chế độ camera, ảnh xoay, âm sẵn sàng, các mẫu đăng ký và mất kết nối trước. Sau đó thử relay không tải. Đối chiếu tiếng mở với GPIO, ACK và thời gian xung. Thử A+B cùng có quyền, sau đó thêm C khi đang nghỉ. A và B có thể được xác thực lại trong lúc nghỉ. Mất dấu sau khi nhận lượt vẫn giữ lượt. Thu hồi quyền của tất cả người chờ phải ngăn lệnh tiếp theo. Chưa dùng khóa LY-03 cho bài thử lặp.
 
 ## Kiểm tra bản cập nhật
 

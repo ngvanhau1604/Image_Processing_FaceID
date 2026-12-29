@@ -93,7 +93,7 @@ class Feedback:
             return "none", 600
 
         self.absent = None
-        if reason in ("single_pulse", "block_active", "awaiting_stop", "duplicate_frame", "camera_only"):
+        if reason in ("pulse_active", "awaiting_stop", "duplicate_frame", "camera_only"):
             return "none", 350
         permitted = any(f.reason == "permitted" for f in faces)
         kind = "denied" if faces and all(f.reason in ("unknown", "permission_denied") for f in faces) else "retry"

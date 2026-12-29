@@ -21,7 +21,7 @@ from ai_pipeline.detection import (
 from ai_pipeline.gallery import CompiledGallery
 from ai_pipeline.quality import MIN_FACE_SIZE, assess_face_quality_v2
 
-from .roll import Search, detect
+from .roll import Detection, Search, detect, same_face
 
 log = logging.getLogger(__name__)
 
@@ -46,6 +46,7 @@ class Observation(Probe):
     boxes: tuple = ()
     probes: tuple[Probe, ...] = ()
     count: int = 0
+    scale_vector: bytes | None = None
 
 
 class Vision:
@@ -148,9 +149,35 @@ class Vision:
                 )
                 if len(faces) > 1:
                     return Observation("multiple_faces", boxes=boxes, probes=probes, count=len(faces))
-                return Observation(probes[0].reason, probes[0].vector, boxes, probes, 1)
+                native = probes[0]
+                extra = None
+                if (stream == "door-kit" and not enrolling and native.vector is not None
+                        and rows[0].angle == 0 and rows[0].side >= 150 and self.alignment == "landmarks"):
+                    extra = self._near_probe(frame, rows[0], timings)
+                return Observation(native.reason, native.vector, boxes, probes, 1, extra)
             except (ValueError, OSError, cv2.error):
                 return Observation("ai_unavailable")
+
+    def _near_probe(self, frame, face, timings):
+        """Re-estimate landmarks at the scale of typical enrollment faces."""
+        try:
+            ratio = 110 / face.side
+            small = cv2.resize(frame, None, fx=ratio, fy=ratio, interpolation=cv2.INTER_AREA)
+            rows = self.detector.landmark_rows(small)
+            if len(rows) != 1:
+                return None
+            row = np.asarray(rows[0], dtype=np.float32)
+            mapped = row.copy()
+            mapped[:14] /= ratio
+            if not same_face(face, Detection(mapped, min(mapped[2:4]))):
+                return None
+            shift = np.linalg.norm((mapped[4:14] - face.row[4:14]).reshape(5, 2), axis=1).max()
+            log.debug("near landmark_shift=%.3f", shift / face.side)
+            if shift > 0.12 * face.side:
+                return None
+            return self._probe(small, row, timings).vector
+        except (ValueError, OSError, cv2.error):
+            return None
 
     def _probe(self, frame, row, timings, corners=None):
         try:

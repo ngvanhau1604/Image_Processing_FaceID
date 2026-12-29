@@ -22,6 +22,7 @@ const reasons = {
   wait_until_clear: "Lượt cũ đã kết thúc",
   no_authorized: "Không có người nào đủ điều kiện",
   duplicate_frame: "Ảnh trùng · chờ ảnh mới",
+  pulse_active: "Đầu ra đang trong chu kỳ mở 4 giây",
   block_active: "Đã cấp block 4 giây · không cộng thêm thời gian",
   cooldown: "Đang nghỉ giữa hai xung",
   single_pulse: "Nhóm vừa mở đã được phục vụ · vẫn nhận người mới",
@@ -153,7 +154,7 @@ function render() {
   el("mode").dataset.bench = String(!device.simulated && device.online && !device.camera_only);
   if (el("preview").hidden || !device.simulated) el("policy").textContent = device.simulated
     ? "Giả lập · duy trì theo block 4 giây khi có xác thực mới."
-    : "ESP32 · một xung mỗi lượt. Chưa bật lặp cho LY-03.";
+    : "ESP32 · Mở 4 giây, nghỉ ít nhất 6 giây. Có thể mở lại sau xác thực mới.";
   el("hardwareState").textContent =
     deviceName(device) + " · " + el("connection").textContent;
   el("calibration").textContent = device.simulated
@@ -238,7 +239,7 @@ function historyText(e) {
   if (wait) lines.unshift(wait + "\nẢnh lúc cấp lệnh");
   return lines.join("\n");
 }
-const blockReasons = ["authorized", "block_active", "cooldown", "confirm_face"];
+const blockReasons = ["authorized", "pulse_active", "cooldown", "confirm_face"];
 function historyGroups(rows) {
   const groups = [];
   const detail = el("detail").checked || Object.keys(filters).length;
@@ -368,7 +369,10 @@ function visit(result, age) {
     if (result.reason === "permission_denied") {
       heldUntil = now + 2400;
       banner(names(result.faces.map(f => f.person)) + " · Không có quyền", "deny");
-    } else if (permitted) banner(permitted + " · " + (reasons[result.reason] || result.reason));
+    } else if (permitted) {
+      heldUntil = now + 1400;
+      banner("Vừa nhận diện · " + permitted + " · " + (reasons[result.reason] || result.reason));
+    }
     else if (result.reason === "no_face") banner("Chờ lượt truy cập");
     else if (repeats >= 2) {
       heldUntil = now + 1600;
@@ -420,7 +424,7 @@ function drawFaces(ctx, boxes, result) {
   if (current?.simulated) {
     el("policy").textContent = result.enrolling ? "Tạm dừng mở khóa khi đăng ký mẫu." :
       stopped ? "Không gia hạn. Block đã cấp sẽ tự kết thúc." :
-      result.reason === "authorized" || result.reason === "block_active" || result.reason === "cooldown"
+      result.reason === "authorized" || result.reason === "pulse_active" || result.reason === "cooldown"
         ? "Giả lập · duy trì theo block 4 giây, nghỉ ít nhất 6 giây giữa các block."
         : "Giả lập · chờ xác thực mới.";
   }

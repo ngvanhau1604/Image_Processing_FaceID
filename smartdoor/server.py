@@ -20,7 +20,6 @@ def create_app(folder=None):
         app.state.started_at = now_ms()
         with app.state.store.transaction() as db:
             db.execute("UPDATE devices SET manual_until=NULL, empty_since=NULL")
-            db.execute("UPDATE served SET absent_since=NULL WHERE absent_since IS NOT NULL")
         # The shared OpenCV networks already serialize inference. ACK/admin never take this lock.
         app.state.verify_lock = Lock()
         app.state.gallery = {}

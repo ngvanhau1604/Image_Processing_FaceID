@@ -7,6 +7,7 @@ from collections import defaultdict
 from time import monotonic
 from hashlib import sha256
 import sqlite3
+import numpy as np
 from dataclasses import dataclass
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import PlainTextResponse
@@ -78,7 +79,7 @@ def keep_visit(state, db, device, ticket, result, continuous, session, disabled,
         state.visits[name] = Visit(last["id"], people, version,
                                   prior.until if prior else monotonic()+(left+CONFIRM_WINDOW_MS)/1000)
         return Decision("DENIED", "cooldown", min(people), waiting=people, remaining_ms=left)
-    if guard in (None, "single_pulse") and not left:
+    if guard is None and not left:
         # Fresh signed exchange, including if the latest camera frame lost the face.
         return Decision("GRANTED", "authorized_wait", min(people), admitted=people)
     return result
@@ -191,6 +192,19 @@ def recognize(db, device, obs, cache, version):
     ranks = rank_many(db, [p.vector for p in probes if p.vector is not None], cache)
     calibrated = calibration_state(device, version) in ("current", "legacy")
     threshold, margin = (device["threshold"], device["margin"]) if calibrated else (0.45, 0.06)
+    # A second alignment must independently pass both calibrated checks.
+    # It cannot change identity, rescue ambiguity or supply a second frame.
+    if calibrated and len(probes) == 1 and ranks and obs.scale_vector is not None:
+        first = ranks[0]
+        if (first.person_id is not None and threshold - 0.10 <= first.score < threshold
+                and first.score - first.second_score >= margin):
+            alt = rank_many(db, [obs.scale_vector], cache)[0]
+            a, b = (np.frombuffer(v, dtype="<f4") for v in (probes[0].vector, obs.scale_vector))
+            agreement = float(a @ b / (np.linalg.norm(a) * np.linalg.norm(b)))
+            log.debug("near native=%.3f alternate=%.3f agreement=%.3f", first.score, alt.score, agreement)
+            if (alt.person_id == first.person_id and alt.score >= threshold
+                    and alt.score - alt.second_score >= margin and agreement >= max(0.8, threshold)):
+                ranks = [alt]
     results = []
     permitted = set()
     if ranks:
@@ -212,7 +226,7 @@ def recognize(db, device, obs, cache, version):
         else:
             allowed = rank.person_id in permitted
             results.append(FaceResult("permitted" if allowed else "permission_denied", rank.person_id))
-    # Calibration consumes only a single-face frame's raw ranking.
+    # Calibration consumes only a single-face frame's selected ranking.
     scores = {}
     if len(probes) == 1 and ranks:
         rank = ranks[0]
@@ -239,7 +253,7 @@ def interlock(db, device, now):
     rest = SIM_REST if device["simulated"] else BENCH_REST
     age = now - last["time"]
     if age < PULSE:
-        return "block_active"
+        return "pulse_active"
     if last["execution"] != "stopped":
         # No blind retry after a lost ACK. A different boot still observes the
         # maximum command lifetime, pulse and off time of the previous boot.
@@ -249,51 +263,7 @@ def interlock(db, device, now):
         return "pulse_overrun"
     if rest_remaining(last, device, now):
         return "cooldown"
-    if not device["simulated"] and device["held"]:
-        return "single_pulse"
     return None
-
-
-def served_people(db, device, obs, faces, guard, same_boot, now):
-    """Hold everyone admitted together. A new visitor may enter after the shared rest."""
-    name = device["id"]
-    served = dict(db.execute("SELECT person,absent_since FROM served WHERE device=?", (name,)))
-    had_served = bool(served)
-    known = {f.person for f in faces if f.person is not None}
-    reliable = obs.reason == "no_face" or (
-        faces and len(faces) >= obs.count and all(
-            f.reason in ("permitted", "permission_denied") for f in faces
-        )
-    )
-    can_release = reliable and guard in ("single_pulse", "cooldown")
-    continuous = same_boot and 0 <= now - (device["last_seen"] or 0) <= CONFIRM_WINDOW_MS
-    for person, since in list(served.items()):
-        new = None
-        if can_release and person not in known:
-            new = since if continuous and since is not None else now
-            if now - new >= 1500:
-                db.execute("DELETE FROM served WHERE device=? AND person=?", (name, person))
-                del served[person]
-                continue
-        if since != new:
-            db.execute("UPDATE served SET absent_since=? WHERE device=? AND person=?", (new, name, person))
-
-    if had_served and not served:
-        db.execute("UPDATE devices SET held=0,empty_since=NULL WHERE id=?", (name,))
-        return set()
-    if not served:
-        # Legacy latch or a manual opening without an identified visitor.
-        since = device["empty_since"] if continuous else None
-        if not can_release or any(f.reason == "permitted" for f in faces):
-            since = None
-        elif since is None:
-            since = now
-        elif now - since >= 1500:
-            db.execute("UPDATE devices SET held=0,empty_since=NULL WHERE id=?", (name,))
-            return set()
-        db.execute("UPDATE devices SET empty_since=? WHERE id=?", (since, name))
-        return None
-    return set(served)
 
 
 def evaluate(db, device, ticket, obs, body, session, faces, scores, started_at, digest, continuous):
@@ -304,23 +274,14 @@ def evaluate(db, device, ticket, obs, body, session, faces, scores, started_at, 
     db.execute("UPDATE devices SET last_seen=?,boot=?,manual_until=NULL WHERE id=?", (now, ticket.boot, name))
     deadline = ticket.sent + (2000 if device["simulated"] else CONFIRM_WINDOW_MS)
     if obs.reason in ("ai_unavailable", "invalid_jpeg") or now >= deadline:
-        db.execute("UPDATE served SET absent_since=NULL WHERE device=?", (name,))
         db.execute("UPDATE devices SET empty_since=NULL WHERE id=?", (name,))
         return Decision("ERROR", "processing_timeout" if now >= deadline else obs.reason)
     if session:
-        db.execute("UPDATE served SET absent_since=NULL WHERE device=? AND absent_since IS NOT NULL", (name,))
         reason = collect(db, session, obs, body)
         return Decision("DENIED", reason, session["person"] if obs.vector is not None else None)
 
     allowed = {f.person for f in faces if f.reason == "permitted"}
     guard = interlock(db, device, now)
-    eligible = allowed
-    if not device["simulated"] and device["held"]:
-        served = served_people(db, device, obs, faces, guard, same_boot and continuous, now)
-        eligible = allowed - served if served is not None else set()
-        if eligible and guard == "single_pulse":
-            guard = None
-
     if (queued and queued >= now and same_boot and obs.count <= 1 and obs.reason != "multiple_faces"
             and (continuous or device["simulated"])):
         if guard:
@@ -338,14 +299,14 @@ def evaluate(db, device, ticket, obs, body, session, faces, scores, started_at, 
         return Decision("DENIED", "duplicate_frame", **scores)
     confirmed = set()
     if (continuous and previous and previous["boot"] == ticket.boot and previous["time"] >= started_at
-            and previous["reason"] in ("confirm_face", "block_active", "cooldown")
+            and previous["reason"] in ("confirm_face", "pulse_active", "cooldown")
             and previous["frame_digest"] and previous["sent_at"] is not None
             and 0 <= ticket.sent - previous["sent_at"] <= CONFIRM_WINDOW_MS
             and 0 <= now - previous["time"] <= CONFIRM_WINDOW_MS):
-        confirmed = eligible.intersection(r[0] for r in db.execute(
+        confirmed = allowed.intersection(r[0] for r in db.execute(
             "SELECT person FROM event_faces WHERE event=? AND reason='permitted'", (previous["id"],)
         ))
-    person = min(confirmed or eligible or allowed)
+    person = min(confirmed or allowed)
     if guard:
         if guard == "cooldown" and confirmed:
             remaining = rest_remaining(last_grant(db, device), device, now)
@@ -397,7 +358,7 @@ def verify_frame(request, body, state):
     timings = defaultdict(list) if log.isEnabledFor(logging.DEBUG) else None
     options = {"enrolling": initial is not None}
     if isinstance(vision, Vision):
-        options.update(stream=ticket.device, thorough=bool(device["held"]), timings=timings)
+        options.update(stream=ticket.device, timings=timings)
     obs = vision.observe(body, **options)
     writing = monotonic()
     stats["ai_ms"] = round(1000*(writing-observed), 1)
@@ -442,11 +403,6 @@ def verify_frame(request, body, state):
             expires = min(expires, ticket.sent + (2000 if device["simulated"] else CONFIRM_WINDOW_MS))
         if now_ms() >= expires:
             result = Decision("ERROR", "processing_timeout")
-        if result.status == "GRANTED" and not device["simulated"]:
-            db.execute("UPDATE devices SET held=1,empty_since=NULL WHERE id=?", (ticket.device,))
-            db.executemany("INSERT OR REPLACE INTO served(device,person) VALUES(?,?)",
-                           [(ticket.device, person) for person in
-                            result.admitted | {f.person for f in faces if f.reason == "permitted"}])
         event = db.execute(
             """INSERT INTO events(device,boot,request,time,person,decision,reason,actor,score,runner_up,execution,candidate,profile,frame_digest,face_count,sent_at,gallery_revision)
                       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
@@ -608,7 +564,7 @@ def health(request: Request, actor=Depends(current_admin)):
             """SELECT d.id,d.simulated,d.last_seen,d.profile,d.threshold,d.margin,d.calibration,
             d.manual_until,e.person,e.target,e.expires,
             (SELECT COUNT(*) FROM drafts WHERE device=e.device) AS collected,
-            d.held,d.boot FROM devices d LEFT JOIN enrollments e ON e.device=d.id AND e.expires>?
+            d.boot FROM devices d LEFT JOIN enrollments e ON e.device=d.id AND e.expires>?
             ORDER BY simulated DESC""", (now_ms(),),
         )
         now = now_ms()

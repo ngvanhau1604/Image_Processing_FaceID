@@ -30,7 +30,7 @@ def test_no_negative_sound_with_valid_person():
     faces = [FaceResult("permission_denied", 2), FaceResult("permitted", 1), FaceResult("unknown")]
     assert f.frame(100, Decision("DENIED", "confirm_face"), faces) == ("seen", 180)
     for i in range(1, 10):
-        assert f.frame(100+i*600, Decision("DENIED", "single_pulse"), faces)[0] == "none"
+        assert f.frame(100+i*600, Decision("DENIED", "pulse_active"), faces)[0] == "none"
     assert f.frame(6100, Decision("GRANTED", "authorized"), faces)[0] == "none"
 
 
