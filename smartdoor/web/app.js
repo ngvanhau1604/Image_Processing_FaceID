@@ -10,6 +10,7 @@ let people = [],
   version = 0;
 const reasons = {
   confirm_face: "Giữ mặt trong khung để xác nhận lần hai",
+  authorized_wait: "Đã cấp lệnh cho lượt đã xác thực trước đó",
   authorized: "Đã xác nhận và có quyền",
   permitted: "Có quyền",
   permission_denied: "Đã nhận diện · chưa có quyền",
@@ -21,11 +22,11 @@ const reasons = {
   wait_until_clear: "Lượt cũ đã kết thúc",
   no_authorized: "Không có người nào đủ điều kiện",
   duplicate_frame: "Ảnh trùng · chờ ảnh mới",
-  block_active: "Đã cấp block 2 giây · không cộng thêm thời gian",
+  block_active: "Đã cấp block 4 giây · không cộng thêm thời gian",
   cooldown: "Đang nghỉ giữa hai xung",
   single_pulse: "Nhóm vừa mở đã được phục vụ · vẫn nhận người mới",
   awaiting_stop: "Thiếu xác nhận ngắt · kiểm tra kết nối và chế độ relay",
-  pulse_overrun: "Xung vượt 2 giây · ngừng thử và kiểm tra thiết bị",
+  pulse_overrun: "Xung vượt 4 giây · ngừng thử và kiểm tra thiết bị",
   ai_unavailable: "Mô hình chưa sẵn sàng",
   invalid_jpeg: "Ảnh không hợp lệ",
   camera_only: "Đủ điều kiện · đầu ra relay đang tắt",
@@ -151,7 +152,7 @@ function render() {
     : device.camera_only ? "Chỉ camera · relay tắt" : "ESP32 · chế độ relay";
   el("mode").dataset.bench = String(!device.simulated && device.online && !device.camera_only);
   if (el("preview").hidden || !device.simulated) el("policy").textContent = device.simulated
-    ? "Giả lập · duy trì theo block 2 giây khi có xác thực mới."
+    ? "Giả lập · duy trì theo block 4 giây khi có xác thực mới."
     : "ESP32 · một xung mỗi lượt. Chưa bật lặp cho LY-03.";
   el("hardwareState").textContent =
     deviceName(device) + " · " + el("connection").textContent;
@@ -334,8 +335,8 @@ function banner(text, kind = "") {
 function countdown() {
   if (!waitingUntil) return;
   const seconds = Math.ceil((waitingUntil - performance.now()) / 1000);
-  banner(seconds > 0 ? queueNames + " · Còn " + seconds + " giây nghỉ · Giữ mặt trong khung" :
-    "Hết thời gian nghỉ dự kiến · Chờ xác thực mới", "wait");
+  banner(seconds > 0 ? queueNames + " · Còn " + seconds + " giây nghỉ · Đã giữ lượt" :
+    "Đã hết thời gian nghỉ dự kiến · Chờ lệnh mở", "wait");
 }
 setInterval(countdown, 250);
 function visit(result, age) {
@@ -352,7 +353,7 @@ function visit(result, age) {
     banner(result.reason === "enrollment_complete" ? "Đã lưu bộ mẫu" : "Đang đăng ký · Không cấp lệnh mở");
   } else if (result.decision === "GRANTED") {
     heldUntil = now + 3500;
-    banner("Lượt vừa qua · Đã cấp lệnh " + (result.reason === "manual" ? "thủ công" : "cho " + permitted) +
+    banner("Lượt vừa qua · Đã cấp lệnh " + (result.reason === "manual" ? "thủ công" : "cho " + (result.admitted?.length ? names(result.admitted) : permitted)) +
       " · Xem xác nhận đầu ra bên dưới", "grant");
   } else if (result.waiting?.length && result.wait_ms > 0) {
     heldUntil = 0;
@@ -360,7 +361,7 @@ function visit(result, age) {
     queueNames = names(result.waiting) + " · Đã xác nhận quyền";
     countdown();
   } else if (wasWaiting) {
-    banner("Đã dừng chờ · Cần xác nhận lại");
+    banner("Lượt đã gián đoạn · Vui lòng thử lại");
   } else if (now >= heldUntil) {
     if (result.reason === "permission_denied") {
       heldUntil = now + 2400;
@@ -407,7 +408,7 @@ function drawFaces(ctx, boxes, result) {
     " · " + (reasons[result.reason] || result.reason);
   if (result.wait_ms > 0) {
     el("frameStatus").textContent = result.count + " mặt · Đã xác nhận quyền · Còn khoảng " +
-      Math.ceil(result.wait_ms / 1000) + " giây nghỉ · Giữ mặt trong khung";
+      Math.ceil(result.wait_ms / 1000) + " giây nghỉ · Đã giữ lượt";
   }
   if (result.waiting?.length && result.wait_ms > 0) {
     el("frameStatus").textContent += " · Đang chờ " +
@@ -418,7 +419,7 @@ function drawFaces(ctx, boxes, result) {
     el("policy").textContent = result.enrolling ? "Tạm dừng mở khóa khi đăng ký mẫu." :
       stopped ? "Không gia hạn. Block đã cấp sẽ tự kết thúc." :
       result.reason === "authorized" || result.reason === "block_active" || result.reason === "cooldown"
-        ? "Giả lập · duy trì theo block 2 giây, nghỉ ít nhất 200 ms giữa các block."
+        ? "Giả lập · duy trì theo block 4 giây, nghỉ ít nhất 6 giây giữa các block."
         : "Giả lập · chờ xác thực mới.";
   }
   el("feedback").textContent = result.enrolling && result.count > 1
@@ -566,7 +567,7 @@ el("cancelSession").onclick = action(async () => {
 });
 el("manual").onclick = action(async () => {
   const d = devices.find(item => item.id === el("device").value);
-  if (!d || !confirm("Mở thử 2 giây trên " + deviceName(d) + (d.simulated ? "?" : "? Chỉ tiếp tục khi đã kiểm tra tải trên bàn."))) return;
+  if (!d || !confirm("Mở thử 4 giây trên " + deviceName(d) + (d.simulated ? "?" : "? Chỉ tiếp tục khi đã kiểm tra tải trên bàn."))) return;
   await api("access/manual-unlock", "POST", { device: el("device").value });
   msg("Đã yêu cầu mở thử. Xem xác nhận trong lịch sử.");
   el("manual").disabled = true;

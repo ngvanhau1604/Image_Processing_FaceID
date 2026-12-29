@@ -23,20 +23,19 @@ bool stopReported = false;
 struct Ticket { String request, nonce, binding; int64_t sent; };
 const char* VERIFY = "/api/v1/access/verify";
 const char* ACK = "/api/v1/access/ack";
-constexpr int PULSE_MS = 2000;
+constexpr int PULSE_MS = 4000;
 constexpr uint32_t WINDOW_MS = 6500;
 constexpr uint32_t REMIND_MS = PULSE_MS - 700;
 static_assert(PULSE_MS>700, "Invalid reminder timing");
 static_assert(PULSE_MS > 0 && PULSE_MS < 5000, "Unsupported demo pulse");
 // No automatic looping on the physical output. Additional local bench interlock.
-constexpr uint32_t MIN_OFF_MS = 10000;
+constexpr uint32_t MIN_OFF_MS = 6000;
 constexpr uint32_t TIMER_GUARD_US = 10000;
 // Keep HTTPClient's framing and CA verification. Bound each TLS write, including
 // on cores that submit the entire JPEG in one call.
 class DoorTLS : public WiFiClientSecure {
  public:
   using WiFiClientSecure::connect;
-  using WiFiClientSecure::write;
   uint32_t connectMs=0, sendMs=0, lastWrite=0, connections=0;
   int connect(const char* host, uint16_t port, int32_t timeout) override {
     uint32_t start=millis();
@@ -213,7 +212,7 @@ bool acknowledge(const String& target,const char* state,uint32_t elapsed) {
 
 void closingReminder(void*) {
   // The shared ESP timer task must never wait for Serial, audio or the network.
-  if (!stopped && Sound::queue && millis()-pulseBegan<PULSE_MS-120) {
+  if (!stopped && Sound::queue && millis()-pulseBegan<PULSE_MS-400) {
     const auto* cue=Sound::lookup("closing",true);
     xQueueOverwrite(Sound::queue,&cue);
   }
@@ -421,7 +420,7 @@ void loop() {
     return;
   }
   previousFrame=pending.request;
-  bool recovered=linkState.success(millis());
+  linkState.success(millis());
   int64_t now=utcMs();
   bool waiting=decision=="DENIED" && reason=="cooldown" && RELAY_PIN>=0 && stopped &&
                waitEnd>now && waitEnd-now<=MIN_OFF_MS && now<expires && now>=pending.sent &&
@@ -432,9 +431,8 @@ void loop() {
   if (decision=="GRANTED") {
     pulse(pending.request,expires);
   } else if (stopped) {
-    bool current=utcMs()<expires && !cue.startsWith("tick") && (cue!="wait" || (waiting && waitEnd-now>500));
+    bool current=utcMs()<expires && !cue.startsWith("tick") && (cue!="wait" || (waiting && waitEnd-now>250));
     if (current && cue.length() && cue!="none") Sound::play(cue.c_str(),false);
-    else if (recovered && reason=="no_face") Sound::play("ready");
   }
   reportStopped();
   uint32_t spent=millis()-started;

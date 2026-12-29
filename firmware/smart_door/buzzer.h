@@ -15,37 +15,38 @@ namespace Sound {
 struct Note { uint16_t hz, ms; };
 struct Pattern { const char* name; Note notes[5]; };
 constexpr Pattern patterns[] = {
-  {"ready",        {{1500,150}}},
-  {"seen",         {{1350,90}}},
-  {"open",         {{1600,100},{0,55},{2400,150}}},
-  {"denied",       {{750,175},{0,110},{750,175}}},
-  {"retry",        {{600,500}}},
-  {"wait",         {{1000,110},{0,90},{1000,230}}},
-  {"tick3",        {{1450,135}}},
-  {"tick2",        {{1450,135}}},
-  {"tick1",        {{2300,300}}},
-  {"offline",      {{1400,125},{0,55},{900,125},{0,55},{550,140}}},
+  {"seen",         {{880,120}}},
+  {"retry",        {{660,145},{0,55},{520,190}}},
+  {"denied",       {{392,215},{0,85},{330,275}}},
+  {"wait",         {{784,95},{0,35},{988,115}}},
+  {"tick5",        {{660,130}}},
+  {"tick4",        {{740,130}}},
+  {"tick3",        {{830,130}}},
+  {"tick2",        {{930,130}}},
+  {"tick1",        {{1320,350}}},
+  {"open",         {{784,110},{0,40},{988,125},{0,40},{1318,450}}},
+  {"closing",      {{1568,155},{0,65},{1568,155}}},
+  {"offline",      {{440,260},{0,200},{440,260},{0,200},{440,260}}},
   {"begin",        {{1250,70},{0,70},{1250,70}}},
   {"begin_sample", {{1250,70},{0,70},{1250,70},{0,80},{2200,45}}},
   {"sample",       {{2200,45}}},
   {"group",        {{750,220}}},
   {"saved",        {{1100,80},{0,45},{1600,80},{0,45},{2300,130}}},
   {"timeout",      {{650,450}}},
-  {"closing",      {{2150,160},{0,65},{1150,200}}},
 };
 
 // Monotonic, renewable audio lease. This type has no path to the relay.
 struct Countdown {
-  uint32_t end=0, validUntil=0;
+  uint32_t end=0, validUntil=0, afterWait=0;
   int next=0;
   bool armed=false;
   void cancel() { next=0; armed=false; }
   void renew(uint32_t now, int32_t left, int32_t ttl, bool newVisit) {
-    if (left<=0 || left>10000 || ttl<=0) { cancel(); return; }
+    if (left<=0 || left>6000 || ttl<=0) { cancel(); return; }
     if (newVisit || !armed || int32_t(now-validUntil)>=0) {
-      // Reserve room for the acceptance pattern. Never replay elapsed beats.
-      next=(left+(newVisit ? -450 : 150))/1000;
-      if (next>3) next=3;
+      next=(left+999)/1000;
+      if (next>5) next=5;
+      afterWait=now+(newVisit ? 270 : 0);
     }
     armed=true;
     end=now+left;
@@ -55,10 +56,10 @@ struct Countdown {
     if (!armed) return 0;
     if (!connected || int32_t(now-validUntil)>=0) { cancel(); return 0; }
     int32_t left=int32_t(end-now);
-    while (next>0 && left<=next*1000) {
-      int beat=next--;
-      if (left>=beat*1000-150) return beat;
-    }
+    if (int32_t(now-afterWait)<0 || left<=0) return 0;
+    // Skip elapsed seconds, including a boundary crossed during acceptance.
+    while (next>0 && left<=(next-1)*1000) --next;
+    if (next>0 && left<=(next==1 ? 380 : next*1000)) return next--;
     return 0;
   }
 };
@@ -136,7 +137,8 @@ inline void run(void*) {
       int beat=countdown.poll(millis(),connected);
       portEXIT_CRITICAL(&soundMux);
       if (!beat) continue;
-      p=lookup(beat==3 ? "tick3" : beat==2 ? "tick2" : "tick1",true);
+      const char* ticks[]={"tick1","tick2","tick3","tick4","tick5"};
+      p=lookup(ticks[beat-1],true);
     }
     Serial.printf("audio_start=%s at_ms=%lu\n",p->name,(unsigned long)millis());
     const Pattern* next=nullptr;

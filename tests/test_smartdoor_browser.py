@@ -76,7 +76,7 @@ def test_three_access_attempts_in_browser(tmp_path, request):
                 after_pulse = time.monotonic()
                 assert scan(drawing(0, -10)) == ("DENIED", "block_active")
                 assert scan(drawing(0, 0)) == ("DENIED", "duplicate_frame")
-                time.sleep(2.25)
+                time.sleep(4.25)
                 client.acks.join()
                 leave()
                 assert scan(drawing(1, -1)) == ("DENIED", "unknown")
@@ -110,7 +110,7 @@ def test_three_access_attempts_in_browser(tmp_path, request):
                 page.locator('[data-page="faces"]').click()
                 page.locator("#subject").select_option(label="Hình B · ART-2")
                 # Enrollment is blocked for five seconds after a grant.
-                time.sleep(max(0, after_pulse + 5.1 - time.monotonic()))
+                time.sleep(max(0, after_pulse + 10.3 - time.monotonic()))
                 page.locator("#startSession").click()
                 expect(page.locator("#progress")).to_contain_text("0/5")
                 assert scan(pair) == ("DENIED", "multiple_faces")
@@ -145,9 +145,20 @@ def test_three_access_attempts_in_browser(tmp_path, request):
                 page.locator('[data-page="faces"]').click()
                 expect(page.locator("#faceList li")).to_have_count(3)
                 assert scan(drawing(0, -6)) == ("DENIED", "block_active")
-                time.sleep(2.25)
+                time.sleep(4.25)
                 client.acks.join()
-                assert scan(drawing(0, -4)) == ("GRANTED", "authorized")
+                assert scan(drawing(0, -4)) == ("DENIED", "cooldown")
+                assert scan(drawing(0, -3)) == ("DENIED", "cooldown")
+                expect(page.locator("#visit")).to_contain_text("Đã giữ lượt")
+                for _ in range(5):
+                    time.sleep(1)
+                    decision, reason = scan(empty)
+                    if decision == "GRANTED":
+                        break
+                if decision != "GRANTED":
+                    time.sleep(1.1)
+                    decision, reason = scan(empty)
+                assert (decision, reason) == ("GRANTED", "authorized_wait")
                 assert scan(empty) == ("DENIED", "no_face")
                 expect(page.locator("#frameStatus")).to_contain_text("Dừng cấp block")
                 expect(page.locator("#frameStatus")).to_contain_text("Ảnh cũ", timeout=6500)

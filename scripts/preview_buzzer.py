@@ -13,13 +13,23 @@ def patterns():
 
 
 LABELS = {
-    "seen": "Đã thấy mặt, giữ yên", "retry": "Điều chỉnh tư thế", "denied": "Không có quyền",
+    "seen": "Đã thấy mặt, giữ yên", "retry": "Điều chỉnh tư thế", "denied": "Người lạ hoặc không có quyền",
     "wait": "Đã nhận lượt, tiếp tục chờ", "tick3": "Còn 3 giây", "tick2": "Còn 2 giây",
     "tick1": "Còn 1 giây, chưa mở", "open": "Đã kích đầu ra", "closing": "Sắp ngắt",
-    "offline": "Gián đoạn", "ready": "Đã kết nối", "begin": "Bắt đầu thu mẫu",
+    "offline": "Gián đoạn", "tick5": "Còn 5 giây", "tick4": "Còn 4 giây", "begin": "Bắt đầu thu mẫu",
     "begin_sample": "Bắt đầu và nhận mẫu", "sample": "Đã nhận mẫu", "group": "Chỉ một người",
     "saved": "Đã lưu bộ mẫu", "timeout": "Hết phiên thu",
 }
+
+
+def visit_sequence(seconds):
+    sequence = {"seen": 0}
+    end = 1 + seconds
+    if seconds:
+        sequence["wait"] = 1
+        for tick in range(min(5, seconds), 0, -1):
+            sequence[f"tick{tick}"] = max(1.27, end - (0.38 if tick == 1 else tick))
+    return sequence | {"open": end, "closing": end + 3.3}
 
 
 def main():
@@ -27,8 +37,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cue", nargs="?", choices=[*cues, "all", "visit"], default="all")
     parser.add_argument("--list", action="store_true", help="Show frequencies and durations silently")
+    parser.add_argument("--seconds", type=int, choices=range(7), default=6)
     args = parser.parse_args()
-    visit = {"seen": 0, "wait": 1, "tick3": 3, "tick2": 4, "tick1": 5, "open": 6.2, "closing": 7.5}
+    visit = visit_sequence(args.seconds)
     sequence = visit if args.cue == "visit" else cues if args.cue == "all" else [args.cue]
     start = time.monotonic()
     for name in sequence:

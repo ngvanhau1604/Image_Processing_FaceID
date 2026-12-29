@@ -61,12 +61,12 @@ class Lab:
             assert self.scan(f"sample-{i}".encode())[0] == "DENIED"
         return person
 
-    def stop(self, ticket, ago=300):
+    def stop(self, ticket, ago=6100):
         """Simulate a completed pulse and the passage of off time."""
-        assert self.post(ACK, f"{ticket.request}\nstopped\n2000".encode()).is_success
+        assert self.post(ACK, f"{ticket.request}\nstopped\n4000".encode()).is_success
         with self.store.transaction() as db:
             db.execute("UPDATE events SET time=?,stopped_at=? WHERE request=?",
-                       (now_ms() - 2000 - ago, now_ms() - ago, ticket.request))
+                       (now_ms() - 4000 - ago, now_ms() - ago, ticket.request))
 
     def clear(self):
         self.scan(b"no_face")
@@ -101,11 +101,11 @@ def test_authorized_unknown_revoked_and_receipts(lab):
     assert (decision, reason) == ("GRANTED", "authorized")
     assert lab.scan(b"sample")[1] == "duplicate_frame"
     assert lab.post(VERIFY, b"sample", ticket).status_code == 409
-    for state, ms in (("started", 0), ("stopped", 2000), ("started", 0)):
+    for state, ms in (("started", 0), ("stopped", 4000), ("started", 0)):
         assert lab.post(ACK, f"{ticket.request}\n{state}\n{ms}".encode()).is_success
     lab.boot = secrets.token_hex(16)
     assert lab.scan(b"sample")[1] == "duplicate_frame"
-    assert lab.post(ACK, f"{ticket.request}\nstopped\n2000".encode()).status_code == 404
+    assert lab.post(ACK, f"{ticket.request}\nstopped\n4000".encode()).status_code == 404
     lab.clear()
     assert lab.scan(b"stranger")[:2] == ("DENIED", "unknown")
     assert lab.admin(
@@ -113,7 +113,7 @@ def test_authorized_unknown_revoked_and_receipts(lab):
     ).is_success
     assert lab.scan(b"sample")[:2] == ("DENIED", "permission_denied")
     event = next(e for e in lab.admin("access/events").json() if e["request"] == ticket.request)
-    assert event["execution"] == "stopped" and event["pulse_ms"] == 2000
+    assert event["execution"] == "stopped" and event["pulse_ms"] == 4000
 
 
 @pytest.mark.parametrize("age_ms,expected", [(3350, ("GRANTED", "authorized")), (4300, ("DENIED", "confirm_face"))])
@@ -191,8 +191,8 @@ def test_pending_bound_to_challenge_and_consumed(lab):
         Pending(ticket).consume(lab.keys[lab.device], expired)
 
 
-@pytest.mark.parametrize("duration", ["4999", "5000", "10000"])
-def test_ly03_accepts_only_the_fixed_two_second_command(lab, duration):
+@pytest.mark.parametrize("duration", ["2000", "3999", "4001", "4999", "5000", "10000"])
+def test_ly03_accepts_only_the_fixed_four_second_command(lab, duration):
     ticket = Ticket.new(lab.device, lab.boot)
     fields = ("GRANTED", "manual", str(now_ms() + 1500), duration)
     signature = mac(lab.keys[lab.device], "reply", *ticket.binding(), *fields)
@@ -310,8 +310,8 @@ class GroupVision:
     """A, B, C, D are orthogonal test vectors. X is a stranger, ? fails quality."""
 
     def observe(self, body, *, enrolling=False):
-        if body == b"no_face":
-            return Observation("no_face")
+        if body in (b"no_face", b"ai_unavailable"):
+            return Observation(body.decode())
         labels = body.split(b":")[0]
         boxes = tuple((100 * i, 0, 90, 90) for i in range(len(labels)))
         def embedding(key):
@@ -408,7 +408,7 @@ def test_group_policy_preview_and_history(lab):
     assert lab.scan(b"A:back")[1] == "confirm_face"
     status, _, ticket = lab.scan(b"A:2")
     assert status == "GRANTED"
-    assert lab.post(ACK, f"{ticket.request}\nstopped\n2000".encode()).is_success
+    assert lab.post(ACK, f"{ticket.request}\nstopped\n4000".encode()).is_success
     with lab.store.transaction() as db:
         db.executemany(
             "INSERT INTO events(device,boot,request,time,decision,reason) VALUES(?,?,?,?,'DENIED','no_face')",
@@ -567,7 +567,7 @@ def test_physical_overrun_blocks_later_grants(lab):
     lab.scan(b"no_face")
     assert lab.admin("access/manual-unlock", "POST", dict(device=lab.device)).is_success
     _, _, ticket = lab.scan(b"no_face")
-    assert lab.post(ACK, f"{ticket.request}\nstopped\n2001".encode()).is_success
+    assert lab.post(ACK, f"{ticket.request}\nstopped\n4001".encode()).is_success
     with lab.store.transaction() as db:
         db.execute("UPDATE events SET time=time-15000,stopped_at=stopped_at-13000")
     state = next(r for r in lab.admin("devices/health").json() if r["id"] == lab.device)
@@ -613,7 +613,7 @@ def test_one_pulse_for_group_and_new_visitor_without_clearing(lab):
     assert feedback_scan(lab, b"A:only")[2] == "none"
     assert feedback_scan(lab, b"CAB")[2] == "none"
     assert feedback_scan(lab, b"CBA")[2] == "wait"
-    assert feedback_scan(lab, b"AC")[2] == "none"
+    assert feedback_scan(lab, b"AC")[2] == "tick3"
     lab.stop(ticket, ago=11000)
     assert feedback_scan(lab, b"AC:X")[0] == "GRANTED"
     assert lab.admin("access/events").json()[0]["person"] == c
@@ -622,7 +622,7 @@ def test_one_pulse_for_group_and_new_visitor_without_clearing(lab):
 
 
 @pytest.mark.parametrize("revoke", [True, False])
-def test_no_pending_open_after_wait(lab, revoke):
+def test_wait_survives_lost_face_but_not_revocation(lab, revoke):
     _, _, c, _ = physical_group(lab)
     lab.scan(b"AB")
     ticket = lab.scan(b"AB:2")[2]
@@ -632,9 +632,12 @@ def test_no_pending_open_after_wait(lab, revoke):
     if revoke:
         lab.admin(f"people/{c}/permission", "PUT", dict(device=lab.device, allowed=False))
     lab.stop(ticket, ago=11000)
-    assert lab.scan(b"CAB:3" if revoke else b"AB:3")[1] == "single_pulse"
-    assert lab.scan(b"AB:4")[1] == "single_pulse"
-    assert len(lab.admin("access/events?decision=GRANTED").json()) == 1
+    if revoke:
+        assert lab.scan(b"CAB:3")[1] == "single_pulse"
+    else:
+        assert lab.scan(b"AB:3")[:2] == ("GRANTED", "authorized_wait")
+        assert lab.scan(b"AB:4")[1] == "block_active"
+    assert len(lab.admin("access/events?decision=GRANTED").json()) == (1 if revoke else 2)
 
 
 def test_no_rearm_after_blur_or_disconnection(lab):
@@ -690,8 +693,8 @@ def waiting_group(lab):
     lab.scan(b"A")
     status, _, first = lab.scan(b"A:start")
     assert status == "GRANTED"
-    lab.stop(first, ago=4000)
-    assert feedback_scan(lab, b"ABC:1")[:3] == ("DENIED", "cooldown", "none")
+    lab.stop(first, ago=300)
+    assert feedback_scan(lab, b"ABC:1")[:3] == ("DENIED", "cooldown", "seen")
     assert feedback_scan(lab, b"ABC:2")[:3] == ("DENIED", "cooldown", "wait")
     return first, ids
 
@@ -700,8 +703,8 @@ def test_wait_signed_ticks_one_shared_pulse_and_preview(lab):
     first, _ = waiting_group(lab)
     summary = json.loads(lab.admin("devices/door-kit/preview").headers["X-Face-Results"])
     assert 0 < summary["wait_ms"] <= 6000
-    for i, (ago, cue) in enumerate([(5000, "none"), (7250, "tick3"), (7500, "none"),
-                                    (8250, "tick2"), (9250, "tick1"), (9500, "none")]):
+    for i, (ago, cue) in enumerate([(500, "none"), (1250, "tick5"), (2250, "tick4"), (3250, "tick3"), (3500, "none"),
+                                    (4250, "tick2"), (5250, "tick1"), (5500, "none")]):
         lab.stop(first, ago=ago)
         assert feedback_scan(lab, f"CBA:test{i}".encode())[:3] == ("DENIED", "cooldown", cue)
     lab.stop(first, ago=10010)
@@ -713,8 +716,7 @@ def test_wait_signed_ticks_one_shared_pulse_and_preview(lab):
     assert len(lab.admin("access/events?decision=GRANTED").json()) == 2
 
 
-@pytest.mark.parametrize("interrupt", ["no_face", "?", "X", "D", "boot", "restart", "network",
-                                       "enroll", "revoked", "duplicate", "camera_only"])
+@pytest.mark.parametrize("interrupt", ["boot", "restart", "network", "enroll", "revoked", "camera_only"])
 def test_wait_must_not_survive_interruption(lab, interrupt):
     first, (_, b, c, d) = waiting_group(lab)
     if interrupt == "restart":
@@ -729,14 +731,13 @@ def test_wait_must_not_survive_interruption(lab, interrupt):
         assert Pending(t).consume(lab.keys[lab.device], reply.text) == ("DENIED", "confirm_face")
         return
     elif interrupt == "enroll":
+        lab.stop(first, ago=1500)  # Outside the five-second enrollment interlock.
         assert lab.admin("enrollments", "POST", dict(device=lab.device, person=d)).is_success
         assert lab.admin("enrollments/" + lab.device, "DELETE").is_success
     elif interrupt == "revoked":
         for p in (b, c):
             assert lab.admin(f"people/{p}/permission", "PUT", dict(device=lab.device, allowed=False)).is_success
         allow_people(lab, b, c)
-    elif interrupt == "duplicate":
-        assert feedback_scan(lab, b"ABC:2")[1] == "duplicate_frame"
     elif interrupt == "camera_only":
         assert feedback_scan(lab, b"BC:disabled", True)[2] == "none"
     elif interrupt != "boot":
@@ -908,7 +909,8 @@ def test_live_slow_offline_and_snapshot_clock(lab, monkeypatch):
             assert lab.admin("access/manual-unlock", "POST", dict(device=lab.device)).status_code == 409
 
 
-def test_signed_lease_cannot_survive_interruption(lab):
+@pytest.mark.parametrize("loss", [b"no_face", b"?", b"X", b"D", b"ABC:2", b"ai_unavailable"])
+def test_signed_wait_survives_visual_loss_only(lab, loss):
     first, _ = waiting_group(lab)
     key = lab.keys[lab.device]
 
@@ -927,7 +929,11 @@ def test_signed_lease_cannot_survive_interruption(lab):
     end = scan(b"BC:renew")
     assert 0 < end-now_ms() <= 6000
     assert scan(b"BC:renew2") == end
-    assert scan(b"no_face") == 0
-    lab.stop(first, ago=11000)
-    assert scan(b"BC:return") == 0
-    assert len(lab.admin("access/events?decision=GRANTED").json()) == 1
+    assert scan(loss) == end
+    lab.stop(first, ago=6100)
+    status, reason, ticket = lab.scan(loss)
+    assert (status, reason) == ("GRANTED", "authorized_wait")
+    assert lab.scan(b"no_face")[0] == "DENIED"
+    lab.stop(ticket)
+    assert lab.scan(b"BC:return")[1] == "single_pulse"
+    assert len(lab.admin("access/events?decision=GRANTED").json()) == 2

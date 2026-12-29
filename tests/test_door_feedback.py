@@ -12,18 +12,17 @@ def test_debounce_denial_and_reset():
         faces = [] if label == "no_face" else [FaceResult(label)]
         return f.frame(t, Decision("DENIED", label), faces)
 
-    assert check(100, "small") == ("none", 325)
-    assert check(2000, "small")[0] == "none"
-    assert check(2100, "unknown")[0] == "none"
-    assert check(3300, "unknown")[0] == "none"
-    assert check(3700, "unknown")[0] == "retry"
-    assert check(3800, "no_face") == ("none", 600)
-    assert check(4100, "unknown")[0] == "none"
-    assert check(6100, "unknown")[0] == "none"
-    check(6200, "no_face")
-    check(7800, "no_face")
-    assert check(7900, "permission_denied")[0] == "none"
-    assert check(9500, "permission_denied")[0] == "denied"
+    assert check(100, "small")[0] == "seen"
+    assert check(800, "small")[0] == "retry"
+    assert check(4700, "blurry")[0] == "none"
+    assert check(4800, "edge")[0] == "retry"
+    assert check(5100, "unknown")[0] == "none"
+    assert check(6500, "unknown")[0] == "denied"
+    assert check(9200, "unknown")[0] == "none"
+    check(9300, "no_face")
+    check(10900, "no_face")
+    assert check(11000, "permission_denied")[0] == "seen"
+    assert check(12500, "permission_denied")[0] == "denied"
 
 
 def test_no_negative_sound_with_valid_person():
@@ -82,16 +81,16 @@ def test_preview_matches_firmware_patterns():
     from scripts.preview_buzzer import patterns
 
     cues = patterns()
-    assert len(cues) == 17
-    assert [hz for hz, _ in cues["wait"] if hz] == [1000, 1000]
-    assert cues["tick3"] == cues["tick2"]
-    assert cues["tick1"][0][1] >= 2*cues["tick2"][0][1]
-    assert 350 <= sum(ms for _, ms in cues["closing"]) < 600
-    assert cues["closing"][0][0] > cues["closing"][-1][0]
-    assert cues["tick1"][0][0] > cues["tick2"][0][0]
-    assert cues["retry"] == [(600, 500)]
-    assert cues["open"] == [(1600, 100), (0, 55), (2400, 150)]
-    assert all(notes and sum(ms for _, ms in notes) <= 500 for notes in cues.values())
+    from scripts.preview_buzzer import visit_sequence, LABELS
+    assert set(cues) == set(LABELS)
+    assert cues["seen"] == [(880, 120)]
+    for name, hz in {"wait": [784, 988], "open": [784, 988, 1318], "closing": [1568]*2,
+                     "denied": [392, 330], "retry": [660, 520], "offline": [440]*3}.items():
+        assert [f for f, _ in cues[name] if f] == hz
+    assert [cues[f"tick{i}"][0][0] for i in range(5, 0, -1)] == [660, 740, 830, 930, 1320]
+    assert cues["tick1"] == [(1320, 350)] and cues["open"][-1] == (1318, 450)
+    assert list(visit_sequence(3)) == ["seen", "wait", "tick3", "tick2", "tick1", "open", "closing"]
+    assert all(notes and sum(ms for _, ms in notes) <= 1200 for notes in cues.values())
 
 
 def test_late_arrival_skips_elapsed_ticks():

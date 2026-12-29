@@ -8,37 +8,40 @@ int main() {
     assert(Sound::lookup(p.name, true) == &p);
     unsigned total = 0;
     for (const auto& n : p.notes) {
-      assert(n.hz == 0 || (500 <= n.hz && n.hz <= 2400));
+      assert(n.hz == 0 || (330 <= n.hz && n.hz <= 2400));
       total += n.ms;
     }
-    assert(total > 0 && total <= 500);
+    assert(total > 0 && total <= 1200);
   }
   assert(!Sound::lookup("open", false));
   assert(!Sound::lookup("closing", false));
   assert(!Sound::lookup("bogus", true));
   assert(Sound::lookup("wait", false));
-  assert(Sound::lookup("tick3",false)->notes[0].hz == Sound::lookup("tick2",false)->notes[0].hz);
-  assert(Sound::lookup("tick1",false)->notes[0].hz > Sound::lookup("tick2",false)->notes[0].hz);
-  assert(Sound::lookup("wait",false)->notes[2].ms > 0);
+  const char* ticks[]={"tick1","tick2","tick3","tick4","tick5"};
+  int hz[]={1320,930,830,740,660};
+  for (int i=0;i<5;++i) assert(Sound::lookup(ticks[i],true)->notes[0].hz==hz[i]);
+  // Advance a simulated clock with sparse replies, including millis wrap.
+  for (int start=1;start<=6;++start) {
+    Sound::Countdown timer;
+    uint32_t base=0xffffff00U;
+    int expected=start>5 ? 5 : start;
+    for (int i=0;i<=start*1000;i+=20) {
+      if (i%1400==0) timer.renew(base+i,start*1000-i,1900,i==0);
+      int tick=timer.poll(base+i,true);
+      if (tick) { assert(i>=270 && tick==expected); --expected; }
+    }
+    assert(!expected);
+  }
   Sound::Countdown timer;
-  timer.renew(100,4400,2200,true);
-  assert(timer.poll(1400,true)==0);
-  assert(timer.poll(1500,true)==3);
-  timer.renew(1900,2600,2100,false);
-  assert(timer.poll(2500,true)==2);
-  assert(timer.poll(3500,true)==1);
-  timer.renew(3550,950,1900,false);
-  assert(!timer.poll(3560,true));
-  assert(timer.poll(4500,true)==0);
-  timer.renew(5000,4000,900,true);
-  assert(!timer.poll(6000,true));
-  timer.renew(6000,3650,2000,true);
-  assert(!timer.poll(6650,false) && !timer.poll(6660,true));
-  timer.renew(9000,4100,2000,true);
+  timer.renew(100,2980,1900,true);
+  assert(timer.poll(380,true)==3);
+  assert(timer.poll(1200,true)==2);
+  assert(!timer.poll(2750,true));  // expired lease
+  timer.renew(5000,3900,1900,true);
+  assert(!timer.poll(5500,false) && !timer.poll(5510,true));
+  timer.renew(9000,3800,2000,true);
   timer.cancel();
   assert(!timer.poll(10100,true));
-  timer.renew(0xffffff00U,3800,1800,true);
-  assert(timer.poll(544,true)==3);
   Sound::Link link;
   assert(!link.failure(1000));
   assert(!link.failure(2000));

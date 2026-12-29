@@ -27,6 +27,7 @@ def create_app(folder=None):
         app.state.enrollment_epoch = {}
         app.state.feedback = {}
         app.state.continuity = {}
+        app.state.visits = {}
         if os.getenv("SMARTDOOR_DEBUG") == "1":
             for name in ("smartdoor.vision", "smartdoor.access"):
                 logging.getLogger(name).setLevel(logging.DEBUG)

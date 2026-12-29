@@ -36,6 +36,52 @@ class Decision:
     candidate: int | None = None
     waiting: frozenset[int] = frozenset()
     remaining_ms: int = 0
+    admitted: frozenset[int] = frozenset()
+
+
+@dataclass(frozen=True)
+class Visit:
+    grant: int
+    people: frozenset[int]
+    revision: int
+    until: float
+
+
+def keep_visit(state, db, device, ticket, result, continuous, session, disabled, version):
+    """One successful verification buys one turn. Never store an executable command."""
+    name = ticket.device
+    prior = state.visits.pop(name, None)
+    if disabled or session or not continuous or (result.status == "ERROR" and result.reason != "ai_unavailable"):
+        return result
+    now = now_ms()
+    if not prior and not result.waiting:
+        return result
+    last = last_grant(db, device)
+    if not last or last["execution"] != "stopped" or last["boot"] != ticket.boot:
+        return result
+    left = rest_remaining(last, device, now)
+    if prior and (prior.grant != last["id"] or prior.revision != version or monotonic() > prior.until):
+        prior = None
+    people = set(result.waiting)
+    if prior:
+        people.update(prior.people)
+    if not people:
+        return result
+    allowed = {r[0] for r in db.execute(
+        "SELECT person FROM permissions JOIN people ON person=people.id WHERE device=? AND consent=1", (name,)
+    )}
+    people = frozenset(people & allowed)
+    if not people or (not device["simulated"] and calibration_state(device, version) not in ("legacy", "current")):
+        return result
+    guard = interlock(db, device, now)
+    if guard == "cooldown" and left:
+        state.visits[name] = Visit(last["id"], people, version,
+                                  prior.until if prior else monotonic()+(left+CONFIRM_WINDOW_MS)/1000)
+        return Decision("DENIED", "cooldown", min(people), waiting=people, remaining_ms=left)
+    if guard in (None, "single_pulse") and not left:
+        # Fresh signed exchange, including if the latest camera frame lost the face.
+        return Decision("GRANTED", "authorized_wait", min(people), admitted=people)
+    return result
 
 
 FRESH_MS = 3500
@@ -256,7 +302,7 @@ def evaluate(db, device, ticket, obs, body, session, faces, scores, started_at, 
     same_boot = device["boot"] == ticket.boot
     queued = device["manual_until"]
     db.execute("UPDATE devices SET last_seen=?,boot=?,manual_until=NULL WHERE id=?", (now, ticket.boot, name))
-    deadline = ticket.sent + (PULSE if device["simulated"] else CONFIRM_WINDOW_MS)
+    deadline = ticket.sent + (2000 if device["simulated"] else CONFIRM_WINDOW_MS)
     if obs.reason in ("ai_unavailable", "invalid_jpeg") or now >= deadline:
         db.execute("UPDATE served SET absent_since=NULL WHERE device=?", (name,))
         db.execute("UPDATE devices SET empty_since=NULL WHERE id=?", (name,))
@@ -301,7 +347,7 @@ def evaluate(db, device, ticket, obs, body, session, faces, scores, started_at, 
         ))
     person = min(confirmed or eligible or allowed)
     if guard:
-        if guard == "cooldown" and confirmed and not device["simulated"]:
+        if guard == "cooldown" and confirmed:
             remaining = rest_remaining(last_grant(db, device), device, now)
             return Decision("DENIED", guard, person, waiting=frozenset(confirmed),
                             remaining_ms=remaining, **scores)
@@ -384,6 +430,7 @@ def verify_frame(request, body, state):
                           and 0 <= monotonic() - prior[2] <= CONFIRM_WINDOW_MS / 1000
                           and request.headers.get("X-Door-Previous", prior[1]) == prior[1])
         result = evaluate(db, device, ticket, obs, body, session, faces, scores, state.started_at, digest, continuous)
+        result = keep_visit(state, db, device, ticket, result, continuous, session, disabled, version)
         if result.reason == "enrollment_complete":
             state.gallery.clear()
             state.continuity.clear()
@@ -392,13 +439,14 @@ def verify_frame(request, body, state):
             result = Decision("DENIED", "camera_only", result.person)
         expires = min(ticket.sent + WINDOW, now_ms() + COMMAND_TTL)
         if result.status == "GRANTED":
-            expires = min(expires, ticket.sent + (PULSE if device["simulated"] else CONFIRM_WINDOW_MS))
+            expires = min(expires, ticket.sent + (2000 if device["simulated"] else CONFIRM_WINDOW_MS))
         if now_ms() >= expires:
             result = Decision("ERROR", "processing_timeout")
         if result.status == "GRANTED" and not device["simulated"]:
             db.execute("UPDATE devices SET held=1,empty_since=NULL WHERE id=?", (ticket.device,))
             db.executemany("INSERT OR REPLACE INTO served(device,person) VALUES(?,?)",
-                           [(ticket.device, f.person) for f in faces if f.reason == "permitted"])
+                           [(ticket.device, person) for person in
+                            result.admitted | {f.person for f in faces if f.reason == "permitted"}])
         event = db.execute(
             """INSERT INTO events(device,boot,request,time,person,decision,reason,actor,score,runner_up,execution,candidate,profile,frame_digest,face_count,sent_at,gallery_revision)
                       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
@@ -428,6 +476,7 @@ def verify_frame(request, body, state):
                 [(event, i, face.person, face.reason) for i, face in enumerate(faces)],
             )
         if session or result.status == "ERROR":
+            state.visits.pop(ticket.device, None)
             state.continuity.pop(ticket.device, None)
         else:
             state.continuity[ticket.device] = (ticket.boot, ticket.request, monotonic(), disabled)
@@ -461,7 +510,7 @@ def verify_frame(request, body, state):
         if result.status != "ERROR":
             summary = dict(
                 faces=[vars(f) for f in faces], count=obs.count, reason=result.reason,
-                wait_ms=result.remaining_ms, waiting=sorted(result.waiting), camera_only=disabled,
+                wait_ms=result.remaining_ms, waiting=sorted(result.waiting), admitted=sorted(result.admitted), camera_only=disabled,
                 decision=result.status, enrolling=session is not None, request=ticket.request,
             )
             request.app.state.preview[ticket.device] = (now_ms(), body, obs.boxes, summary)
