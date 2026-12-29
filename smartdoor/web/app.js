@@ -7,7 +7,7 @@ let people = [],
   historyOffset = 0,
   before = null,
   nextPage = null,
-  historyVersion = 0,
+  historyVersion = 0, historyPaused = false, historyTotal = 0,
   editing = null,
   peopleSignature = "",
   version = 0;
@@ -82,7 +82,7 @@ function applyView(simple) {
   peopleSignature = "";
   if (devices.length) render();
   if (!el("history").hidden && !el("workspace").hidden) loadHistory().catch(() => {});
-  el("viewToggle").textContent = simple ? "Bản đầy đủ (demo)" : "Bản đơn giản";
+  el("viewToggle").textContent = simple ? "Bản đầy đủ (demo)" : "Bản đơn giản"; el("demoWarning").hidden = simple; el("historySearch").placeholder = simple ? "Tìm theo tên…" : "Tên, mã người dùng…";
   try { localStorage.setItem("smartdoor-view", simple ? "simple" : "full"); } catch {}
 }
 el("viewToggle").onclick = () => applyView(!document.body.classList.contains("simple"));
@@ -192,7 +192,10 @@ function render() {
   el("connection").textContent = device.link === "live" ? "Đang nhận ảnh" :
     device.link === "slow" ? "Ảnh cập nhật chậm · Chờ ảnh mới" : "Ngoại tuyến · chưa có ảnh mới";
   el("connection").dataset.state = device.link === "live" ? "online" : device.link || "offline";
-  setDoorStatus(el("connection").dataset.state, device.link === "live" ? "Cửa đang hoạt động tốt" : device.link === "slow" ? "Camera đang chậm" : "Camera mất kết nối");
+  const relayFault = ["awaiting_stop","pulse_overrun"].includes(device.guard);
+  const calibFault = !device.simulated && device.calibration_state === "stale";
+  setDoorStatus(relayFault ? "offline" : calibFault || device.link === "slow" ? "slow" : el("connection").dataset.state,
+    relayFault ? "Cửa cần kiểm tra — chưa mở thêm" : calibFault ? "Cửa cần kiểm tra khuôn mặt mẫu" : device.link === "live" ? "Cửa đang hoạt động tốt" : device.link === "slow" ? "Camera đang chậm" : "Camera mất kết nối");
   el("mode").textContent = device.simulated ? "Giả lập" : !device.online ? "ESP32 · chưa rõ đầu ra"
     : device.camera_only ? "Chỉ camera · relay tắt" : "ESP32 · chế độ relay";
   el("mode").dataset.bench = String(!device.simulated && device.online && !device.camera_only);
@@ -272,6 +275,7 @@ function render() {
       el("cancelEdit").hidden = false;
       el("name").focus();
     });
+    if (p.consent && isSimple()) button(ops, "Thêm khuôn mặt", () => { el("subject").value=p.id; document.querySelector('[data-page="faces"]').click(); msg("Bấm Bắt đầu thu để thêm khuôn mặt cho " + p.name + "."); });
     if (p.consent)
       button(ops, isSimple() ? (allowed ? "Không cho vào" : "Cho vào") : (allowed ? "Thu hồi" : "Cấp quyền"), async () => {
         await api("people/" + p.id + "/permission", "PUT", {
@@ -343,77 +347,50 @@ async function loadHistory() {
   const seq = ++historyVersion;
   const device = devices.find(d => d.id === el("device").value);
   if (!device || el("history").hidden || el("workspace").hidden) return;
-  const params = new URLSearchParams({ device: device.id, limit: 26, category: historyCategory,
-    sort: el("historySort").value, offset: historyOffset, ...filters });
+  el("pageInfo").textContent = "Đang tải lịch sử…";
+  el("retryHistory").hidden = true;
+  const params = new URLSearchParams({ device: device.id, limit: 25, category: historyCategory,
+    sort: el("historySort").value, offset: historyOffset });
+  for (const k of ["person","since","until"]) if (filters[k]) params.set(k, filters[k]);
   const query = el("historySearch").value.trim();
   if (query) params.set("q", query);
-  loadHistorySummary(device).catch(() => {});
-  let rows;
-  try { rows = await api("access/events?" + params); }
-  catch (e) { el("pageInfo").textContent = "Chưa tải được lịch sử. Bấm Chung để thử lại."; throw e; }
+  let data;
+  try { data = await api("access/visits?" + params); }
+  catch (e) {
+    if (seq !== historyVersion) return;
+    el("pageInfo").textContent = "Chưa tải được lịch sử. Dữ liệu cũ vẫn được giữ.";
+    el("retryHistory").hidden = false;
+    return;
+  }
   if (seq !== historyVersion) return;
-  nextPage = rows.length > 25 ? historyOffset + 25 : null;
+  const rows = data.rows || [];
+  historyTotal = data.total || 0;
+  nextPage = historyOffset + rows.length < historyTotal ? historyOffset + 25 : null;
   el("older").disabled = !nextPage;
-  el("pageInfo").textContent = rows.length
-    ? isSimple() ? "Trang " + (historyOffset / 25 + 1) : Math.min(rows.length, 25) + " lượt" + (historyOffset ? " · trang " + (historyOffset / 25 + 1) : " · tự cập nhật")
-    : "Không có khung hình phù hợp";
-  el("events").replaceChildren();
-  if (!rows.length) {
-    const row = cells(el("events"), ["", "", "Chưa có lượt nào trong mục này", "", "", ""]);
-    row.cells[2].colSpan = 4;
-  }
-  for (const {items} of historyGroups(rows.slice(0, 25))) {
-    const e = items[0], grants = items.filter(x => x.decision === "GRANTED");
-    const summary = !isSimple() && items.length > 1 ? " · " + items.length + " ảnh" : "";
-    const stopped = grants.filter(x => x.execution === "stopped").length;
-    const row = cells(el("events"), [
-      new Date(e.time).toLocaleString("vi-VN") + summary,
-      deviceName(device), turnText(items),
-      grants.length ? "Thành công" : "Thất bại",
-      reasons[e.reason] || e.reason,
-      grants.length > 1 ? stopped + "/" + grants.length + " đã báo ngắt · xem từng khung để đối chiếu" :
-        relayText(grants[0] || e),
-    ]);
-    const details = document.createElement("details");
-    details.className = "technical";
-    const head = document.createElement("summary");
-    head.textContent = "Chi tiết kỹ thuật";
-    const body = document.createElement("div");
-    body.textContent = "#" + e.id + "\n" + historyText(e) +
-      (e.score != null ? "\nĐiểm khớp: " + Number(e.score).toFixed(3) : "");
-    details.append(head, body);
-    row.cells[2].append(details);
-  }
-}
-async function loadHistorySummary(device) {
-  const scope = { device: device.id };
-  for (const key of ["person", "since", "until"]) if (filters[key]) scope[key] = filters[key];
-  const query = el("historySearch").value.trim();
-  if (query) scope.q = query;
-  const sum = await api("access/events/summary?" + new URLSearchParams(scope));
+  el("newest").disabled = historyOffset === 0;
+  const pages = Math.max(1, Math.ceil(historyTotal / 25));
+  const page = Math.min(pages, historyOffset / 25 + 1);
+  el("pageInfo").textContent = historyTotal
+    ? "Trang " + page + "/" + pages + " · lượt " + (historyOffset + 1) + "–" + (historyOffset + rows.length) + " trong " + historyTotal
+    : "Chưa có lượt nào trong mục này";
+  el("historyUpdated").textContent = historyPaused ? "Đã tạm dừng cập nhật để bạn đọc." :
+    "Cập nhật lúc " + new Date().toLocaleTimeString("vi-VN");
   const labels = { all: "Chung", failed: "Thất bại", success: "Thành công" };
   for (const b of el("historyTabs").querySelectorAll("button")) {
-    b.textContent = labels[b.dataset.category] + " (" + sum[b.dataset.category] + ")";
-    b.setAttribute("aria-pressed", String(b.dataset.category === historyCategory));
-    b.disabled = b.dataset.category === historyCategory;
+    b.textContent = labels[b.dataset.category] + " (" + (data.counts?.[b.dataset.category] ?? 0) + ")";
+    b.setAttribute("aria-pressed", String(b.dataset.category === historyCategory)); b.disabled=false;
   }
-  const range = sum.since || sum.until
-    ? " từ " + (sum.since ? new Date(sum.since).toLocaleString("vi-VN") : "đầu") +
-      " đến " + (sum.until ? new Date(sum.until).toLocaleString("vi-VN") : "nay")
-    : " (toàn bộ thời gian)";
-  const opens = sum.opens_by_person.map(o =>
-    (o.name ? o.name + " (" + o.code + ")" : "Mở thử thủ công") + ": " + o.count + " lượt").join(" · ");
-  el("opensSummary").textContent = "Tổng lượt mở cửa" + range + ": " +
-    (opens || "chưa có lượt mở nào") + ".";
-  el("opensCards").replaceChildren(...sum.opens_by_person.map(o => {
-    const card = document.createElement("article");
-    const name = document.createElement("strong");
-    name.textContent = o.name || "Mở thử";
-    const count = document.createElement("span");
-    count.textContent = o.count + " lần mở cửa";
-    card.append(name, count);
-    return card;
-  }));
+  const opens=(data.opens_by_person||[]).map(o=>o.name+": "+o.count+" lượt").join(" · ");
+  el("opensSummary").textContent="Tổng lượt mở cửa: "+(opens||"chưa có")+(data.manual_opens?" · Mở thử thủ công: "+data.manual_opens+" lượt":"")+".";
+  el("opensCards").replaceChildren(...(data.opens_by_person||[]).map(o=>{const c=document.createElement("article");const n=document.createElement("strong");n.textContent=o.name;const s=document.createElement("span");s.textContent=o.count+" lần mở cửa";c.append(n,s);return c;}));
+  el("events").replaceChildren();
+  if(!rows.length){const r=cells(el("events"),["","",query?"Không tìm thấy người này trong lịch sử":"Chưa có lượt nào trong mục này","","",""]);r.cells[2].colSpan=4;}
+  for(const e of rows){
+    const who=e.people?.map(x=>x.name).join(", ");
+    const text=e.manual?"Mở thử thủ công":e.outcome==="success"?"Đã mở cửa"+(who?" cho "+who:""):e.reason==="unknown"||e.faces?.some(f=>f.reason==="unknown")?"Người lạ — không mở":e.reason==="permission_denied"?(who||"Người này")+" chưa được vào — không mở":e.decision==="ERROR"?"Cửa gặp trục trặc — không mở":"Chưa mở được";
+    const row=cells(el("events"),[new Date(e.visit_start||e.time).toLocaleString("vi-VN"),deviceName(device),text,e.outcome==="success"?"Thành công":"Thất bại",reasons[e.reason]||e.reason,relayText(e)]);
+    if(!isSimple()){const d=document.createElement("details");d.className="technical";const hd=document.createElement("summary");hd.textContent="Chi tiết kỹ thuật";const bd=document.createElement("div");bd.textContent="#"+e.id+" · "+(e.frame_count||1)+" khung hình\n"+historyText(e);d.append(hd,bd);row.cells[2].append(d);}
+  }
 }
 for (const b of el("historyTabs").querySelectorAll("button"))
   b.onclick = action(async () => { historyCategory = b.dataset.category; await firstPage(); });
@@ -448,7 +425,10 @@ el("resetFilters").onclick = action(() => {
   msg("");
   return firstPage();
 });
-el("newest").onclick = action(firstPage);
+el("newest").onclick = action(() => { historyOffset = Math.max(0, historyOffset - 25); return loadHistory(); });
+el("retryHistory").onclick = action(loadHistory);
+el("clearSearch").onclick = action(() => { el("historySearch").value=""; return firstPage(); });
+el("pauseHistory").onclick = () => { historyPaused=!historyPaused; el("pauseHistory").textContent=historyPaused?"Tiếp tục cập nhật":"Tạm dừng cập nhật"; el("pauseHistory").setAttribute("aria-pressed",String(historyPaused)); el("historyUpdated").textContent=historyPaused?"Đã tạm dừng cập nhật để bạn đọc.":""; if(!historyPaused) loadHistory().catch(()=>{}); };
 el("older").onclick = action(() => {
   if (!nextPage) return;
   historyOffset = nextPage;
@@ -466,7 +446,7 @@ async function refresh(background = false) {
   if (reload) lastPeople = performance.now();
   signedIn(true);
   render();
-  if (!historyOffset && !el("history").hidden) await loadHistory();
+  if (!historyPaused && !historyOffset && !el("history").hidden) await loadHistory();
 }
 let previewTag = "", previewVersion = 0, previewExpiry, staleExpiry;
 let heldUntil = 0, candidate = "", repeats = 0, waitingUntil = 0, queueNames = "";
@@ -696,9 +676,13 @@ el("personForm").onsubmit = action(async () => {
     person,
   );
   resetForm();
-  msg(isSimple() ? "Đã thêm người. Sang mục Cửa để thêm khuôn mặt." : "Đã lưu hồ sơ. Kiểm tra quyền trên thiết bị đang chọn và đăng ký mẫu nếu cần.");
   await refresh();
   if (person.consent) el("subject").value = saved.id;
+  if (isSimple() && person.consent && !editing) {
+    document.querySelector('[data-page="faces"]').click();
+    msg("Bước 2: bấm Bắt đầu thu để thêm khuôn mặt cho " + person.name + ".");
+    el("startSession").focus();
+  } else msg(isSimple() ? "Đã lưu. Kiểm tra quyền vào cửa của người này." : "Đã lưu hồ sơ. Kiểm tra quyền trên thiết bị đang chọn và đăng ký mẫu nếu cần.");
 });
 el("cancelEdit").onclick = resetForm;
 el("device").onchange = () => {

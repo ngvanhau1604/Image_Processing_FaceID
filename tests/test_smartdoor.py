@@ -1154,3 +1154,15 @@ def test_history_search_sort_pagination(lab):
     page2 = lab.admin(base + "&limit=2&offset=2").json()
     assert page1 and page2 and not ({e["id"] for e in page1} & {e["id"] for e in page2})
     assert lab.admin(base + "&sort=bogus").status_code == 422
+
+
+def test_history_visits_group_frames_and_accent_search(lab):
+    person = lab.enroll()
+    lab.admin(f"people/{person}/permission", "PUT", {"device": lab.device, "allowed": True})
+    lab.clear(); lab.scan(b"first"); lab.scan(b"sample"); lab.scan(b"sample")
+    lab.clear(); lab.scan(b"stranger"); lab.scan(b"stranger")
+    data = lab.admin(f"access/visits?device={lab.device}").json()
+    assert data["counts"]["all"] == data["counts"]["success"] + data["counts"]["failed"]
+    assert data["counts"]["success"] == 1 and data["counts"]["failed"] == 1
+    found = lab.admin(f"access/visits?device={lab.device}&q=An").json()
+    assert found["rows"] and all(any(p["name"] == "An" for p in r["people"]) for r in found["rows"])

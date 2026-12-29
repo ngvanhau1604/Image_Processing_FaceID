@@ -38,8 +38,12 @@ async function fakeFetch(url,opts={}){
   if(url.includes("/login")) data={ok:true};
   else if(url.endsWith("/people")) data=people;
   else if(url.includes("/devices/health")) data=devices;
-  else if(url.includes("/access/events/summary")) data={all:1,failed:0,success:1,opens_by_person:[{name:"Hậu",code:"hau",count:1}]};
-  else if(url.includes("/access/events")) data=[{id:1,time:Date.now(),decision:"GRANTED",reason:"authorized",execution:"stopped",faces:[{name:"Hậu",reason:"authorized"}]}];
+  else if(url.includes("/access/visits")){ if(url.includes("q=loi")) return {ok:false,status:500,json:async()=>({detail:"loi"}),headers:{has:()=>false,get:()=>null}};
+    const cat=url.includes("category=failed")?"failed":url.includes("category=success")?"success":"all";
+    const all=[{id:2,time:Date.now(),visit_start:Date.now(),decision:"DENIED",reason:"unknown",outcome:"failed",people:[],faces:[{name:null,reason:"unknown"}]},{id:1,time:Date.now()-1000,visit_start:Date.now()-1000,decision:"GRANTED",reason:"authorized",execution:"stopped",outcome:"success",people:[{id:1,name:"Hậu",code:"hau"}],faces:[{name:"Hậu",reason:"authorized"}]}];
+    let rows=cat==="all"?all:all.filter(r=>r.outcome===cat);
+    if(url.includes("q=Hau")||url.includes("q=H%E1%BA%ADu")) rows=rows.filter(r=>r.people.length);
+    data={rows,total:rows.length,counts:{all:2,failed:1,success:1},opens_by_person:[{name:"Hậu",code:"hau",count:1}],manual_opens:0}; }
   else if(url.includes("enrollment-sessions")) data=[];
   return {ok:true,status:200,json:async()=>data,headers:{has:()=>false,get:()=>null}};
 }
@@ -70,6 +74,18 @@ els.viewToggle.onclick(); console.log("simple body simple:", body.classList.cont
 // history tab
 await navButtons[3].onclick(); await tick();
 console.log("history hidden:", els.history.hidden, "events rows:", els.events.children.length, "pageInfo:", els.pageInfo.textContent);
+// filters/search/pagination/sort/error retry as ordinary user
+for(const b of tabButtons){ await b.onclick({preventDefault(){}}); await tick(); if(!els.events.children.length) throw new Error("blank history filter "+b.dataset.category); }
+els.historySearch.value="Hau"; await els.historyTools.onsubmit({preventDefault(){}}); await tick();
+if(els.events.children.length!==1) throw new Error("accent search failed");
+await els.clearSearch.onclick({preventDefault(){}}); await tick();
+els.historySort.value="name"; await els.historySort.onchange({preventDefault(){}}); await tick();
+if(els.newest.disabled!==true) throw new Error("prev pagination not disabled at first page");
+els.historySearch.value="loi"; await els.historyTools.onsubmit({preventDefault(){}}); await tick();
+if(els.retryHistory.hidden) throw new Error("retry not shown on history error");
+if(!els.events.children.length) throw new Error("history blanked on error");
+els.historySearch.value=""; await els.retryHistory.onclick({preventDefault(){}}); await tick();
+console.log("history filters/search/sort/pagination/retry ok", els.pageInfo.textContent);
 if (!html.includes("Đăng nhập quản lý cửa") || html.includes("Đăng nhập quản trị")) throw new Error("login title not unified");
 if (html.includes('value="admin"')) throw new Error("admin prefill still present");
 if (html.includes('id="subtitle"')) throw new Error("subtitle still present");
