@@ -4,6 +4,7 @@ param(
     [string]$Port = "COM10",
     [string]$ArduinoCli,
     [switch]$ManualUpload,
+    [switch]$UploadOnly,
     [switch]$RelayBench
 )
 $ErrorActionPreference = "Stop"
@@ -67,6 +68,16 @@ if ($LASTEXITCODE -ne 0) { throw "Start the existing HTTPS backend first." }
 $pattern = '(?m)^constexpr char NTP_HOST\[\] = "[^"\r\n]*";\r?$'
 if ([regex]::Matches($header, $pattern).Count -ne 1) { throw "Cannot update NTP host safely." }
 $replacement = 'constexpr char NTP_HOST[] = "' + $Address + '";'
+$backup = Join-Path $data ("backups\" + [guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory -Path $backup -Force | Out-Null
+Copy-Item -LiteralPath $config -Destination $backup
+Write-Host "Private header backup: $backup"
+if ($UploadOnly) {
+    $originalFirmware = $firmware
+    $firmware = Join-Path $data "firmware\staged\smart_door"
+    New-Item -ItemType Directory -Path $firmware -Force | Out-Null
+    $config = Join-Path $firmware "private_config.h"
+}
 [IO.File]::WriteAllText($config, [regex]::Replace($header,$pattern,$replacement), ([System.Text.UTF8Encoding]::new($false)))
 Copy-Item -LiteralPath (Join-Path $root "firmware\smart_door\smart_door.ino") -Destination $firmware -Force
 Copy-Item -LiteralPath (Join-Path $root "firmware\smart_door\defaults.h") -Destination $firmware -Force
@@ -92,6 +103,7 @@ if (-not $ArduinoCli -and -not $ManualUpload) {
     }
 }
 if (-not $ArduinoCli -or $ManualUpload) {
+    if ($UploadOnly) { throw "Arduino CLI missing. Specify -ArduinoCli." }
     $ManualUpload = $true
     Write-Host "Manual upload mode: open the updated smart_door.ino in Arduino IDE."
     Invoke-Item $firmware
@@ -105,6 +117,14 @@ else {
     Write-Host "Compiling in private directory..."
     & $ArduinoCli @cliArgs compile --fqbn $fqbn --build-path $build $firmware
     if ($LASTEXITCODE -ne 0) { throw "Compile failed; uploaded firmware and Windows Time are unchanged." }
+}
+if ($UploadOnly) {
+    & $ArduinoCli @cliArgs upload --fqbn $fqbn --port $Port --build-path $build $firmware
+    if ($LASTEXITCODE -ne 0) { throw "Upload failed. Check the board and port." }
+    foreach ($file in @("smart_door.ino","defaults.h","buzzer.h","private_config.h")) {
+        Copy-Item -LiteralPath (Join-Path $firmware $file) -Destination $originalFirmware -Force
+    }
+    return
 }
 $clock = $null
 $restoreTime = $false

@@ -230,10 +230,12 @@ function faceText(face) {
   return identity + (reasons[face.reason] || face.reason);
 }
 function historyText(e) {
-  if (!e.faces.length) return e.name ? "Hồ sơ · " + e.name : "—";
+  const wait = e.reason === "authorized_wait" ? "Lượt đã xác thực · " + (e.name || "—") : "";
+  if (!e.faces.length) return wait || (e.name ? "Hồ sơ · " + e.name : "—");
   const lines = e.faces.map((f, i) => (i + 1) + ". " + faceText(f));
   if (e.face_count > e.faces.length)
     lines.push("Chưa xử lý " + (e.face_count - e.faces.length) + " mặt còn lại");
+  if (wait) lines.unshift(wait + "\nẢnh lúc cấp lệnh");
   return lines.join("\n");
 }
 const blockReasons = ["authorized", "block_active", "cooldown", "confirm_face"];
