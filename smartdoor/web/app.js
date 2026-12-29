@@ -232,6 +232,12 @@ function relayText(e) {
   return (execution[e.execution] || "Không cấp lệnh") +
     (e.pulse_ms != null ? " · " + e.pulse_ms + " ms" : "");
 }
+function livenessText(status, score, mode) {
+  if (!status) return "";
+  return "Liveness: " + status +
+    (score == null ? "" : " " + Number(score).toFixed(3)) +
+    (mode ? " (" + mode + ")" : "");
+}
 function faceText(face) {
   const p = face.name ? face : people.find(p => p.id === face.person);
   const identity = p ? p.name + " (" + p.code + ") · " : "";
@@ -241,6 +247,8 @@ function historyText(e) {
   const wait = e.reason === "authorized_wait" ? "Lượt đã xác thực · " + (e.name || "—") : "";
   if (!e.faces.length) return wait || (e.name ? "Hồ sơ · " + e.name : "—");
   const lines = e.faces.map((f, i) => (i + 1) + ". " + faceText(f));
+  const live = livenessText(e.liveness_status, e.liveness_score, e.liveness_mode);
+  if (live) lines.push(live);
   if (e.face_count > e.faces.length)
     lines.push("Chưa xử lý " + (e.face_count - e.faces.length) + " mặt còn lại");
   if (wait) lines.unshift(wait + "\nẢnh lúc cấp lệnh");
@@ -284,11 +292,7 @@ async function loadHistory() {
       new Date(e.time).toLocaleString("vi-VN") + "\n#" + e.id + summary,
       deviceName(device), historyText(e),
       grants.length ? "Cấp " + grants.length + " lệnh" : states[e.decision],
-      (reasons[e.reason] || e.reason) + (e.liveness_status
-        ? " · Liveness " + e.liveness_status +
-          (e.liveness_score == null ? "" : " " + Number(e.liveness_score).toFixed(3)) +
-          (e.liveness_mode ? " (" + e.liveness_mode + ")" : "")
-        : ""),
+      reasons[e.reason] || e.reason,
       grants.length > 1 ? stopped + "/" + grants.length + " đã báo ngắt · xem từng khung để đối chiếu" :
         relayText(grants[0] || e),
     ]);
@@ -400,6 +404,7 @@ function markStale() {
   }
   el("faceList").replaceChildren();
   el("frameStatus").textContent = "Ảnh cũ · Không dùng để xác thực";
+  el("liveLiveness").textContent = "Liveness: ảnh cũ, chưa có điểm mới";
   el("feedback").textContent = "";
   el("manual").disabled = true;
   waitingUntil = heldUntil = 0;
@@ -417,6 +422,7 @@ function clearPreview() {
   el("preview").hidden = true;
   el("faceList").replaceChildren();
   el("frameStatus").textContent = "Đang chờ ảnh";
+  el("liveLiveness").textContent = "Liveness: chưa có khung hình";
   el("policy").textContent = "";
   el("feedback").textContent = "";
 }
@@ -427,10 +433,9 @@ function drawFaces(ctx, boxes, result) {
   const state = stopped ? "Dừng cấp block" : states[result.decision];
   el("frameStatus").textContent = result.count + " mặt · Backend · " + state +
     " · " + (reasons[result.reason] || result.reason);
-  if (result.liveness_status) {
-    el("frameStatus").textContent += " · Liveness: " + result.liveness_status +
-      (result.liveness_score == null ? "" : " " + result.liveness_score.toFixed(3));
-  }
+  el("liveLiveness").textContent =
+    livenessText(result.liveness_status, result.liveness_score, result.liveness_mode) ||
+    (result.enrolling ? "Liveness: không chấm khi thu mẫu" : "Liveness: chưa chấm khung này");
   if (result.wait_ms > 0) {
     el("frameStatus").textContent = result.count + " mặt · Đã xác nhận quyền · Còn khoảng " +
       Math.ceil(result.wait_ms / 1000) + " giây nghỉ · Đã giữ lượt";

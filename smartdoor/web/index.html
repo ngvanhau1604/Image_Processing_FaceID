@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Smart Door IoT · Quản lý khóa cửa</title>
     <link rel="stylesheet" href="/assets/style.css" />
-    <script src="/assets/app.js" defer></script>
+    <script src="/assets/app.js?v=liveness-ui-1" defer></script>
   </head>
   <body>
     <header>
@@ -83,6 +83,7 @@
             <canvas id="preview" hidden aria-label="Ảnh mới nhất từ thiết bị"></canvas>
             <div>
               <strong id="frameStatus">Đang chờ ảnh</strong>
+              <p id="liveLiveness" role="status">Liveness: chưa có khung hình</p>
               <ol id="faceList"></ol>
               <p id="policy"></p>
               <p id="relayStatus"></p>

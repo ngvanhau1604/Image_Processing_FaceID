@@ -514,6 +514,7 @@ def verify_frame(request, body, state):
             summary = dict(
                 faces=[vars(f) for f in faces], count=obs.count, reason=result.reason,
                 liveness_status=result.liveness_status, liveness_score=result.liveness_score,
+                liveness_mode=getattr(getattr(state, "liveness", None), "mode", None),
                 wait_ms=result.remaining_ms, waiting=sorted(result.waiting), admitted=sorted(result.admitted), camera_only=disabled,
                 decision=result.status, enrolling=session is not None, request=ticket.request,
             )
