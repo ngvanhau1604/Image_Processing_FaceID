@@ -662,6 +662,8 @@ def events(
     limit: int = Query(100, ge=1, le=100),
 ):
     clauses, args = [], []
+    if reason != "no_face":
+        clauses.append("e.reason NOT IN ('no_face','duplicate_frame','sample_collected','duplicate_sample','context_changed')")
     for predicate, value in (
         ("e.device=?", device), ("e.decision=?", decision), ("e.id<?", before),
         ("e.time>=?", since), ("e.time<?", until),
@@ -734,7 +736,7 @@ def events_summary(
     Scope is the current device/person/time filter; category and decision
     filters are intentionally excluded so tab counts stay comparable.
     """
-    clauses, args = [], []
+    clauses, args = ["e.reason NOT IN ('no_face','duplicate_frame','sample_collected','duplicate_sample','context_changed')"], []
     for predicate, value in (("e.device=?", device), ("e.time>=?", since), ("e.time<?", until)):
         if value is not None:
             clauses.append(predicate)

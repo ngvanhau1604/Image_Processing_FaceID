@@ -187,3 +187,28 @@ body.simple details.technical { display: none; }
 #historyTabs { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
 #historyTabs button[aria-pressed="true"] { font-weight: 700; }
 details.technical summary { cursor: pointer; color: #425859; font-size: .9rem; }
+
+/* Simple user redesign: Nielsen minimalist/real-world language, WCAG large targets. */
+#doorStatus{display:none;align-items:center;gap:8px;font-weight:700}
+#doorStatus i{width:14px;height:14px;border-radius:50%;background:#35d07f;box-shadow:0 0 0 3px #ffffff33}
+#doorStatus[data-state="slow"] i{background:#ffb020}#doorStatus[data-state="offline"] i{background:#ff5a5a}
+body.simple{font-size:18px;line-height:1.6;background:#f4f7f6}
+body.simple #doorStatus{display:inline-flex}
+body.simple .bar,body.simple #frameStatus,body.simple #historyTools label:nth-child(2),
+body.simple #enrollForm details,body.simple #faces>p:first-of-type{display:none}
+body.simple main{max-width:880px;padding:20px 16px 48px}
+body.simple .panel{border-radius:20px;padding:28px;box-shadow:0 8px 28px #173c4014}
+body.simple h1{font-size:2rem} body.simple button,body.simple input,body.simple select{min-height:48px;border-radius:12px;padding:12px 18px}
+body.simple button:focus-visible,body.simple input:focus-visible,body.simple select:focus-visible{outline:3px solid #ffb020;outline-offset:2px}
+body.simple nav{gap:10px} body.simple nav button{flex:1;font-weight:700}
+body.simple #visit{font-size:1.25rem;padding:18px;border-radius:14px}
+body.simple .live{grid-template-columns:1fr} body.simple #preview{border-radius:16px}
+body.simple #startSession{font-size:1.15rem;font-weight:800;padding:14px 28px}
+body.simple #cancelSession{background:white;color:#8a2635;border-color:#c98a94}
+body.simple #historyTabs button{flex:1} body.simple table{font-size:1rem}
+@media(max-width:640px){body.simple .panel{padding:20px}body.simple nav button{flex-basis:30%}body.simple header{gap:10px;padding:14px 16px}body.simple header strong{font-size:1.2rem}}
+
+#opensCards{display:none;gap:12px;flex-wrap:wrap;margin:16px 0}
+#opensCards article{background:#eef7f4;border:1px solid #cfe3dc;border-radius:16px;padding:16px 20px;display:grid;gap:2px;min-width:170px}
+#opensCards strong{font-size:1.15rem}#opensCards span{color:#31584f}
+body.simple #opensSummary{display:none}body.simple #opensCards{display:flex}

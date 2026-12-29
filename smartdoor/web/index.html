@@ -5,11 +5,11 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Smart Door IoT · Quản lý khóa cửa</title>
     <link rel="stylesheet" href="/assets/style.css" />
-    <script src="/assets/app.js?v=session-weights-auto-calibration-1" defer></script>
+    <script src="/assets/app.js?v=simple-ux-2" defer></script>
   </head>
   <body>
     <header>
-      <strong>Smart Door IoT</strong><span>Kiểm soát ra vào</span
+      <strong>Smart Door IoT</strong><span>Kiểm soát ra vào</span><span id="doorStatus" role="status" aria-label="Cửa đang hoạt động tốt"><i aria-hidden="true"></i><b hidden></b></span
       ><button id="viewToggle" type="button">Bản đầy đủ (demo)</button
       ><button id="logout" hidden>Đăng xuất</button>
     </header>
@@ -78,7 +78,7 @@
           </div>
         </section>
         <section id="faces" class="panel" hidden>
-          <h1>Nhận diện trực tiếp</h1>
+          <h1 id="facesTitle">Cửa nhà bạn</h1>
           <div id="visit" role="status">Chờ lượt truy cập</div>
           <div class="live">
             <canvas id="preview" hidden aria-label="Ảnh mới nhất từ thiết bị"></canvas>
@@ -91,7 +91,7 @@
               <p>Chỉ cần một người có quyền được xác nhận qua hai ảnh liên tiếp.</p>
             </div>
           </div>
-          <h1>Đăng ký khuôn mặt</h1>
+          <h1>Thêm khuôn mặt</h1>
           <p>
             Chọn người, bấm <strong>Bắt đầu thu</strong>, làm theo hướng dẫn góc trên màn hình khoảng 10 giây. Thu xong dùng được ngay; hiệu chỉnh tự động, không cần terminal. Thu thêm phiên có kính/không kính khi cần; hệ thống dùng tối đa 3 phiên gần nhất (trọng số 1,00 / 0,98 / 0,96).
           </p>
@@ -149,7 +149,7 @@
             <button type="button" data-category="failed">Thất bại</button>
             <button type="button" data-category="success">Thành công</button>
           </nav>
-          <p id="opensSummary" role="status"></p>
+          <p id="opensSummary" role="status"></p><div id="opensCards" aria-label="Số lần mở cửa của từng người"></div>
           <label class="check"><input id="detail" type="checkbox" /> Hiện từng khung hình</label>
           <form id="filters">
             <label>Người dùng<select id="filterPerson"></select></label>

@@ -10,7 +10,7 @@ ACCESS = (ROOT / "smartdoor/access.py").read_text(encoding="utf-8")
 def test_live_panel_has_dedicated_liveness_line():
     assert 'id="liveLiveness"' in INDEX
     assert 'livenessText(result.liveness_status, result.liveness_score, result.liveness_mode)' in APP
-    assert "app.js?v=session-weights-auto-calibration-1" in INDEX  # bust cached pre-liveness script
+    assert "app.js?v=simple-ux-2" in INDEX  # bust cached pre-liveness script
 
 
 def test_history_face_cell_shows_liveness():
@@ -28,3 +28,19 @@ def test_simple_and_full_views_and_plain_history():
     assert 'id="opensSummary"' in INDEX
     assert "turnText" in APP and "Chi tiết kỹ thuật" in APP
     assert "body.simple" in pathlib.Path("smartdoor/web/style.css").read_text()
+
+def test_simple_view_hides_device_management_and_shows_status_dot():
+    assert 'id="doorStatus"' in INDEX
+    css = pathlib.Path("smartdoor/web/style.css").read_text()
+    assert "body.simple .bar" in css and "min-height:48px" in css
+    assert "setDoorStatus" in APP and "Cửa đang hoạt động tốt" in APP
+
+def test_simple_history_opens_are_cards_not_confusing_line():
+    assert 'id="opensCards"' in INDEX and "opensCards" in APP
+    css = pathlib.Path("smartdoor/web/style.css").read_text()
+    assert "body.simple #opensSummary{display:none}" in css
+
+def test_history_excludes_no_face_and_has_empty_state():
+    access = pathlib.Path("smartdoor/access.py").read_text()
+    assert access.count("no_face','duplicate_frame") >= 2
+    assert "Chưa có lượt nào trong mục này" in APP

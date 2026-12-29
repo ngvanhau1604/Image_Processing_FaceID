@@ -166,3 +166,7 @@ Bật chặn (chỉ sau khi đo đạt):
 5. Người lạ thật không mở; ảnh/video điện thoại ghi liveness spoof ở observe.
 6. Thu tới phiên thứ tư, kiểm tra phiên cũ vào lưu trữ và danh sách web đúng.
 7. Kiểm tra độ ổn định 15 phút đối chiếu mốc trước.
+
+
+### Nguyên tắc giao diện người dùng đơn giản
+Bản đơn giản bỏ chọn thiết bị và chữ trạng thái kỹ thuật; cửa tốt chỉ hiện chấm xanh, có vấn đề mới hiện nhãn ngắn. Thiết kế theo Nielsen Norman Group (trạng thái hệ thống, ngôn ngữ đời thường, tối giản) https://www.nngroup.com/articles/ten-usability-heuristics/ và WCAG 2.2 (tương phản, vùng chạm lớn; mục tiêu thiết kế 44px) https://www.w3.org/TR/WCAG22/ . Bản đầy đủ (demo) giữ quản lý thiết bị/kỹ thuật.

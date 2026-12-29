@@ -57,8 +57,19 @@ const execution = {
 const states = { GRANTED: "Cấp lệnh", DENIED: "Không cấp lệnh mới", ERROR: "Lỗi" };
 const deviceName = (d) =>
   d.id === "esp-demo" ? "OV3660 — relay giả lập" : d.simulated ? "Webcam · thiết bị giả lập" : "ESP32-S3 N16R8 · OV3660 · LY-03";
+function setDoorStatus(state, label) {
+  const box = el("doorStatus");
+  box.dataset.state = state;
+  box.setAttribute("aria-label", label);
+  box.querySelector("b").hidden = state === "online";
+  box.querySelector("b").textContent = state === "online" ? "" : label;
+}
 function applyView(simple) {
   document.body.classList.toggle("simple", simple);
+  document.querySelector('[data-page="faces"]').textContent = simple ? "Cửa" : "Camera và đăng ký khuôn mặt";
+  document.querySelector('[data-page="users"]').textContent = simple ? "Người được vào" : "Người dùng và quyền";
+  document.querySelector('[data-page="history"]').textContent = simple ? "Lịch sử" : "Lịch sử truy cập";
+  el("facesTitle").textContent = simple ? "Cửa nhà bạn" : "Nhận diện trực tiếp";
   el("viewToggle").textContent = simple ? "Bản đầy đủ (demo)" : "Bản đơn giản";
   try { localStorage.setItem("smartdoor-view", simple ? "simple" : "full"); } catch {}
 }
@@ -83,7 +94,7 @@ function signedIn(active) {
 function offline() {
   el("network").hidden = false;
   el("network").textContent = "Mất kết nối với máy chủ. Đang tự thử lại…";
-  el("connection").textContent = "Chưa rõ trạng thái thiết bị";
+  el("connection").textContent = "Chưa rõ trạng thái thiết bị"; setDoorStatus("offline", "Mất kết nối");
   el("hardwareState").textContent = "Chưa rõ trạng thái thiết bị";
   el("connection").dataset.state = "offline";
   el("mode").textContent = "";
@@ -159,6 +170,7 @@ function render() {
   el("connection").textContent = device.link === "live" ? "Đang nhận ảnh" :
     device.link === "slow" ? "Ảnh cập nhật chậm · Chờ ảnh mới" : "Ngoại tuyến · chưa có ảnh mới";
   el("connection").dataset.state = device.link === "live" ? "online" : device.link || "offline";
+  setDoorStatus(el("connection").dataset.state, device.link === "live" ? "Cửa đang hoạt động tốt" : device.link === "slow" ? "Camera đang chậm" : "Camera mất kết nối");
   el("mode").textContent = device.simulated ? "Giả lập" : !device.online ? "ESP32 · chưa rõ đầu ra"
     : device.camera_only ? "Chỉ camera · relay tắt" : "ESP32 · chế độ relay";
   el("mode").dataset.bench = String(!device.simulated && device.online && !device.camera_only);
@@ -307,7 +319,9 @@ async function loadHistory() {
   const query = el("historySearch").value.trim();
   if (query) params.set("q", query);
   loadHistorySummary(device).catch(() => {});
-  const rows = await api("access/events?" + params);
+  let rows;
+  try { rows = await api("access/events?" + params); }
+  catch (e) { el("pageInfo").textContent = "Chưa tải được lịch sử. Bấm Chung để thử lại."; throw e; }
   if (seq !== historyVersion) return;
   nextPage = rows.length > 25 ? historyOffset + 25 : null;
   el("older").disabled = !nextPage;
@@ -315,6 +329,10 @@ async function loadHistory() {
     ? Math.min(rows.length, 25) + " lượt" + (historyOffset ? " · trang " + (historyOffset / 25 + 1) : " · tự cập nhật")
     : "Không có khung hình phù hợp";
   el("events").replaceChildren();
+  if (!rows.length) {
+    const row = cells(el("events"), ["", "", "Chưa có lượt nào trong mục này", "", "", ""]);
+    row.cells[2].colSpan = 4;
+  }
   for (const {items} of historyGroups(rows.slice(0, 25))) {
     const e = items[0], grants = items.filter(x => x.decision === "GRANTED");
     const summary = items.length > 1 ? " · " + items.length + " ảnh" : "";
@@ -358,6 +376,15 @@ async function loadHistorySummary(device) {
     (o.name ? o.name + " (" + o.code + ")" : "Mở thử thủ công") + ": " + o.count + " lượt").join(" · ");
   el("opensSummary").textContent = "Tổng lượt mở cửa" + range + ": " +
     (opens || "chưa có lượt mở nào") + ".";
+  el("opensCards").replaceChildren(...sum.opens_by_person.map(o => {
+    const card = document.createElement("article");
+    const name = document.createElement("strong");
+    name.textContent = o.name || "Mở thử";
+    const count = document.createElement("span");
+    count.textContent = o.count + " lần mở cửa";
+    card.append(name, count);
+    return card;
+  }));
 }
 for (const b of el("historyTabs").querySelectorAll("button"))
   b.onclick = action(async () => { historyCategory = b.dataset.category; await firstPage(); });
@@ -469,7 +496,7 @@ function markStale() {
   el("preview").classList.add("stale");
   if (el("connection").dataset.state === "online") {
     el("connection").dataset.state = "slow";
-    el("connection").textContent = "Ảnh cập nhật chậm · Chờ ảnh mới";
+    el("connection").textContent = "Ảnh cập nhật chậm · Chờ ảnh mới"; setDoorStatus("slow", "Camera đang chậm");
   }
   el("faceList").replaceChildren();
   el("frameStatus").textContent = "Ảnh cũ · Không dùng để xác thực";
