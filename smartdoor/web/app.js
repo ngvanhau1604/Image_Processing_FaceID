@@ -146,9 +146,9 @@ function render() {
   );
   const device = devices.find((d) => d.id === el("device").value);
   if (!device) return;
-  el("connection").textContent = device.online ? "Đang nhận ảnh" :
+  el("connection").textContent = device.link === "live" ? "Đang nhận ảnh" :
     device.link === "slow" ? "Ảnh cập nhật chậm · Chờ ảnh mới" : "Ngoại tuyến · chưa có ảnh mới";
-  el("connection").dataset.state = device.online ? "online" : device.link || "offline";
+  el("connection").dataset.state = device.link === "live" ? "online" : device.link || "offline";
   el("mode").textContent = device.simulated ? "Giả lập" : !device.online ? "ESP32 · chưa rõ đầu ra"
     : device.camera_only ? "Chỉ camera · relay tắt" : "ESP32 · chế độ relay";
   el("mode").dataset.bench = String(!device.simulated && device.online && !device.camera_only);
@@ -383,6 +383,10 @@ function visit(result, age) {
 function markStale() {
   if (el("preview").hidden || el("preview").classList.contains("stale")) return;
   el("preview").classList.add("stale");
+  if (el("connection").dataset.state === "online") {
+    el("connection").dataset.state = "slow";
+    el("connection").textContent = "Ảnh cập nhật chậm · Chờ ảnh mới";
+  }
   el("faceList").replaceChildren();
   el("frameStatus").textContent = "Ảnh cũ · Không dùng để xác thực";
   el("feedback").textContent = "";

@@ -155,7 +155,7 @@ def prepare_firmware(store, profile, url, ssid, password, ntp, relay_enabled=Fal
         raise ValueError("Chạy smartdoor.setup trước")
     directory = store.folder / "firmware" / "smart_door"
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-    for name in ("smart_door.ino", "defaults.h", "buzzer.h"):
+    for name in ("smart_door.ino", "defaults.h", "buzzer.h", "transport.h"):
         shutil.copyfile(ROOT / "firmware" / "smart_door" / name, directory / name)
     constants = {
         "WIFI_NAME": ssid,

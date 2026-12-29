@@ -15,13 +15,13 @@ import threading
 import time
 import uuid
 from collections import Counter
-from math import ceil
 
 import psutil
 import requests
 import uvicorn
 
 from .hardware import make_tls
+from .link_report import percentiles, report
 from .lan_time import NTP_EPOCH, serve_once, timestamp, validate_lan
 from .preflight import check
 from .storage import ROOT, data_directory, now_ms
@@ -109,11 +109,9 @@ def metrics(rows):
     gaps = [b[0]-a[0] for a, b in zip(rows, rows[1:]) if a[3] == b[3] and b[0] >= a[0]]
     elapsed = [at-sent for at, sent, _, _ in rows if sent is not None and at >= sent]
 
-    def percentiles(samples):
-        values = sorted(samples)
-        return [values[ceil(len(values)*p)-1] for p in (.5, .95)] if values else []
-
-    return dict(frames=len(rows), processing_timeout=sum(r[2] == "processing_timeout" for r in rows),
+    return dict(frames=len(rows), span_ms=rows[-1][0]-rows[0][0] if rows else 0,
+                boots=len({r[3] for r in rows}), max_gap_ms=max(gaps, default=None),
+                processing_timeout=sum(r[2] == "processing_timeout" for r in rows),
                 gap_ms_p50_p95=percentiles(gaps), sent_to_decision_ms_p50_p95=percentiles(elapsed),
                 gaps_over_3500=sum(x > 3500 for x in gaps))
 
@@ -131,7 +129,7 @@ def serial_summary(path):
     return dict(counts)
 
 
-def status(root, host):
+def status(root, host, stages=False):
     print("HTTPS", probe_web(root, host), "SNTP", probe_clock(host))
     with sqlite3.connect((root/"smartdoor.db").as_uri()+"?mode=ro", uri=True) as db:
         row = db.execute("SELECT time,reason,sent_at FROM events WHERE device='door-kit' ORDER BY id DESC LIMIT 1").fetchone()
@@ -140,9 +138,14 @@ def status(root, host):
                   "sent_to_decision_ms", row[0]-row[2] if row[2] else "unknown")
         else:
             print("door-kit: no signed frame logged")
-        rows = db.execute("SELECT time,sent_at,reason,boot FROM events "
-                          "WHERE device='door-kit' AND time>? ORDER BY id", (now_ms()-900000,)).fetchall()
-        print("Last 15 min", metrics(rows))
+        end = now_ms()
+        rows = db.execute("SELECT time,sent_at,reason,boot,request FROM events "
+                          "WHERE device='door-kit' AND time>? AND time<=? ORDER BY id",
+                          (end-900000, end)).fetchall()
+        print("Last 15 min", metrics([r[:4] for r in rows]))
+        if stages:
+            for name, values in report(root, [(r[0], r[3], r[4]) for r in rows], end).items():
+                print(name, values)
         print("Serial tail (up to 1 MB)", serial_summary(root/"serial.log"))
     configured(root, host)
 
@@ -233,12 +236,13 @@ def main():
     parser.add_argument("--owner", type=int)
     parser.add_argument("--token")
     parser.add_argument("--wifi", action="store_true")
+    parser.add_argument("--stages", action="store_true")
     args = parser.parse_args()
     host = args.address
     _, subnet = validate_lan(host, f"{host}/{args.prefix}")
     root = data_directory()
     if args.mode == "check":
-        status(root, host)
+        status(root, host, args.stages)
     elif args.mode == "network":
         if probe_web(root, host):
             raise RuntimeError("Stop HTTPS before updating network settings")

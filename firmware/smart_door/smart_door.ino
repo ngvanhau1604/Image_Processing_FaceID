@@ -3,6 +3,7 @@
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
 #include <esp_camera.h>
+#include <esp_wifi.h>
 #include <esp_random.h>
 #include <esp_timer.h>
 #include <mbedtls/md.h>
@@ -15,6 +16,8 @@
 #endif
 
 #include "buzzer.h"
+#include "transport.h"
+Transport::CameraRate cameraRate;
 Sound::Link linkState;
 esp_timer_handle_t closingCue = nullptr;
 uint32_t nextStopRetry = 0;
@@ -36,6 +39,7 @@ constexpr uint32_t TIMER_GUARD_US = 10000;
 class DoorTLS : public WiFiClientSecure {
  public:
   using WiFiClientSecure::connect;
+  uint32_t worstWrite=0, written=0;
   uint32_t connectMs=0, sendMs=0, lastWrite=0, connections=0;
   int connect(const char* host, uint16_t port, int32_t timeout) override {
     uint32_t start=millis();
@@ -49,7 +53,12 @@ class DoorTLS : public WiFiClientSecure {
     size_t done=0;
     while (done<length) {
       size_t chunk=length-done;
-      size_t n=WiFiClientSecure::write(bytes+done,chunk>4096 ? 4096 : chunk);
+      if (chunk>4096) chunk=4096;
+      uint32_t at=millis();
+      size_t n=WiFiClientSecure::write(bytes+done,chunk);
+      uint32_t duration=millis()-at;
+      if (duration>worstWrite) worstWrite=duration;
+      written+=n;
       if (!n) break;
       done+=n;
     }
@@ -147,7 +156,7 @@ bool post(const char* path, const Ticket& t, uint8_t* data, size_t len, String& 
   http.addHeader("X-Request",t.request); http.addHeader("X-Nonce",t.nonce);
   http.addHeader("X-Sent",String(t.sent)); http.addHeader("X-Signature",signature);
   uint32_t begin=millis(), before=tls.connections;
-  tls.connectMs=tls.sendMs=0;
+  tls.worstWrite=tls.written=tls.connectMs=tls.sendMs=0;
   tls.lastWrite=begin;
   int status=http.POST(data,len);
   bool ok=status==200 && http.getSize()>0 && http.getSize()<512;
@@ -158,10 +167,11 @@ bool post(const char* path, const Ticket& t, uint8_t* data, size_t len, String& 
   }
   static unsigned errors=0;
   if (!ok) ++errors;
-  Serial.printf("request=%s path=%s bytes=%u status=%d connect_ms=%lu tx_ms=%lu reply_ms=%lu reused=%d connections=%lu errors=%u\n",
+  Serial.printf("request=%s path=%s bytes=%u status=%d connect_ms=%lu tx_ms=%lu reply_ms=%lu reused=%d connections=%lu errors=%u worst_write_ms=%lu tls_written=%lu\n",
     t.request.c_str(),path,(unsigned)len,status,(unsigned long)tls.connectMs,(unsigned long)tls.sendMs,
     (unsigned long)(tls.lastWrite==begin && !tls.sendMs && tls.connectMs ? 0 : millis()-tls.lastWrite),
-    before==tls.connections,(unsigned long)tls.connections,errors);
+    before==tls.connections,(unsigned long)tls.connections,errors,
+    (unsigned long)tls.worstWrite,(unsigned long)tls.written);
   http.end();
   if (!ok) tls.stop();
   static uint32_t resync=0;
@@ -272,7 +282,7 @@ bool initCamera() {
   c.pin_xclk=CAM_PINS[8]; c.pin_pclk=CAM_PINS[9]; c.pin_vsync=CAM_PINS[10]; c.pin_href=CAM_PINS[11];
   c.pin_sccb_sda=CAM_PINS[12]; c.pin_sccb_scl=CAM_PINS[13]; c.pin_pwdn=CAM_PINS[14]; c.pin_reset=CAM_PINS[15];
   c.ledc_timer=LEDC_TIMER_0; c.ledc_channel=LEDC_CHANNEL_0; c.xclk_freq_hz=20000000;
-  c.pixel_format=PIXFORMAT_JPEG; c.frame_size=FRAMESIZE_VGA; c.jpeg_quality=12;
+  c.pixel_format=PIXFORMAT_JPEG; c.frame_size=FRAMESIZE_VGA; c.jpeg_quality=cameraRate.quality;
   c.fb_count=2; c.fb_location=CAMERA_FB_IN_PSRAM; c.grab_mode=CAMERA_GRAB_LATEST;
   if (esp_camera_init(&c)!=ESP_OK) return false;
   auto* sensor=esp_camera_sensor_get();
@@ -299,6 +309,11 @@ void setup() {
     relayFault=gpio_set_level(pin,!RELAY_ACTIVE_HIGH)!=ESP_OK ||
                gpio_set_direction(pin,GPIO_MODE_OUTPUT)!=ESP_OK;
   }
+#if ARDUINO_USB_CDC_ON_BOOT && ARDUINO_USB_MODE
+  // A paused Serial monitor must not stall capture or relay acknowledgements.
+  Serial.setTxBufferSize(2048);
+  Serial.setTxTimeoutMs(5);
+#endif
   Serial.begin(115200);
   if (relayFault) return;
   if (!initCamera()) { idleReason="Camera idle: check verified OV3660 DVP map and OPI PSRAM."; return; }
@@ -351,6 +366,10 @@ void loop() {
     delay(linkState.retryMs()); return;
   }
   if (!networkReady) {
+    WiFi.setSleep(false);
+    wifi_ps_type_t ps=WIFI_PS_NONE;
+    int psState=esp_wifi_get_ps(&ps)==ESP_OK ? int(ps) : -1;
+    Serial.printf("Wi-Fi ps=%d channel=%d (0=no power save)\n",ps,int(WiFi.channel()));
     Serial.printf("Wi-Fi connected IP=%s RSSI=%d dBm\n",WiFi.localIP().toString().c_str(),static_cast<int>(WiFi.RSSI()));
     configTime(0,0,NTP_HOST);
     networkReady=true;
@@ -368,7 +387,8 @@ void loop() {
   reportStopped();
   if (!ready) return;
   uint32_t started=millis();
-  static uint32_t lastCapture=0;
+  static uint32_t lastCapture=0, previousDone=0, planned=0;
+  uint32_t idleMs=previousDone ? started-previousDone : 0;
   camera_fb_t* frame=nullptr;
   int64_t ageUs=0;
   for (int attempt=0;attempt<3;++attempt) {
@@ -386,11 +406,14 @@ void loop() {
     reportWait("Camera JPEG capture failed"); delay(linkState.retryMs()); return;
   }
   Ticket pending=makeTicket((ageUs+999)/1000);
-  Serial.printf("request=%s capture_ms=%lu frame_age_ms=%ld gap_ms=%lu RSSI=%d\n",pending.request.c_str(),
-    (unsigned long)(millis()-started),(long)(ageUs/1000),(unsigned long)(lastCapture ? started-lastCapture : 0),(int)WiFi.RSSI());
+  Serial.printf("request=%s capture_ms=%lu frame_age_ms=%ld gap_ms=%lu RSSI=%d jpeg_q=%d idle_ms=%lu planned_ms=%lu\n",pending.request.c_str(),
+    (unsigned long)(millis()-started),(long)(ageUs/1000),(unsigned long)(lastCapture ? started-lastCapture : 0),(int)WiFi.RSSI(),cameraRate.quality,(unsigned long)idleMs,(unsigned long)planned);
   lastCapture=started;
   String reply;
+  unsigned jpegBytes=frame->len;
+  uint32_t uploadStart=millis();
   bool ok=frame->format==PIXFORMAT_JPEG && post(VERIFY,pending,frame->buf,frame->len,reply);
+  previousDone=millis();
   esp_camera_fb_return(frame);
   String decision="ERROR", reason="transport_or_invalid_reply";
   int64_t expires=0;
@@ -411,12 +434,21 @@ void loop() {
     }
   }
   Serial.printf("request=%s decision=%s reason=%s latency_ms=%lu\n",pending.request.c_str(),decision.c_str(),reason.c_str(),(unsigned long)(millis()-started));
+  static bool idle=false;
+  if (verified && decision!="ERROR") idle=reason=="no_face";
+  int nextQ=cameraRate.target(jpegBytes,previousDone-uploadStart,!verified || decision=="ERROR",idle);
+  if (nextQ!=cameraRate.quality) {
+    auto* sensor=esp_camera_sensor_get();
+    if (sensor && sensor->set_quality && sensor->set_quality(sensor,nextQ)==0) cameraRate.applied(nextQ);
+    else Serial.println("Camera quality update failed");
+  }
   if (!verified || decision=="ERROR" || WiFi.status()!=WL_CONNECTED) {
     Sound::schedule();
     previousFrame="";
     if (linkState.failure(millis())) Sound::play("offline");
     reportStopped();
-    delay(linkState.retryMs());
+    planned=Transport::retryDelay(linkState.failures,millis()-started);
+    delay(planned);
     return;
   }
   previousFrame=pending.request;
@@ -436,5 +468,6 @@ void loop() {
   }
   reportStopped();
   uint32_t spent=millis()-started;
-  delay(spent<interval ? interval-spent : 10);
+  planned=spent<interval ? interval-spent : 10;
+  delay(planned);
 }

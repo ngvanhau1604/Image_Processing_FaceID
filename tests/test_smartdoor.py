@@ -888,6 +888,9 @@ def test_missing_upload_never_enters_verification(lab, failure, code):
     with pytest.raises(HTTPException) as exc:
         asyncio.run(bounded_body(Request(scope, receive)))
     assert exc.value.status_code == code
+    assert scope["timing"]["size"] == 4 and scope["timing"]["chunks"] == 1
+    if code in (499, 408):
+        assert exc.value.headers["Connection"] == "close"
     assert lab.app.state.transport[exc.value.detail] == 1
     assert lab.admin("access/events").json() == [] and not lab.app.state.preview
 
@@ -907,14 +910,16 @@ def test_live_slow_offline_and_snapshot_clock(lab, monkeypatch):
 
     lab.app.state.preview = Updated(lab.app.state.preview)
     monkeypatch.setattr("smartdoor.access.now_ms", lambda: clock[0])
-    for offset, link in [(0, "live"), (4800, "slow"), (11000, "offline")]:
+    for offset, link in [(0, "live"), (1504, "live"), (1505, "slow"), (3504, "slow"),
+                         (3505, "slow"), (4800, "slow"), (11000, "offline")]:
         clock[0] = snap[0]+offset
         row = next(d for d in lab.admin("devices/health").json() if d["id"] == lab.device)
-        assert row["link"] == link and row["online"] == (link == "live")
+        fresh = offset < 3505
+        assert row["link"] == link and row["online"] == fresh
         preview = lab.admin("devices/door-kit/preview")
-        assert preview.status_code == (200 if link == "live" else 204)
-        assert ("x-preview-stale" in preview.headers) == (link == "slow")
-        if link != "live":
+        assert preview.status_code == (200 if fresh else 204)
+        assert ("x-preview-stale" in preview.headers) == (not fresh and link == "slow")
+        if not fresh:
             assert lab.admin("access/manual-unlock", "POST", dict(device=lab.device)).status_code == 409
 
 

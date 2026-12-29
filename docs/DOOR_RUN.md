@@ -90,7 +90,22 @@ Mỗi lượt ghi thời điểm, mã thử, điều kiện, kết quả mong đ
 | P1 · còi, lượt chờ, relay | Ba nhịp, mất dấu hủy lượt, 2/10 | Đã đổi 5 nhịp, giữ lượt, 4/6, kiểm tra quyền và xác nhận đầu ra | Nghe thật, chuyển động, nhiệt và dòng |
 | P1 · vận hành | Còn thiếu lệnh chung | Đã có Run, Check, Stop, Logs, CameraOnly, RelayBench và Network | Kiểm tra trực tiếp trên Wi-Fi, COM và dịch vụ Windows thật |
 
-**Đọc log.** Ghép request trên Serial với verify trong lan.log. db_auth_ms gồm kiểm tra chữ ký và giao dịch đầu. db_decision_ms gồm đối sánh, kiểm tra quyền, ghi sự kiện và commit. send_ms là thời gian trả qua ASGI, reply_ms ở ESP32 tính từ lúc ghi xong tới khi nhận xong. Các khoảng có thể lồng nhau. Check báo p50/p95 trong 15 phút và đếm lỗi từ tối đa 1 MB cuối Serial. Giữ log ở máy.
+**Đọc log.** Ghép request trên Serial với verify trong lan.log. db_auth_ms gồm kiểm tra chữ ký và giao dịch đầu. db_decision_ms gồm đối sánh, kiểm tra quyền, ghi sự kiện và commit. send_ms là thời gian trả qua ASGI, reply_ms ở ESP32 tính từ lúc ghi xong tới khi nhận xong. Các khoảng có thể lồng nhau. Check báo p50/p95 trong 15 phút và tách bộ đếm Serial tích lũy riêng. Giữ log ở máy.
+
+### Đo gián đoạn sau aa7776c
+
+Nạp lại bằng CameraOnly -Trace theo mục trên. Chạy liên tục hơn 15 phút sau khi nhìn thấy ảnh đầu tiên. Giữ web mở, chuyển giữa camera và lịch sử, ghi riêng lúc can thiệp vật lý. Chạy lệnh sau ở cửa sổ PowerShell thứ hai khi phiên vẫn đang hoạt động.
+
+```powershell
+.\scripts\door.ps1 -Mode Check
+```
+
+- Đọc Last 15 min trước. Xác nhận span_ms gần 900000, boots bằng 1, p95 gap dưới 1500 ms, max_gap_ms không quá 3500, processing_timeout bằng 0. Kiểm tra thêm tuổi sự kiện cuối vì khoảng im lặng chưa kết thúc chưa có trong gap. Không có audio_start=offline và web không báo ngoại tuyến. Đối chiếu số khung khớp với Serial và trace. Không có log thì chưa thể kết luận.
+- window lọc Serial theo thời gian máy tính nhận dòng. esp_p50_p95 tính cả lần truyền hỏng có số đo. backend_p50_p95 ghép bằng mã yêu cầu với sự kiện trong CSDL. Check đọc tối đa 8 MB Serial và 16 MB log máy chủ. Dòng Serial tail là thống kê cũ trên 1 MB, không cộng với window.
+- p95_gap_final_request mô tả yêu cầu kết thúc khoảng trống p95. Khoảng trống còn có thể chứa các lần gửi hỏng. idle_ms đo từ lúc kết thúc POST trước tới lúc bắt đầu chụp lần này, gồm cả ACK. planned_ms chỉ là thời gian chủ động đợi. worst_write_ms đo lần ghi TLS lâu nhất. body_ms gồm chờ từ khi nhận header đến đủ ảnh, stall_ms đo lần đợi dữ liệu dài nhất. dispatch_ms và lock_ms tách hàng đợi luồng khỏi chờ khóa. db_open_ms và db_reopen_ms nằm trong hai khoảng DB, không cộng hai lần.
+- Web báo chậm khi ảnh gần nhất đã 1,5 giây. Mốc hết hạn ảnh vẫn là 3,5 giây và mất liên lạc là 10 giây. Wi-Fi ps=0 xác nhận không tiết kiệm điện. jpeg_q là mức nén đang đặt, giá trị tăng làm ảnh nhỏ hơn. Giữ VGA, giới hạn 12–22 khi có mặt, tới 28 khi trống. Có thể còn ảnh đệm từ mức trước. Kiểm tra lại người có quyền, người lạ và người quay lại từ khoảng cách 50 cm trước khi thử relay.
+- Bản aa7776c ngày 29/12, 556 sự kiện, 41 gap trên 3500 ms. Tại gap 4308 ms, backend đợi JPEG 3890 ms, chờ khóa 0 ms, AI 47 ms, DB đầu 16 ms, DB cuối dưới độ phân giải đồng hồ. Kết nối được dùng lại. Trong toàn cửa sổ, p95 nhận JPEG 2657 ms. Các số đo hai đầu không xác định được tỷ lệ mất gói vô tuyến.
+- Đo đối chứng bằng python -m scripts.bench_https --seconds 900 --poll trên máy, dùng dữ liệu tạm. Thử riêng --seconds 45 --poll --kib-s 16 --quality 47 rồi đổi thành 28. Cùng cảnh VGA giả lập và lần ghi 4096 byte, ảnh 25816 và 14143 byte cho p95 gap 1750 và 1076 ms trên hai bản. Chỉ số chất lượng OpenCV khác thang OV3660. Đây là thử độ nhạy theo kích thước ảnh, chưa phải kết quả trên bo.
 
 **Kiểm thử ngày 29/12.** Bản de92168 đạt 207 bài kiểm thử cục bộ trên Windows, gồm Chromium, mô hình ONNX, HTTPS, gói SNTP qua loopback và phục hồi TLS bằng dữ liệu tạm. Việc thay đổi dịch vụ Windows, tường lửa và đóng tiến trình chủ được mô phỏng. [GitHub Actions](https://github.com/ngvanhau1604/Image_Processing_FaceID/actions/runs/52452019934) đã biên dịch sketch mặc định và bốn tổ hợp relay/còi với Arduino ESP32 3.3.7. Trình biên dịch 3.3.12 cục bộ gặp lỗi DLL. Chưa nạp bo hoặc đo tải thật.
 

@@ -142,3 +142,33 @@ def test_diagnostics_skip_reboots_and_count_serial(tmp_path):
     path = tmp_path/"serial.log"
     path.write_text("status=-3 other\nstatus=200\naudio_start=tick1\npulse_ms=3990\n")
     assert ops.serial_summary(path) == {"status=-3": 1, "status=200": 1, "audio_start=tick1": 1, "pulse_ms=3990": 1}
+
+
+def test_link_report_matches_attempts_without_exposing_request_ids(tmp_path):
+    from datetime import datetime
+    from smartdoor.link_report import report
+
+    key, fail = "a"*32, "b"*32
+    stamp = "2026-12-29T13:09:37.6000000+07:00"
+    end = int(datetime.fromisoformat(stamp).timestamp()*1000)
+    (tmp_path/"serial.log").write_text(
+        f"2026-12-29T12:09:00+07:00 request={fail} path=/api/v1/access/verify status=-3\n"
+        f"{stamp} request={fail} capture_ms=20\n"
+        f"{stamp} request={fail} path=/api/v1/access/verify status=-3 tx_ms=2200 reused=1\n"
+        f"{stamp} request={key} capture_ms=30 idle_ms=40 planned_ms=40\n"
+        f"{stamp} request={key} path=/api/v1/access/verify status=200 tx_ms=350 reused=0\n"
+        f"{stamp} audio_start=offline\n"
+    )
+    (tmp_path/"lan.log").write_text(
+        "DEBUG:smartdoor.access:verify " + str(dict(request=key, body_ms=500, ai_ms=32)) +
+        " send_ms=0.1 total_ms=536.0\n")
+    result = report(tmp_path, [(end-4308, "boot", "c"*32), (end, "boot", key)], end)
+    assert result["window"]["status=-3"] == result["window"]["audio_offline"] == 1
+    assert result["window"]["new_tls_attempts"] == 1
+    assert result["esp_p50_p95"]["tx_ms"] == [350, 2200]
+    assert result["p95_gap_final_request"]["gap_ms"] == 4308
+    assert result["p95_gap_final_request"]["body_ms"] == 500
+    assert result["p95_gap_final_request"]["tx_ms"] == 350
+    assert result["p95_gap_final_request"]["send_ms"] == .1
+    assert key not in str(result)
+    assert report(tmp_path, [], end+901000)["window"]["serial_attempts"] == 0

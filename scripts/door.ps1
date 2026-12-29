@@ -103,7 +103,7 @@ $usb = @($devices |
 if (-not $Port -and $usb.Count -eq 1) { $Port = $usb[0] }
 Write-Host "USB serial candidates: $usb. Selected: $Port"
 if ($Mode -eq "Check") {
-    & $python -m smartdoor.lan_ops check $Address $prefix
+    & $python -m smartdoor.lan_ops check $Address $prefix --stages
     if ($LASTEXITCODE -ne 0) { throw "Check network settings and LAN services." }
     return
 }

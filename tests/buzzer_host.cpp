@@ -1,5 +1,6 @@
 // Check cue ownership, duration and link recovery without any GPIO.
 #include "../firmware/smart_door/buzzer.h"
+#include "../firmware/smart_door/transport.h"
 #include <cassert>
 #include <cstdio>
 
@@ -55,5 +56,25 @@ int main() {
   }
   assert(link.success(51000));
   assert(!link.success(52000));
+  Transport::CameraRate rate;
+  assert(rate.target(25848, 2657, false, true)==22);
+  rate.applied(22);
+  assert(rate.target(26000, 2600, false, true)==22); // buffered
+  assert(rate.target(26000, 2600, false, true)==26);
+  rate.applied(26);
+  rate.target(12000, 100, false, true);
+  assert(rate.target(26000, 2600, false, true)==28);
+  assert(rate.target(18000, 1600, false, false)==22);
+  for (int i=0;i<100;i++) {
+    int next=rate.target(9500, 180, false, false);
+    if (next!=rate.quality) rate.applied(next);
+    assert(rate.quality>=12 && rate.quality<=26);
+  }
+  assert(rate.quality==12);
+  assert(Transport::retryDelay(1,2200)==40);
+  assert(Transport::retryDelay(5,8207)==40);
+  assert(Transport::retryDelay(1,10)==150);
+  assert(Transport::retryDelay(5,10)==990);
+  std::puts("PASS: JPEG adaptation and transport retry pacing");
   std::puts("PASS: buzzer patterns, local-only cues, network backoff and recovery");
 }

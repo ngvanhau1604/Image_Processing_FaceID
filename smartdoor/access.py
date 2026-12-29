@@ -85,6 +85,7 @@ def keep_visit(state, db, device, ticket, result, continuous, session, disabled,
     return result
 
 
+SLOW_MS = 1500
 FRESH_MS = 3500
 OFFLINE_MS = 10000
 
@@ -116,10 +117,20 @@ class RequestTiming:
 async def bounded_body(request: Request):
     limit = MAX_BYTES if request.url.path == VERIFY else 160
     data = bytearray()
-    start = monotonic()
+    stats = request.scope.setdefault("timing", {})
+    label = request.headers.get("x-request", "")
+    if HEX.fullmatch(label):
+        stats["request"] = label  # Correlation only. Do not trust headers before HMAC.
+    start = last = monotonic()
+    stall = chunks = 0
     try:
         async with asyncio.timeout(WINDOW / 1000):
             async for chunk in request.stream():
+                if chunk:
+                    now = monotonic()
+                    stall = max(stall, now - last)
+                    last = now
+                    chunks += 1
                 if len(data) + len(chunk) > limit:
                     raise HTTPException(413, "Nội dung vượt giới hạn")
                 data.extend(chunk)
@@ -127,13 +138,19 @@ async def bounded_body(request: Request):
         reason = "client_disconnect" if isinstance(exc, ClientDisconnect) else "body_timeout"
         counts = request.app.state.transport
         counts[reason] += 1
-        log.warning("%s count=%d path=%s received=%d elapsed_ms=%.1f",
-                    reason, counts[reason], request.url.path, len(data), 1000*(monotonic()-start))
-        raise HTTPException(499 if isinstance(exc, ClientDisconnect) else 408, reason) from None
+        log.warning("%s count=%d path=%s received=%d elapsed_ms=%.1f request=%s",
+                    reason, counts[reason], request.url.path, len(data), 1000*(monotonic()-start),
+                    stats.get("request", "-"))
+        raise HTTPException(499 if isinstance(exc, ClientDisconnect) else 408, reason,
+                            headers={"Connection": "close"}) from None
+    finally:
+        end = monotonic()
+        stats.update(body_ms=round(1000*(end-start), 1), size=len(data), chunks=chunks,
+                     stall_ms=round(1000*max(stall, end-last), 1))
+        request.scope["body_done"] = end
     if request.headers.get("content-length", str(len(data))) != str(len(data)):
         request.app.state.transport["length_mismatch"] += 1
         raise HTTPException(400, "length_mismatch")
-    request.scope.setdefault("timing", {}).update(body_ms=round(1000*(monotonic()-start), 1), size=len(data))
     return bytes(data)
 
 
@@ -322,6 +339,7 @@ def evaluate(db, device, ticket, obs, body, session, faces, scores, started_at, 
 def verify(request: Request, body: bytes = Depends(bounded_body)):
     state = request.app.state
     queued = monotonic()
+    request.scope["timing"]["dispatch_ms"] = round(1000*(queued-request.scope["body_done"]), 1)
     with state.verify_lock:
         request.scope["timing"]["lock_ms"] = round(1000*(monotonic()-queued), 1)
         return verify_frame(request, body, state)
@@ -333,6 +351,7 @@ def verify_frame(request, body, state):
     # Commit the nonce reservation before releasing the writer. No model calls under BEGIN IMMEDIATE.
     with state.store.transaction() as db:
         auth = monotonic()
+        stats["db_open_ms"] = round(1000*(auth-began), 1)
         device, ticket = authenticate(request, db, body)
         stats.update(request=ticket.request, auth_ms=round(1000*(monotonic()-auth), 1),
                      age_ms=now_ms()-ticket.sent, gap_ms=now_ms()-device["last_seen"] if device["last_seen"] else None)
@@ -363,6 +382,7 @@ def verify_frame(request, body, state):
     writing = monotonic()
     stats["ai_ms"] = round(1000*(writing-observed), 1)
     with state.store.transaction() as db:
+        stats["db_reopen_ms"] = round(1000*(monotonic()-writing), 1)
         expire(db, now_ms())
         session = db.execute(query, params).fetchone()
         current = db.execute("SELECT * FROM devices WHERE id=?", params).fetchone()
@@ -578,7 +598,10 @@ def health(request: Request, actor=Depends(current_admin)):
             age = now - snapshot[0] if snapshot else None
             contact = now - row["last_seen"] if row["last_seen"] else -1
             recent = snapshot and not snapshot[3].get("invalid") and 0 <= age < FRESH_MS
-            link = "live" if recent else "slow" if 0 <= contact < OFFLINE_MS else "offline"
+            if recent:
+                link = "live" if age < SLOW_MS else "slow"
+            else:
+                link = "slow" if 0 <= contact < OFFLINE_MS else "offline"
             summary = snapshot[3] if recent else {}
             result.append(dict(
                 id=device, simulated=row["simulated"], last_seen=row["last_seen"], profile=row["profile"],

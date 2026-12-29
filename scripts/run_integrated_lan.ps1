@@ -82,6 +82,7 @@ if ($UploadOnly) {
 Copy-Item -LiteralPath (Join-Path $root "firmware\smart_door\smart_door.ino") -Destination $firmware -Force
 Copy-Item -LiteralPath (Join-Path $root "firmware\smart_door\defaults.h") -Destination $firmware -Force
 Copy-Item -LiteralPath (Join-Path $root "firmware\smart_door\buzzer.h") -Destination $firmware -Force
+Copy-Item -LiteralPath (Join-Path $root "firmware\smart_door\transport.h") -Destination $firmware -Force
 if ($header -match '(?m)^#define DOOR_BUZZER_PIN \(\d+\)') {
     Write-Host "Buzzer enabled by verified private profile."
 } else {
@@ -121,7 +122,7 @@ else {
 if ($UploadOnly) {
     & $ArduinoCli @cliArgs upload --fqbn $fqbn --port $Port --build-path $build $firmware
     if ($LASTEXITCODE -ne 0) { throw "Upload failed. Check the board and port." }
-    foreach ($file in @("smart_door.ino","defaults.h","buzzer.h","private_config.h")) {
+    foreach ($file in @("smart_door.ino","defaults.h","buzzer.h","transport.h","private_config.h")) {
         Copy-Item -LiteralPath (Join-Path $firmware $file) -Destination $originalFirmware -Force
     }
     return
