@@ -153,6 +153,26 @@ def test_renew_enrollment_abort_consent_and_manual(lab):
             assert db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0
 
 
+def test_reenrollment_keeps_current_calibration(lab):
+    from smartdoor.vision import calibration_state, revision
+
+    lab.device = "door-kit"
+    person = lab.enroll()
+    lab.admin(f"people/{person}/permission", "PUT", {"device": lab.device, "allowed": True})
+    with lab.store.transaction() as db:
+        set_test_profile(db, lab.device)
+    assert lab.admin("enrollments", "POST", {"device": lab.device, "person": person}).is_success
+    for i in range(5):
+        lab.scan(f"renew-{i}".encode())
+    with lab.store.transaction(False) as db:
+        device = db.execute("SELECT * FROM devices WHERE id=?", (lab.device,)).fetchone()
+        assert calibration_state(device, revision(db)) == "current"
+        metadata = json.loads(device["calibration"])
+        assert metadata["transferred_from_revision"] < metadata["gallery_revision"]
+    lab.clear()
+    assert lab.scan(b"sample")[1] != "calibration_required"
+
+
 @pytest.mark.parametrize("reason", ["multiple_faces", "blurry", "invalid_jpeg", "ai_unavailable"])
 def test_fail_closed_conditions(lab, reason):
     assert lab.scan(reason.encode())[0] in {"DENIED", "ERROR"}

@@ -1,10 +1,11 @@
 from hashlib import sha256
+import json
 import numpy as np
 from fastapi import Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from .admin import change, current_admin, router
 from .storage import audit, now_ms
-from .vision import PROFILE, rank_many
+from .vision import PROFILE, calibration_state, rank_many, revision
 
 
 class Enrollment(BaseModel):
@@ -118,11 +119,38 @@ def collect(db, session, observation, jpeg):
     count = db.execute("SELECT COUNT(*) FROM drafts WHERE device=?", (device,)).fetchone()[0]
     if count < session["target"]:
         return "sample_collected"
+    # Re-enrolling the same person must not silently break recognition:
+    # every new sample already passed the own-template consistency gate in
+    # sample_issue(), so a currently-valid calibration (threshold/margin
+    # unchanged) transfers to the new gallery revision. First-time
+    # enrollment, or a device whose calibration is already stale/missing,
+    # still requires the guided recalibration before automatic opening.
+    device_row = db.execute("SELECT * FROM devices WHERE id=?", (device,)).fetchone()
+    own_templates = db.execute(
+        "SELECT COUNT(*) FROM templates WHERE person=? AND profile=?",
+        (session["person"], PROFILE),
+    ).fetchone()[0]
+    transfer = (
+        own_templates > 0
+        and device_row is not None
+        and not device_row["simulated"]
+        and calibration_state(device_row, revision(db)) == "current"
+    )
     db.execute("DELETE FROM templates WHERE person=?", (session["person"],))
     db.execute(
         "INSERT INTO templates(person,profile,vector) SELECT ?,profile,vector FROM drafts WHERE device=?",
         (session["person"], device),
     )
+    if transfer:
+        metadata = json.loads(device_row["calibration"] or "{}")
+        metadata["transferred_from_revision"] = metadata.get("gallery_revision")
+        metadata["gallery_revision"] = revision(db)
+        metadata["transferred_at"] = now_ms()
+        db.execute(
+            "UPDATE devices SET calibration=? WHERE id=?",
+            (json.dumps(metadata), device),
+        )
+        audit(db, device, "transfer_calibration", session["person"])
     audit(db, device, "finish_enrollment", session["person"])
     db.execute("DELETE FROM enrollments WHERE device=?", (device,))
     return "enrollment_complete"

@@ -368,7 +368,7 @@ function visit(result, age) {
   candidate = key;
   if (result.enrolling) {
     heldUntil = 0;
-    banner(result.reason === "enrollment_complete" ? "Đã lưu bộ mẫu" : "Đang đăng ký · Không cấp lệnh mở");
+    banner(result.reason === "enrollment_complete" ? "Đã lưu bộ mẫu · Kiểm tra trạng thái hiệu chỉnh ở tab Thiết bị" : "Đang đăng ký · Không cấp lệnh mở");
   } else if (result.decision === "GRANTED") {
     heldUntil = now + 3500;
     banner("Lượt vừa qua · Đã cấp lệnh " + (result.reason === "manual" ? "thủ công" : "cho " + (result.admitted?.length ? names(result.admitted) : permitted)) +
