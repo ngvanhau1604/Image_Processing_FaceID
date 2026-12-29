@@ -10,7 +10,7 @@ ACCESS = (ROOT / "smartdoor/access.py").read_text(encoding="utf-8")
 def test_live_panel_has_dedicated_liveness_line():
     assert 'id="liveLiveness"' in INDEX
     assert 'livenessText(result.liveness_status, result.liveness_score, result.liveness_mode)' in APP
-    assert "app.js?v=simple-ux-2" in INDEX  # bust cached pre-liveness script
+    assert "app.js?v=simple-ux-3" in INDEX  # bust cached pre-liveness script
 
 
 def test_history_face_cell_shows_liveness():
@@ -44,3 +44,11 @@ def test_history_excludes_no_face_and_has_empty_state():
     access = pathlib.Path("smartdoor/access.py").read_text()
     assert access.count("no_face','duplicate_frame") >= 2
     assert "Chưa có lượt nào trong mục này" in APP
+
+def test_simple_view_shows_decisions_not_technical_counts():
+    css = pathlib.Path("smartdoor/web/style.css").read_text()
+    for hidden in ["#codeLabel", "#thConsent", "#enrollHelp", "#sessionTitle", "#historyHelp", "#thDecision"]:
+        assert hidden in css
+    assert '"Đủ"' in APP and '"Cần bổ sung"' in APP and '"Chưa có"' in APP
+    assert '"Cho vào"' in APP and '"Không cho vào"' in APP
+    assert "Chờ người đến cửa" in APP and "Đã thêm khuôn mặt xong. Dùng được ngay." in APP

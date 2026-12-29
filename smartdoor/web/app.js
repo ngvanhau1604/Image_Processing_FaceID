@@ -64,12 +64,24 @@ function setDoorStatus(state, label) {
   box.querySelector("b").hidden = state === "online";
   box.querySelector("b").textContent = state === "online" ? "" : label;
 }
+const isSimple = () => document.body.classList.contains("simple");
 function applyView(simple) {
   document.body.classList.toggle("simple", simple);
   document.querySelector('[data-page="faces"]').textContent = simple ? "Cửa" : "Camera và đăng ký khuôn mặt";
   document.querySelector('[data-page="users"]').textContent = simple ? "Người được vào" : "Người dùng và quyền";
   document.querySelector('[data-page="history"]').textContent = simple ? "Lịch sử" : "Lịch sử truy cập";
   el("facesTitle").textContent = simple ? "Cửa nhà bạn" : "Nhận diện trực tiếp";
+  el("usersTitle").textContent = simple ? "Người được vào" : "Người dùng và quyền";
+  el("historyTitle").textContent = simple ? "Lịch sử" : "Lịch sử truy cập";
+  el("loginTitle").textContent = simple ? "Đăng nhập" : "Đăng nhập quản trị";
+  el("thPerson").textContent = simple ? "Người" : "Người dùng";
+  el("thSamples").textContent = simple ? "Khuôn mặt" : "Số mẫu";
+  el("thPermission").textContent = simple ? "Được vào cửa" : "Quyền tại thiết bị";
+  el("thResult").textContent = simple ? "Kết quả" : "Kết quả từng mặt";
+  el("code").required = !simple;
+  peopleSignature = "";
+  if (devices.length) render();
+  if (!el("history").hidden && !el("workspace").hidden) loadHistory().catch(() => {});
   el("viewToggle").textContent = simple ? "Bản đầy đủ (demo)" : "Bản đơn giản";
   try { localStorage.setItem("smartdoor-view", simple ? "simple" : "full"); } catch {}
 }
@@ -163,7 +175,7 @@ function render() {
   );
   selectOptions(
     el("subject"),
-    people.filter((p) => p.consent).map((p) => [p.id, p.name + " · " + p.code]),
+    people.filter((p) => p.consent).map((p) => [p.id, isSimple() ? p.name : p.name + " · " + p.code]),
   );
   const device = devices.find((d) => d.id === el("device").value);
   if (!device) return;
@@ -215,10 +227,12 @@ function render() {
   const checklist=el("binChecklist"); checklist.replaceChildren();
   if(device.person&&ep){for(const b of ["frontal","turn_left","turn_right","tilt_left","tilt_right","up","down"]){const li=document.createElement("li");li.textContent=(ep.bins.includes(b)?"✓ ":"○ ")+({frontal:"Chính diện",turn_left:"Quay trái",turn_right:"Quay phải",tilt_left:"Nghiêng trái",tilt_right:"Nghiêng phải",up:"Ngửa nhẹ",down:"Cúi nhẹ"})[b];checklist.append(li);}}
   el("progress").textContent = device.person
-    ? "Đang thu mẫu cho " + (people.find(p => p.id === device.person)?.name || "") + " · " + device.collected + "/" + device.target +
-      (ep ? " · góc đã đạt " + ep.bins.length + "/7 · " + ep.instruction : "") +
-      " · còn " + Math.ceil(device.session_ms/1000) + " giây"
-    : "Chưa có phiên thu đang chạy";
+    ? isSimple()
+      ? "Đang thêm khuôn mặt cho " + (people.find(p => p.id === device.person)?.name || "") + (ep?.instruction ? " · " + ep.instruction : " · Nhìn vào camera và đổi góc nhẹ")
+      : "Đang thu mẫu cho " + (people.find(p => p.id === device.person)?.name || "") + " · " + device.collected + "/" + device.target +
+        (ep ? " · góc đã đạt " + ep.bins.length + "/7 · " + ep.instruction : "") +
+        " · còn " + Math.ceil(device.session_ms/1000) + " giây"
+    : isSimple() ? "" : "Chưa có phiên thu đang chạy";
   selectOptions(el("filterPerson"), [["", "Tất cả"], ...people.map(p => [p.id, p.name + " · " + p.code])]);
   const signature = JSON.stringify([device.id, people]);
   if (signature === peopleSignature) return;
@@ -226,7 +240,12 @@ function render() {
   el("people").replaceChildren();
   for (const p of people) {
     const allowed = p.devices.includes(device.id);
-    const row = cells(el("people"), [
+    const row = cells(el("people"), isSimple() ? [
+      p.name,
+      p.consent ? "Có" : "Chưa",
+      !p.consent ? "Chưa đồng ý" : p.samples >= 10 ? "Đủ" : p.samples ? "Cần bổ sung" : "Chưa có",
+      allowed ? "Được vào" : "Chưa được vào",
+    ] : [
       p.name + " · " + p.code,
       p.consent ? "Có" : "Chưa",
       p.samples,
@@ -234,7 +253,7 @@ function render() {
         (allowed ? "Được phép" : "Chưa cấp") + (p.samples ? "" : " · chưa có mẫu"),
     ]);
     const ops = row.insertCell();
-    button(ops, "Sửa", () => {
+    button(ops, isSimple() ? "Đổi tên" : "Sửa", () => {
       editing = p.id;
       el("code").value = p.code;
       el("name").value = p.name;
@@ -244,12 +263,12 @@ function render() {
       el("name").focus();
     });
     if (p.consent)
-      button(ops, allowed ? "Thu hồi" : "Cấp quyền", async () => {
+      button(ops, isSimple() ? (allowed ? "Không cho vào" : "Cho vào") : (allowed ? "Thu hồi" : "Cấp quyền"), async () => {
         await api("people/" + p.id + "/permission", "PUT", {
           device: device.id,
           allowed: !allowed,
         });
-        msg((allowed ? "Đã thu hồi quyền của " : "Đã cấp quyền cho ") + p.name + " trên " + deviceName(device) + ".");
+        msg(isSimple() ? (allowed ? p.name + " sẽ không vào được nữa." : p.name + " đã được vào cửa.") : (allowed ? "Đã thu hồi quyền của " : "Đã cấp quyền cho ") + p.name + " trên " + deviceName(device) + ".");
         await refresh();
       });
   }
@@ -326,7 +345,7 @@ async function loadHistory() {
   nextPage = rows.length > 25 ? historyOffset + 25 : null;
   el("older").disabled = !nextPage;
   el("pageInfo").textContent = rows.length
-    ? Math.min(rows.length, 25) + " lượt" + (historyOffset ? " · trang " + (historyOffset / 25 + 1) : " · tự cập nhật")
+    ? isSimple() ? "Trang " + (historyOffset / 25 + 1) : Math.min(rows.length, 25) + " lượt" + (historyOffset ? " · trang " + (historyOffset / 25 + 1) : " · tự cập nhật")
     : "Không có khung hình phù hợp";
   el("events").replaceChildren();
   if (!rows.length) {
@@ -335,7 +354,7 @@ async function loadHistory() {
   }
   for (const {items} of historyGroups(rows.slice(0, 25))) {
     const e = items[0], grants = items.filter(x => x.decision === "GRANTED");
-    const summary = items.length > 1 ? " · " + items.length + " ảnh" : "";
+    const summary = !isSimple() && items.length > 1 ? " · " + items.length + " ảnh" : "";
     const stopped = grants.filter(x => x.execution === "stopped").length;
     const row = cells(el("events"), [
       new Date(e.time).toLocaleString("vi-VN") + summary,
@@ -449,7 +468,7 @@ function banner(text, kind = "") {
 function countdown() {
   if (!waitingUntil) return;
   const seconds = Math.ceil((waitingUntil - performance.now()) / 1000);
-  banner(seconds > 0 ? queueNames + " · Còn " + seconds + " giây nghỉ · Đã giữ lượt" :
+  banner(seconds > 0 ? queueNames + (isSimple() ? " · Cửa sắp mở sau " + seconds + " giây" : " · Còn " + seconds + " giây nghỉ · Đã giữ lượt") :
     "Đã hết thời gian nghỉ dự kiến · Chờ lệnh mở", "wait");
 }
 setInterval(countdown, 250);
@@ -464,27 +483,28 @@ function visit(result, age) {
   candidate = key;
   if (result.enrolling) {
     heldUntil = 0;
-    banner(result.reason === "enrollment_complete" ? "Đã lưu bộ mẫu · Kiểm tra trạng thái hiệu chỉnh ở tab Thiết bị" : "Đang đăng ký · Không cấp lệnh mở");
+    banner(result.reason === "enrollment_complete" ? (isSimple() ? "Đã thêm khuôn mặt xong. Dùng được ngay." : "Đã lưu bộ mẫu · Kiểm tra trạng thái hiệu chỉnh ở tab Thiết bị") : (isSimple() ? "Đang thêm khuôn mặt…" : "Đang đăng ký · Không cấp lệnh mở"));
   } else if (result.decision === "GRANTED") {
     heldUntil = now + 3500;
-    banner("Lượt vừa qua · Đã cấp lệnh " + (result.reason === "manual" ? "thủ công" : "cho " + (result.admitted?.length ? names(result.admitted) : permitted)) +
+    banner(isSimple() ? "Đã mở cửa" + (result.admitted?.length || permitted ? " cho " + (result.admitted?.length ? names(result.admitted) : permitted) : "") :
+      "Lượt vừa qua · Đã cấp lệnh " + (result.reason === "manual" ? "thủ công" : "cho " + (result.admitted?.length ? names(result.admitted) : permitted)) +
       " · Xem xác nhận đầu ra bên dưới", "grant");
   } else if (result.waiting?.length && result.wait_ms > 0) {
     heldUntil = 0;
     waitingUntil = now + Math.max(0, result.wait_ms - age);
-    queueNames = names(result.waiting) + " · Đã xác nhận quyền";
+    queueNames = names(result.waiting) + (isSimple() ? "" : " · Đã xác nhận quyền");
     countdown();
   } else if (wasWaiting) {
     banner("Lượt đã gián đoạn · Vui lòng thử lại");
   } else if (now >= heldUntil) {
     if (result.reason === "permission_denied") {
       heldUntil = now + 2400;
-      banner(names(result.faces.map(f => f.person)) + " · Không có quyền", "deny");
+      banner(names(result.faces.map(f => f.person)) + (isSimple() ? " chưa được vào cửa" : " · Không có quyền"), "deny");
     } else if (permitted) {
       heldUntil = now + 1400;
       banner("Vừa nhận diện · " + permitted + " · " + (reasons[result.reason] || result.reason));
     }
-    else if (result.reason === "no_face") banner("Chờ lượt truy cập");
+    else if (result.reason === "no_face") banner(isSimple() ? "Chờ người đến cửa" : "Chờ lượt truy cập");
     else if (repeats >= 2) {
       heldUntil = now + 1600;
       banner(reasons[result.reason] || "Chưa xác nhận · Nhìn thẳng và giữ yên", "deny");
@@ -512,7 +532,7 @@ function clearPreview() {
   clearTimeout(staleExpiry);
   heldUntil = waitingUntil = repeats = 0;
   candidate = "";
-  banner("Chờ lượt truy cập");
+  banner(isSimple() ? "Chờ người đến cửa" : "Chờ lượt truy cập");
   clearTimeout(previewExpiry);
   previewTag = "";
   el("preview").hidden = true;
@@ -567,7 +587,7 @@ function drawFaces(ctx, boxes, result) {
     item.style.color = color;
     el("faceList").append(item);
     const name = people.find(p => p.id === f?.person)?.name;
-    const label = (i + 1) + " · " + (name || (f?.reason === "unknown" ? "Người lạ" : text));
+    const label = isSimple() ? (name || (f?.reason === "unknown" ? "Người lạ" : "Đang kiểm tra")) : (i + 1) + " · " + (name || (f?.reason === "unknown" ? "Người lạ" : text));
     const width = Math.min(Math.max(80, w + 28), ctx.measureText(label).width + 14, ctx.canvas.width);
     const left = Math.max(0, Math.min(x, ctx.canvas.width - width));
     const top = Math.max(0, y - size - 10);
@@ -628,7 +648,7 @@ setInterval(async () => {
 function resetForm() {
   editing = null;
   el("personForm").reset();
-  el("save").textContent = "Thêm người dùng";
+  el("save").textContent = isSimple() ? "Thêm người" : "Thêm người dùng";
   el("cancelEdit").hidden = true;
 }
 el("login").onsubmit = action(async () => {
@@ -649,7 +669,7 @@ el("logout").onclick = action(async () => {
 });
 el("personForm").onsubmit = action(async () => {
   const person = {
-    code: el("code").value,
+    code: el("code").value || ("nguoi-" + Date.now().toString(36)),
     name: el("name").value,
     consent: el("consent").checked,
   };
@@ -666,7 +686,7 @@ el("personForm").onsubmit = action(async () => {
     person,
   );
   resetForm();
-  msg("Đã lưu hồ sơ. Kiểm tra quyền trên thiết bị đang chọn và đăng ký mẫu nếu cần.");
+  msg(isSimple() ? "Đã thêm người. Sang mục Cửa để thêm khuôn mặt." : "Đã lưu hồ sơ. Kiểm tra quyền trên thiết bị đang chọn và đăng ký mẫu nếu cần.");
   await refresh();
   if (person.consent) el("subject").value = saved.id;
 });
@@ -685,7 +705,7 @@ el("enrollForm").onsubmit = action(async () => {
     label: el("enrollLabel").value,
     mode: el("enrollMode").value,
   });
-  msg("Đã mở phiên thu mẫu. Làm theo hướng dẫn góc trên màn hình.");
+  msg(isSimple() ? "Nhìn vào camera và làm theo hướng dẫn." : "Đã mở phiên thu mẫu. Làm theo hướng dẫn góc trên màn hình.");
   await refresh(); await loadSessions();
 });
 const binNames={frontal:"Chính diện",turn_left:"Quay trái",turn_right:"Quay phải",tilt_left:"Nghiêng trái",tilt_right:"Nghiêng phải",up:"Ngửa nhẹ",down:"Cúi nhẹ"};

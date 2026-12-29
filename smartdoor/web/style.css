@@ -212,3 +212,12 @@ body.simple #historyTabs button{flex:1} body.simple table{font-size:1rem}
 #opensCards article{background:#eef7f4;border:1px solid #cfe3dc;border-radius:16px;padding:16px 20px;display:grid;gap:2px;min-width:170px}
 #opensCards strong{font-size:1.15rem}#opensCards span{color:#31584f}
 body.simple #opensSummary{display:none}body.simple #opensCards{display:flex}
+
+/* Final simple audit: nothing technical, only decisions. */
+body.simple #subtitle,body.simple #codeLabel,body.simple #thConsent,
+body.simple #people td:nth-child(2),body.simple #enrollHelp,body.simple #sessionTitle,
+body.simple #historyHelp,body.simple #thDecision,body.simple #events td:nth-child(4),
+body.simple #cancelSession:disabled{display:none}
+body.simple #users .check{font-weight:600}
+body.simple #people td:nth-child(3){font-weight:700}
+body.simple #historySearch{min-width:min(320px,100%)}
