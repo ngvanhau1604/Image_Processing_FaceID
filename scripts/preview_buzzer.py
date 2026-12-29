@@ -16,7 +16,7 @@ LABELS = {
     "seen": "Đã thấy mặt, giữ yên", "retry": "Điều chỉnh tư thế", "denied": "Người lạ hoặc không có quyền",
     "wait": "Đã nhận lượt, tiếp tục chờ", "tick3": "Còn 3 giây", "tick2": "Còn 2 giây",
     "tick1": "Còn 1 giây", "open": "Đã kích đầu ra", "closing": "Sắp ngắt",
-    "offline": "Gián đoạn", "tick5": "Còn 5 giây", "tick4": "Còn 4 giây", "begin": "Bắt đầu thu mẫu",
+    "tick5": "Còn 5 giây", "tick4": "Còn 4 giây", "begin": "Bắt đầu thu mẫu",
     "begin_sample": "Bắt đầu và nhận mẫu", "sample": "Đã nhận mẫu", "group": "Chỉ một người",
     "saved": "Đã lưu bộ mẫu", "timeout": "Hết phiên thu",
 }

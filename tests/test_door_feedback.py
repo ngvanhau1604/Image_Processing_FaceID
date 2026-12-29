@@ -83,9 +83,10 @@ def test_preview_matches_firmware_patterns():
     cues = patterns()
     from scripts.preview_buzzer import visit_sequence, LABELS
     assert set(cues) == set(LABELS)
+    assert "offline" not in cues  # connection loss never beeps; web notifies
     assert cues["seen"] == [(880, 120)]
     for name, hz in {"wait": [784, 988], "open": [784, 988, 1318], "closing": [1568]*2,
-                     "denied": [392, 330], "retry": [660, 520], "offline": [440]*3}.items():
+                     "denied": [392, 330], "retry": [660, 520]}.items():
         assert [f for f, _ in cues[name] if f] == hz
     assert [cues[f"tick{i}"][0][0] for i in range(5, 0, -1)] == [660, 740, 830, 930, 1040]
     assert cues["tick1"] == [(1040, 130)] and cues["open"][-1] == (1318, 450)

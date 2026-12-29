@@ -9,15 +9,25 @@ class CompiledGallery:
             raise ValueError("Unsupported distance metric")
         self.metric = metric
         self.dimension = dimension
-        vectors, self.people, self.starts, self.owners = [], [], [], []
+        vectors, self.people, self.starts, self.owners, weights = [], [], [], [], []
         for person_id, items in templates.items():
-            valid = [np.asarray(item, np.float64) for item in items
-                     if np.shape(item) == (dimension,) and np.isfinite(item).all()]
+            valid = []
+            for item in items:
+                # Items may be plain vectors or (vector, weight) pairs. The
+                # weight scales the cosine score (recency priority); it never
+                # raises a score because weights are capped at 1.
+                vector, weight = item if isinstance(item, tuple) else (item, 1.0)
+                vector = np.asarray(vector, np.float64)
+                if np.shape(vector) == (dimension,) and np.isfinite(vector).all() \
+                        and np.isfinite(weight) and 0 < weight <= 1:
+                    valid.append((vector, float(weight)))
             if valid:
                 self.starts.append(len(vectors))
                 self.people.append(person_id)
                 self.owners.extend([len(self.people) - 1] * len(valid))
-                vectors.extend(valid)
+                vectors.extend(v for v, _ in valid)
+                weights.extend(w for _, w in valid)
+        self.weights = np.asarray(weights, np.float64)
         self.matrix = np.asarray(vectors, np.float64).reshape(-1, dimension)
         if metric == "cosine" and len(self.matrix):
             self.matrix = self.matrix / np.maximum(np.linalg.norm(self.matrix, axis=1, keepdims=True), 1e-12)
@@ -42,7 +52,7 @@ class CompiledGallery:
                         # Bound temporary memory even for a large gallery.
                         values = np.linalg.norm(probes[:, None, :] - matrix[None, :, :], axis=2)
                     else:
-                        values = probes @ matrix.T
+                        values = (probes @ matrix.T) * self.weights[start:start + 512]
                     if len(self.matrix) <= 512:
                         grouped = (np.minimum if self.metric == "euclidean" else np.maximum).reduceat(
                             values, self.starts, axis=1)

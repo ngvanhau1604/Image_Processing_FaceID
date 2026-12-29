@@ -3,6 +3,8 @@ const el = (id) => document.getElementById(id);
 let people = [],
   devices = [],
   filters = {},
+  historyCategory = "all",
+  historyOffset = 0,
   before = null,
   nextPage = null,
   historyVersion = 0,
@@ -55,6 +57,13 @@ const execution = {
 const states = { GRANTED: "Cấp lệnh", DENIED: "Không cấp lệnh mới", ERROR: "Lỗi" };
 const deviceName = (d) =>
   d.id === "esp-demo" ? "OV3660 — relay giả lập" : d.simulated ? "Webcam · thiết bị giả lập" : "ESP32-S3 N16R8 · OV3660 · LY-03";
+function applyView(simple) {
+  document.body.classList.toggle("simple", simple);
+  el("viewToggle").textContent = simple ? "Bản đầy đủ (demo)" : "Bản đơn giản";
+  try { localStorage.setItem("smartdoor-view", simple ? "simple" : "full"); } catch {}
+}
+el("viewToggle").onclick = () => applyView(!document.body.classList.contains("simple"));
+applyView((() => { try { return localStorage.getItem("smartdoor-view") !== "full"; } catch { return true; } })());
 const msg = (text) => {
   el("message").textContent = text;
 };
@@ -163,7 +172,7 @@ function render() {
     : ({
         current: "Đã hiệu chỉnh với bộ mẫu hiện tại",
         legacy: "Hiệu chỉnh cũ · cần kiểm chứng lại trên camera",
-        stale: "Bộ mẫu đã đổi · bấm Khôi phục hiệu chỉnh cũ để dùng lại ngưỡng đã đo, không cần thu người lạ",
+        stale: "Hiệu chỉnh tự động chưa đạt kiểm tra an toàn · mẫu các người có thể quá giống nhau; bấm Khôi phục hiệu chỉnh cũ để thử lại hoặc hiệu chỉnh đầy đủ với người lạ",
       })[device.calibration_state] || "Chờ hiệu chỉnh bằng camera thực";
   const live = device.liveness;
   el("livenessState").textContent = !live ? "Liveness: chưa rõ trạng thái"
@@ -261,6 +270,19 @@ function historyText(e) {
   return lines.join("\n");
 }
 const blockReasons = ["authorized", "pulse_active", "cooldown", "confirm_face"];
+function turnText(items) {
+  const e = items[0];
+  const grants = items.filter(x => x.decision === "GRANTED");
+  const who = e.name || (e.faces.find(f => f.name) || {}).name;
+  if (grants.length) return "Đã mở cửa" + (who ? " cho " + who : "");
+  if (e.reason === "manual") return "Quản trị mở thử";
+  if (e.faces.some(f => f.reason === "unknown") || e.reason === "unknown")
+    return "Người lạ — không mở";
+  if (e.faces.some(f => f.reason === "permission_denied") || e.reason === "permission_denied")
+    return (who ? who + " chưa có quyền" : "Chưa có quyền") + " — không mở";
+  if (e.decision === "ERROR") return "Có lỗi kỹ thuật — không mở";
+  return "Chưa mở — " + (reasons[e.reason] || "đang chờ xác thực");
+}
 function historyGroups(rows) {
   const groups = [];
   const detail = el("detail").checked || Object.keys(filters).length;
@@ -280,34 +302,72 @@ async function loadHistory() {
   const seq = ++historyVersion;
   const device = devices.find(d => d.id === el("device").value);
   if (!device || el("history").hidden || el("workspace").hidden) return;
-  const params = new URLSearchParams({ device: device.id, limit: 26, ...filters });
-  if (before) params.set("before", before);
+  const params = new URLSearchParams({ device: device.id, limit: 26, category: historyCategory,
+    sort: el("historySort").value, offset: historyOffset, ...filters });
+  const query = el("historySearch").value.trim();
+  if (query) params.set("q", query);
+  loadHistorySummary(device).catch(() => {});
   const rows = await api("access/events?" + params);
   if (seq !== historyVersion) return;
-  nextPage = rows.length > 25 ? rows[24].id : null;
+  nextPage = rows.length > 25 ? historyOffset + 25 : null;
   el("older").disabled = !nextPage;
   el("pageInfo").textContent = rows.length
-    ? Math.min(rows.length, 25) + " khung hình" + (before ? " · đang xem lịch sử" : " · tự cập nhật")
+    ? Math.min(rows.length, 25) + " lượt" + (historyOffset ? " · trang " + (historyOffset / 25 + 1) : " · tự cập nhật")
     : "Không có khung hình phù hợp";
   el("events").replaceChildren();
   for (const {items} of historyGroups(rows.slice(0, 25))) {
     const e = items[0], grants = items.filter(x => x.decision === "GRANTED");
     const summary = items.length > 1 ? " · " + items.length + " ảnh" : "";
     const stopped = grants.filter(x => x.execution === "stopped").length;
-    cells(el("events"), [
-      new Date(e.time).toLocaleString("vi-VN") + "\n#" + e.id + summary,
-      deviceName(device), historyText(e),
-      grants.length ? "Cấp " + grants.length + " lệnh" : states[e.decision],
+    const row = cells(el("events"), [
+      new Date(e.time).toLocaleString("vi-VN") + summary,
+      deviceName(device), turnText(items),
+      grants.length ? "Thành công" : "Thất bại",
       reasons[e.reason] || e.reason,
       grants.length > 1 ? stopped + "/" + grants.length + " đã báo ngắt · xem từng khung để đối chiếu" :
         relayText(grants[0] || e),
     ]);
+    const details = document.createElement("details");
+    details.className = "technical";
+    const head = document.createElement("summary");
+    head.textContent = "Chi tiết kỹ thuật";
+    const body = document.createElement("div");
+    body.textContent = "#" + e.id + "\n" + historyText(e) +
+      (e.score != null ? "\nĐiểm khớp: " + Number(e.score).toFixed(3) : "");
+    details.append(head, body);
+    row.cells[2].append(details);
   }
 }
+async function loadHistorySummary(device) {
+  const scope = { device: device.id };
+  for (const key of ["person", "since", "until"]) if (filters[key]) scope[key] = filters[key];
+  const query = el("historySearch").value.trim();
+  if (query) scope.q = query;
+  const sum = await api("access/events/summary?" + new URLSearchParams(scope));
+  const labels = { all: "Chung", failed: "Thất bại", success: "Thành công" };
+  for (const b of el("historyTabs").querySelectorAll("button")) {
+    b.textContent = labels[b.dataset.category] + " (" + sum[b.dataset.category] + ")";
+    b.setAttribute("aria-pressed", String(b.dataset.category === historyCategory));
+    b.disabled = b.dataset.category === historyCategory;
+  }
+  const range = sum.since || sum.until
+    ? " từ " + (sum.since ? new Date(sum.since).toLocaleString("vi-VN") : "đầu") +
+      " đến " + (sum.until ? new Date(sum.until).toLocaleString("vi-VN") : "nay")
+    : " (toàn bộ thời gian)";
+  const opens = sum.opens_by_person.map(o =>
+    (o.name ? o.name + " (" + o.code + ")" : "Mở thử thủ công") + ": " + o.count + " lượt").join(" · ");
+  el("opensSummary").textContent = "Tổng lượt mở cửa" + range + ": " +
+    (opens || "chưa có lượt mở nào") + ".";
+}
+for (const b of el("historyTabs").querySelectorAll("button"))
+  b.onclick = action(async () => { historyCategory = b.dataset.category; await firstPage(); });
 function firstPage() {
   before = null;
+  historyOffset = 0;
   return loadHistory();
 }
+el("historyTools").onsubmit = action(async () => { await firstPage(); });
+el("historySort").onchange = action(async () => { await firstPage(); });
 selectOptions(el("filterReason"), [["", "Tất cả"], ...Object.entries(reasons)]);
 selectOptions(el("filterDecision"), [["", "Tất cả"], ...Object.entries(states)]);
 el("filters").onsubmit = action(async () => {
@@ -326,13 +386,16 @@ el("filters").onsubmit = action(async () => {
 el("resetFilters").onclick = action(() => {
   el("filters").reset();
   filters = {};
+  historyCategory = "all";
+  el("historySearch").value = "";
+  el("historySort").value = "time_desc";
   msg("");
   return firstPage();
 });
 el("newest").onclick = action(firstPage);
 el("older").onclick = action(() => {
   if (!nextPage) return;
-  before = nextPage;
+  historyOffset = nextPage;
   return loadHistory();
 });
 let lastPeople = 0;
@@ -347,7 +410,7 @@ async function refresh(background = false) {
   if (reload) lastPeople = performance.now();
   signedIn(true);
   render();
-  if (!before && !el("history").hidden) await loadHistory();
+  if (!historyOffset && !el("history").hidden) await loadHistory();
 }
 let previewTag = "", previewVersion = 0, previewExpiry, staleExpiry;
 let heldUntil = 0, candidate = "", repeats = 0, waitingUntil = 0, queueNames = "";
@@ -610,7 +673,7 @@ async function loadSessions(){
     for(const s of rows){
       const line=document.createElement("p");
       let bins=[]; try{bins=JSON.parse(s.bins||"[]")}catch{}
-      line.textContent=new Date(s.created_at).toLocaleString("vi-VN")+" · "+(labelNames[s.label]||s.label)+" · "+s.sample_count+" mẫu · "+(s.active?"Đang dùng":"Lưu trữ")+(bins.length?" · góc: "+bins.map(b=>binNames[b]||b).join(", "):"");
+      line.textContent=new Date(s.created_at).toLocaleString("vi-VN")+" · "+(labelNames[s.label]||s.label)+" · "+s.sample_count+" mẫu · "+(s.active?"Đang dùng · trọng số "+String(s.weight??1).replace(".",","):"Lưu trữ")+(bins.length?" · góc: "+bins.map(b=>binNames[b]||b).join(", "):"");
       if(!s.active){const b=document.createElement("button");b.textContent="Kích hoạt lại";b.onclick=action(async()=>{await api("enrollment-sessions/"+s.id+"/reactivate","POST");msg("Đã kích hoạt lại phiên mẫu.");await loadSessions();await refresh();});line.append(" ",b);}
       const d=document.createElement("button");d.textContent="Xóa phiên";d.onclick=action(async()=>{if(!confirm("Xóa hẳn phiên mẫu này?"))return;await api("enrollment-sessions/"+s.id,"DELETE");msg("Đã xóa phiên mẫu.");await loadSessions();await refresh();});line.append(" ",d);
       box.append(line);

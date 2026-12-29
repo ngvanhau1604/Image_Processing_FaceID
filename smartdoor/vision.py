@@ -281,15 +281,37 @@ def compiled_gallery(db, cache=None):
     return build_gallery(db, cache, key)
 
 
+# Recency priority for the up-to-3 active enrollment sessions of a person:
+# newest session 1.00, second 0.98, third 0.96. This is a design parameter
+# (mild exponential-style decay for template aging), not a theoretical
+# constant; it must be validated with real-person/stranger measurements.
+SESSION_WEIGHTS = (1.00, 0.98, 0.96)
+
+
+def session_weights(db):
+    """Map active session id -> recency weight, ranked newest first per person."""
+    weights, rank = {}, {}
+    for sid, person in db.execute(
+        """SELECT id,person FROM enrollment_sessions WHERE active=1
+           ORDER BY person,created_at DESC,id DESC"""
+    ):
+        index = rank.get(person, 0)
+        rank[person] = index + 1
+        weights[sid] = SESSION_WEIGHTS[min(index, len(SESSION_WEIGHTS) - 1)]
+    return weights
+
+
 def build_gallery(db, cache, key):
     gallery = {}
+    weights = session_weights(db)
     for row in db.execute(
-        """SELECT t.person,t.vector FROM templates t JOIN people p ON t.person=p.id
+        """SELECT t.person,t.vector,t.session FROM templates t JOIN people p ON t.person=p.id
            LEFT JOIN enrollment_sessions s ON s.id=t.session
            WHERE p.consent=1 AND t.profile=? AND (t.session IS NULL OR s.active=1)""",
         (PROFILE,),
     ):
-        gallery.setdefault(row[0], []).append(np.frombuffer(row[1], dtype="<f4"))
+        gallery.setdefault(row[0], []).append(
+            (np.frombuffer(row[1], dtype="<f4"), weights.get(row[2], 1.00)))
     compiled = CompiledGallery(gallery, 128, metric="cosine")
     if cache is not None:
         cache.clear()

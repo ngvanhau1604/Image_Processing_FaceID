@@ -21,6 +21,12 @@ def create_app(folder=None):
         app.state.started_at = now_ms()
         with app.state.store.transaction() as db:
             db.execute("UPDATE devices SET manual_until=NULL, empty_since=NULL")
+            # Auto-calibration: restore stale calibrations that pass the
+            # safety checks so recognition works immediately after restart,
+            # with no button or terminal step in the normal flow.
+            recovered = enrollment.auto_recover_calibration(db)
+            if recovered:
+                logging.warning("Smart Door auto-calibration recovered: %s", recovered)
         # The shared OpenCV networks already serialize inference. ACK/admin never take this lock.
         app.state.verify_lock = Lock()
         app.state.gallery = {}

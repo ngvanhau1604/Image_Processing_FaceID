@@ -656,7 +656,9 @@ def health(request: Request, actor=Depends(current_admin)):
 def events(
     request: Request, actor=Depends(current_admin), device: str | None = None,
     decision: str | None = None, reason: str | None = None, person: int | None = None,
-    before: int | None = None, since: int | None = None, until: int | None = None,
+    category: str | None = None, q: str | None = None, sort: str = "time_desc",
+    before: int | None = None, offset: int = Query(0, ge=0),
+    since: int | None = None, until: int | None = None,
     limit: int = Query(100, ge=1, le=100),
 ):
     clauses, args = [], []
@@ -678,13 +680,36 @@ def events(
         args.extend([reason, reason])
         if person is not None:
             args.append(person)
+    # History categories: success = door-open command granted;
+    # failed = everything else (stranger, denied, error).
+    if category == "success":
+        clauses.append("e.decision='GRANTED'")
+    elif category == "failed":
+        clauses.append("e.decision<>'GRANTED'")
+    elif category not in (None, "all"):
+        raise HTTPException(422, "Danh mục lịch sử không hợp lệ")
+    if q:
+        clauses.append(
+            "(p.name LIKE ? OR p.code LIKE ? OR e.reason LIKE ? OR EXISTS "
+            "(SELECT 1 FROM event_faces f JOIN people fp ON fp.id=f.person "
+            "WHERE f.event=e.id AND (fp.name LIKE ? OR fp.code LIKE ?)))")
+        args.extend([f"%{q}%"] * 5)
+    order = {
+        "time_desc": "e.id DESC",
+        "time_asc": "e.id ASC",
+        "name": "p.name IS NULL, p.name, e.id DESC",
+        "result": "e.decision<>'GRANTED', e.id DESC",
+    }.get(sort)
+    if order is None:
+        raise HTTPException(422, "Cách sắp xếp lịch sử không hợp lệ")
     where = " AND ".join(clauses) or "1"
     with request.app.state.store.transaction(False) as db:
         page = {
             r["id"]: dict(r, faces=[])
             for r in db.execute(
                 f"""SELECT e.*, p.name FROM events e LEFT JOIN people p ON p.id=e.person
-                    WHERE {where} ORDER BY e.id DESC LIMIT ?""", (*args, limit)
+                    WHERE {where} ORDER BY {order} LIMIT ? OFFSET ?""",
+                (*args, limit, offset),
             )
         }
         if page:
@@ -696,3 +721,44 @@ def events(
             ):
                 page[row["event"]]["faces"].append(dict(row))
         return list(page.values())
+
+
+@router.get("/access/events/summary")
+def events_summary(
+    request: Request, actor=Depends(current_admin), device: str | None = None,
+    person: int | None = None, since: int | None = None, until: int | None = None,
+    q: str | None = None,
+):
+    """Counts for history tabs and door-open totals per person.
+
+    Scope is the current device/person/time filter; category and decision
+    filters are intentionally excluded so tab counts stay comparable.
+    """
+    clauses, args = [], []
+    for predicate, value in (("e.device=?", device), ("e.time>=?", since), ("e.time<?", until)):
+        if value is not None:
+            clauses.append(predicate)
+            args.append(value)
+    if person is not None:
+        clauses.append("(e.person=? OR EXISTS (SELECT 1 FROM event_faces f WHERE f.event=e.id AND f.person=?))")
+        args.extend([person, person])
+    if q:
+        clauses.append(
+            "(EXISTS (SELECT 1 FROM people p WHERE p.id=e.person AND (p.name LIKE ? OR p.code LIKE ?)) "
+            "OR e.reason LIKE ? OR EXISTS (SELECT 1 FROM event_faces f JOIN people fp ON fp.id=f.person "
+            "WHERE f.event=e.id AND (fp.name LIKE ? OR fp.code LIKE ?)))")
+        args.extend([f"%{q}%"] * 5)
+    where = " AND ".join(clauses) or "1"
+    with request.app.state.store.transaction(False) as db:
+        row = db.execute(
+            f"""SELECT COUNT(*) total,
+                       SUM(e.decision='GRANTED') success,
+                       SUM(e.decision<>'GRANTED') failed
+                FROM events e WHERE {where}""", args).fetchone()
+        opens = [dict(r) for r in db.execute(
+            f"""SELECT e.person, p.name, p.code, COUNT(*) count
+                FROM events e LEFT JOIN people p ON p.id=e.person
+                WHERE {where} AND e.decision='GRANTED'
+                GROUP BY e.person ORDER BY count DESC, p.name""", args)]
+    return {"all": row[0] or 0, "success": row[1] or 0, "failed": row[2] or 0,
+            "opens_by_person": opens, "since": since, "until": until}

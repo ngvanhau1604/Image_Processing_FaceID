@@ -350,7 +350,7 @@ void loop() {
   if (wifiStatus!=WL_CONNECTED) {
     Sound::schedule();
     previousFrame="";
-    if (linkState.failure(millis())) Sound::play("offline");
+    if (linkState.failure(millis())) Serial.println("link=offline (no beep; web notifies)");
     if (networkReady) tls.stop();
     networkReady=false;
     clockReported=false;
@@ -378,7 +378,7 @@ void loop() {
   if (utcMs()<1700000000000LL) {
     Sound::schedule();
     previousFrame="";
-    if (linkState.failure(millis())) Sound::play("offline");
+    if (linkState.failure(millis())) Serial.println("link=offline (no beep; web notifies)");
     reportWait("Waiting for NTP time; check DNS and NTP connectivity");
     delay(500); return;
   }
@@ -402,7 +402,7 @@ void loop() {
   if (!frame) {
     Sound::schedule();
     previousFrame="";
-    if (linkState.failure(millis())) Sound::play("offline");
+    if (linkState.failure(millis())) Serial.println("link=offline (no beep; web notifies)");
     reportWait("Camera JPEG capture failed"); delay(linkState.retryMs()); return;
   }
   Ticket pending=makeTicket((ageUs+999)/1000);
@@ -445,7 +445,7 @@ void loop() {
   if (!verified || decision=="ERROR" || WiFi.status()!=WL_CONNECTED) {
     Sound::schedule();
     previousFrame="";
-    if (linkState.failure(millis())) Sound::play("offline");
+    if (linkState.failure(millis())) Serial.println("link=offline (no beep; web notifies)");
     reportStopped();
     planned=Transport::retryDelay(linkState.failures,millis()-started);
     delay(planned);

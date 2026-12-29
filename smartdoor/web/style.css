@@ -173,3 +173,17 @@ td button {
 #binChecklist{display:flex;flex-wrap:wrap;gap:.4rem 1rem;padding-left:1.2rem}
 #sessionList p{overflow-wrap:anywhere}
 @media(max-width:640px){#enrollForm{display:grid;gap:.6rem}}
+
+/* Simple friendly view: essential status, registration and history only.
+   The full demo view keeps every control and technical detail. */
+body.simple #filters, body.simple #detail, body.simple .check:has(#detail),
+body.simple #liveLiveness, body.simple #policy, body.simple #relayStatus,
+body.simple #faceList, body.simple #sessionList, body.simple #hardware,
+body.simple nav [data-page="hardware"], body.simple #mode,
+body.simple #events td:nth-child(2), body.simple #events td:nth-child(5),
+body.simple #events td:nth-child(6), body.simple #history th:nth-child(2),
+body.simple #history th:nth-child(5), body.simple #history th:nth-child(6),
+body.simple details.technical { display: none; }
+#historyTabs { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
+#historyTabs button[aria-pressed="true"] { font-weight: 700; }
+details.technical summary { cursor: pointer; color: #425859; font-size: .9rem; }

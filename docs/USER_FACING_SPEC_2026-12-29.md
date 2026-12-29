@@ -26,7 +26,7 @@ Một camera đặt trước cửa, khóa LY-03 và cánh cửa. Người dùng 
 | Đếm ngược | 5 giây cuối: 660 → 740 → 830 → 930 → 1.040 Hz, năm nốt ngắn 130 ms đều nhịp mỗi giây; hết giây 1 là giai điệu mở khóa ngay, không có nốt cuối dài gây khựng | Cao độ gắn cố định với giây còn lại; vào lượt ở giây nào đếm từ giây đó, không phát lại nốt giây đã qua |
 | Mở khóa | 3 nốt lên 784 → 988 → 1.318 Hz, nốt cuối dài 450 ms | Relay đã kích, đẩy cửa vào |
 | Sắp đóng | 2 nốt cao gấp 1.568 Hz | Sắp hết xung mở, kịp đẩy cửa |
-| Gián đoạn | 3 nốt thấp chậm 440 Hz | Mất mạng/backend lỗi |
+| Mất kết nối | Không bíp | Web báo ngoại tuyến; còi chỉ cho tương tác tại cửa |
 
 Tần số/thời lượng trên là thiết kế mặt người dùng; ChatGPT có thể tinh chỉnh nhẹ nếu phần cứng còi thực tế nghe không rõ, miễn giữ nguyên ý nghĩa và khả năng phân biệt.
 
@@ -43,4 +43,4 @@ Tần số/thời lượng trên là thiết kế mặt người dùng; ChatGPT 
 Triển khai trải nghiệm trên vào hệ thống, cùng với toàn bộ yêu cầu P0/P1 trong prompt khắc phục sau kiểm thử thực tế (bản kiểm thử 6fa2319, commit dở dang a7d3487). Cách triển khai kỹ thuật do ChatGPT quyết toàn bộ. Cập nhật scripts/preview_buzzer.py để nghe trước bộ tín hiệu. Kiểm thử thực tế: người lần đầu nghe phân biệt được các ý chính, đếm ngược đủ nhịp, còi sắp đóng nghe rõ, khóa LY-03 không nóng bất thường ở chu kỳ mở 4 giây/nghỉ 6 giây.
 
 ## Bổ sung: thu mẫu nhiều phiên
-Người dùng thu một phiên là dùng được. Có thể thu thêm phiên có kính/không kính; hệ thống tự dùng tối đa 3 phiên gần nhất và hướng dẫn từng góc còn thiếu bằng chữ rõ ràng trên web, còi chỉ báo đã nhận mẫu/hoàn tất.
+Người dùng thu một phiên là dùng được. Có thể thu thêm phiên có kính/không kính; hệ thống tự dùng tối đa 3 phiên gần nhất với trọng số ưu tiên theo độ mới 1,00/0,98/0,96 và hướng dẫn từng góc còn thiếu bằng chữ rõ ràng trên web, còi chỉ báo đã nhận mẫu/hoàn tất. Hiệu chỉnh tự động khôi phục khi kiểm tra an toàn đạt; người dùng không phải bấm nút hay dùng terminal trong luồng thường.

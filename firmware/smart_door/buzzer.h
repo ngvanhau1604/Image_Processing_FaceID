@@ -26,7 +26,6 @@ constexpr Pattern patterns[] = {
   {"tick1",        {{1040,130}}},
   {"open",         {{784,110},{0,40},{988,125},{0,40},{1318,450}}},
   {"closing",      {{1568,155},{0,65},{1568,155}}},
-  {"offline",      {{440,260},{0,200},{440,260},{0,200},{440,260}}},
   {"begin",        {{1250,70},{0,70},{1250,70}}},
   {"begin_sample", {{1250,70},{0,70},{1250,70},{0,80},{2200,45}}},
   {"sample",       {{2200,45}}},
@@ -84,8 +83,10 @@ struct Link {
 
 // Remote hints cannot impersonate execution, readiness or a local fault.
 inline const Pattern* lookup(const char* name, bool local) {
+  // Essential door-interaction cues only. Connection loss never beeps;
+  // the web UI shows offline status instead.
   if (!local && (!strcmp(name,"open") || !strcmp(name,"closing") ||
-                 !strcmp(name,"ready") || !strcmp(name,"offline"))) return nullptr;
+                 !strcmp(name,"ready"))) return nullptr;
   for (const auto& p: patterns) if (!strcmp(p.name,name)) return &p;
   return nullptr;
 }

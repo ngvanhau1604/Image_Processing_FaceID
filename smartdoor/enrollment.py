@@ -5,7 +5,7 @@ from fastapi import Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from .admin import change, current_admin, router
 from .storage import audit, now_ms
-from .vision import PROFILE, calibration_state, rank_many, revision
+from .vision import PROFILE, calibration_state, rank_many, revision, session_weights
 
 
 LABELS={"thuong","kinh","khong-kinh","sang-yeu","xa","khac"}
@@ -150,7 +150,11 @@ def _archive_excess(db, person):
 @router.get("/people/{person}/enrollment-sessions")
 def list_sessions(person:int, request:Request, actor=Depends(current_admin)):
     with request.app.state.store.transaction(False) as db:
-        return [dict(r) for r in db.execute("SELECT * FROM enrollment_sessions WHERE person=? ORDER BY created_at DESC,id DESC",(person,))]
+        weights=session_weights(db)
+        rows=[dict(r) for r in db.execute("SELECT * FROM enrollment_sessions WHERE person=? ORDER BY created_at DESC,id DESC",(person,))]
+        for row in rows:
+            row["weight"]=weights.get(row["id"]) if row["active"] else None
+        return rows
 
 def _preserve_calibration(db, person):
     # Active-set changes alter gallery meaning; bump revision and transfer
@@ -168,7 +172,7 @@ def reactivate(sid:int, request:Request, actor=Depends(current_admin)):
         row=db.execute("SELECT * FROM enrollment_sessions WHERE id=?",(sid,)).fetchone()
         if not row: raise HTTPException(404,"Không tìm thấy phiên mẫu")
         db.execute("UPDATE enrollment_sessions SET active=1,created_at=? WHERE id=?",(now_ms(),sid))
-        archived=_archive_excess(db,row["person"]); _preserve_calibration(db,row["person"]); audit(db,actor,"reactivate_enrollment_session",sid)
+        archived=_archive_excess(db,row["person"]); _preserve_calibration(db,row["person"]); auto_recover_calibration(db); audit(db,actor,"reactivate_enrollment_session",sid)
         request.app.state.gallery.clear()
     return {"ok":True,"archived":archived}
 
@@ -179,7 +183,7 @@ def delete_session(sid:int, request:Request, actor=Depends(current_admin)):
         if not row: raise HTTPException(404,"Không tìm thấy phiên mẫu")
         db.execute("DELETE FROM templates WHERE session=?",(sid,))
         db.execute("DELETE FROM enrollment_sessions WHERE id=?",(sid,))
-        _preserve_calibration(db,row["person"])
+        _preserve_calibration(db,row["person"]); auto_recover_calibration(db)
         audit(db,actor,"delete_enrollment_session",sid); request.app.state.gallery.clear()
     return {"ok":True}
 
@@ -212,31 +216,62 @@ def _gallery_separation_ok(db, threshold):
             if _max_cross_similarity(groups[a],[groups[b]])>=threshold: return False
     return True
 
-@router.post("/devices/{device}/calibration/reuse-previous")
-def reuse_previous_calibration(device:str, request:Request, actor=Depends(current_admin)):
-    """One web action to recover a stale calibration after enrollment.
+def _reuse_previous(db, row, actor, mode):
+    """Reuse a stale calibration unchanged when safety checks pass.
 
     Threshold/margin are camera+model properties measured with known and
-    UNKNOWN sessions; adding a person does not change the camera. Recovery
-    reuses them unchanged only after verifying profile separation and
-    per-person consistency on the current gallery. No threshold lowering.
+    UNKNOWN sessions; gallery changes alone do not change the camera.
+    Reuse happens only when the stored metadata is intact, every pair of
+    people stays below the access threshold, and each person's samples are
+    mutually consistent. The threshold is never lowered. Returns True when
+    the device is calibrated for the current gallery afterwards.
     """
+    if calibration_state(row, revision(db)) != "stale":
+        return calibration_state(row, revision(db)) in ("current", "legacy")
+    try:
+        metadata = json.loads(row["calibration"] or "{}")
+    except (TypeError, ValueError):
+        return False
+    threshold, margin = row["threshold"], row["margin"]
+    if (threshold is None or margin is None or row["profile"] != PROFILE
+            or not isinstance(metadata, dict)
+            or metadata.get("profile") != PROFILE
+            or metadata.get("threshold") != threshold
+            or metadata.get("margin") != margin):
+        return False
+    if not _gallery_separation_ok(db, threshold):
+        return False
+    _apply_transfer(db, row["id"], actor, row, mode=mode)
+    audit(db, actor, "recover_calibration_auto" if mode == "auto_reuse_previous"
+          else "recover_calibration_web", row["id"])
+    return True
+
+
+def auto_recover_calibration(db, actor="auto"):
+    """Friendliest default: silently restore stale calibrations that pass
+    the safety checks, at startup and after enrollment/session changes.
+    Devices that fail stay blocked with clear web guidance; no button or
+    terminal step exists in the normal flow."""
+    recovered = []
+    for row in db.execute("SELECT * FROM devices WHERE simulated=0").fetchall():
+        if _reuse_previous(db, row, actor, "auto_reuse_previous"):
+            recovered.append(row["id"])
+    return recovered
+
+
+@router.post("/devices/{device}/calibration/reuse-previous")
+def reuse_previous_calibration(device:str, request:Request, actor=Depends(current_admin)):
+    """Manual retry kept for the rare case auto recovery could not pass."""
     with change(request) as db:
         row=db.execute("SELECT * FROM devices WHERE id=?",(device,)).fetchone()
-        if not row or row["simulated"]: raise HTTPException(404,"Không tìm thấy thiết bị thật")
+        if not row or row["simulated"]:
+            raise HTTPException(404,"Không tìm thấy thiết bị thật")
         if calibration_state(row,revision(db))!="stale":
             raise HTTPException(409,"Hiệu chỉnh không ở trạng thái cũ; không cần khôi phục")
-        metadata=json.loads(row["calibration"] or "{}")
-        threshold,margin=row["threshold"],row["margin"]
-        if (threshold is None or margin is None or row["profile"]!=PROFILE
-                or metadata.get("profile")!=PROFILE
-                or metadata.get("threshold")!=threshold or metadata.get("margin")!=margin):
-            raise HTTPException(409,"Không có hiệu chỉnh cũ hợp lệ để dùng lại")
-        if not _gallery_separation_ok(db,threshold):
-            raise HTTPException(409,"Mẫu các người quá giống nhau; cần hiệu chỉnh đầy đủ với người lạ")
-        _apply_transfer(db,device,actor,row,mode="reuse_previous_web")
-        audit(db,actor,"recover_calibration_web",device)
+        if not _reuse_previous(db,row,actor,"reuse_previous_web"):
+            raise HTTPException(409,"Mẫu các người quá giống nhau hoặc hiệu chỉnh cũ không hợp lệ; cần hiệu chỉnh đầy đủ với người lạ")
         request.app.state.gallery.clear()
+        threshold,margin=row["threshold"],row["margin"]
     return {"ok":True,"threshold":threshold,"margin":margin}
 
 def collect(db, session, observation, jpeg):
@@ -282,7 +317,11 @@ def collect(db, session, observation, jpeg):
         (session["person"],now_ms(),label,PROFILE,count,json.dumps(prog["bins"]),mode)).lastrowid
     db.execute("INSERT INTO templates(person,profile,vector,session) SELECT ?,profile,vector,? FROM drafts WHERE device=?",(session["person"],sid,device))
     archived=_archive_excess(db,session["person"])
-    if transfer: _apply_transfer(db,device,session["person"],device_row,mode="same_person" if own else "new_person")
+    if transfer:
+        _apply_transfer(db,device,session["person"],device_row,
+                        mode="same_person" if own else "new_person")
+    else:
+        auto_recover_calibration(db)
     audit(db,device,"finish_enrollment",f"{session['person']}/session:{sid}/archived:{archived}")
     db.execute("DELETE FROM enrollments WHERE device=?",(device,))
     return "enrollment_complete"

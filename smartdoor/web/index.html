@@ -5,11 +5,12 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Smart Door IoT · Quản lý khóa cửa</title>
     <link rel="stylesheet" href="/assets/style.css" />
-    <script src="/assets/app.js?v=new-person-calibration-1" defer></script>
+    <script src="/assets/app.js?v=session-weights-auto-calibration-1" defer></script>
   </head>
   <body>
     <header>
       <strong>Smart Door IoT</strong><span>Kiểm soát ra vào</span
+      ><button id="viewToggle" type="button">Bản đầy đủ (demo)</button
       ><button id="logout" hidden>Đăng xuất</button>
     </header>
     <main>
@@ -92,7 +93,7 @@
           </div>
           <h1>Đăng ký khuôn mặt</h1>
           <p>
-            Mỗi lần thu tạo một phiên mẫu mới, không xóa phiên cũ. Hệ thống dùng tối đa 3 phiên gần nhất của mỗi người; phiên cũ hơn được lưu trữ. Người mới chỉ cần 1 phiên là dùng được. Chọn nhãn có kính/không kính để thu thêm điều kiện. Chế độ hướng dẫn tự lọc khung theo góc còn thiếu, mục tiêu khoảng 10 giây và tự gia hạn khi chưa đủ. Relay giữ tắt trong khi thu mẫu. Thu thêm cho người đã có mẫu và đang hiệu chỉnh tốt sẽ dùng được ngay; thu người mới khi hiệu chỉnh đang tốt cũng dùng được ngay; chỉ khi hiệu chỉnh đã cũ mới cần khôi phục ở tab Thiết bị.
+            Chọn người, bấm <strong>Bắt đầu thu</strong>, làm theo hướng dẫn góc trên màn hình khoảng 10 giây. Thu xong dùng được ngay; hiệu chỉnh tự động, không cần terminal. Thu thêm phiên có kính/không kính khi cần; hệ thống dùng tối đa 3 phiên gần nhất (trọng số 1,00 / 0,98 / 0,96).
           </p>
           <form id="enrollForm">
             <label>Người tham gia<select id="subject" required></select></label
@@ -100,7 +101,7 @@
                 <option value="thuong">Thường</option><option value="kinh">Có kính</option>
                 <option value="khong-kinh">Không kính</option><option value="sang-yeu">Ánh sáng yếu</option>
                 <option value="xa">Khoảng cách xa</option><option value="khac">Khác</option></select></label
-            ><label>Chế độ<select id="enrollMode">
+            ><details><summary>Tùy chọn nâng cao</summary><label>Chế độ<select id="enrollMode">
                 <option value="guided">Hướng dẫn theo góc</option><option value="manual">Thủ công</option></select></label
             ><label
               >Số mẫu<input
@@ -132,7 +133,23 @@
         </section>
         <section id="history" class="panel" hidden>
           <h1>Lịch sử truy cập</h1>
-          <p>Các khung liên tiếp có cùng nhóm người được gộp trên từng trang. Lọc để xem từng khung và phản hồi relay.</p>
+          <p>Chung: mọi lượt xác thực. Thất bại: người lạ, bị từ chối hoặc lỗi. Thành công: lượt đã cấp lệnh mở cửa.</p>
+          <form id="historyTools">
+            <label>Tìm kiếm<input id="historySearch" type="search" placeholder="Tên, mã người dùng…" /></label>
+            <label>Sắp xếp<select id="historySort">
+              <option value="time_desc">Mới nhất trước</option>
+              <option value="time_asc">Cũ nhất trước</option>
+              <option value="name">Theo tên</option>
+              <option value="result">Thành công trước</option>
+            </select></label>
+            <button>Tìm</button>
+          </form>
+          <nav id="historyTabs" aria-label="Danh mục lịch sử">
+            <button type="button" data-category="all">Chung</button>
+            <button type="button" data-category="failed">Thất bại</button>
+            <button type="button" data-category="success">Thành công</button>
+          </nav>
+          <p id="opensSummary" role="status"></p>
           <label class="check"><input id="detail" type="checkbox" /> Hiện từng khung hình</label>
           <form id="filters">
             <label>Người dùng<select id="filterPerson"></select></label>

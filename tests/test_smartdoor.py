@@ -1066,3 +1066,82 @@ def test_recover_calibration_alone_reuses_previous_threshold(lab, tmp_path):
             "SELECT COUNT(*) FROM audit WHERE action='recover_calibration'"
         ).fetchone()[0] == 1
     assert lab.scan(b"sample")[1] != "calibration_required"
+
+
+def test_auto_calibration_recovers_stale_without_button(lab):
+    from smartdoor.enrollment import auto_recover_calibration
+    from smartdoor.vision import calibration_state, revision
+    lab.device = "door-kit"
+    lab.enroll()
+    with lab.store.transaction() as db:
+        _full_calibration(db, lab.device)
+        second = db.execute("INSERT INTO people(code,name,consent) VALUES('B','Binh',1)").lastrowid
+        vector = np.zeros(128, dtype="<f4"); vector[1] = 1
+        for _ in range(5):
+            db.execute("INSERT INTO templates(person,profile,vector) VALUES(?,?,?)",
+                       (second, PROFILE, vector.tobytes()))
+        device = db.execute("SELECT * FROM devices WHERE id=?", (lab.device,)).fetchone()
+        assert calibration_state(device, revision(db)) == "stale"
+        assert auto_recover_calibration(db) == [lab.device]
+        device = db.execute("SELECT * FROM devices WHERE id=?", (lab.device,)).fetchone()
+        assert calibration_state(device, revision(db)) == "current"
+        assert json.loads(device["calibration"])["transfer_mode"] == "auto_reuse_previous"
+        assert device["threshold"] == 0.72 and device["margin"] == 0.2
+        assert db.execute("SELECT COUNT(*) FROM audit WHERE action='recover_calibration_auto'").fetchone()[0] == 1
+    lab.clear()
+    assert lab.scan(b"sample")[1] != "calibration_required"
+
+
+def test_auto_calibration_stays_blocked_when_profiles_too_similar(lab):
+    from smartdoor.enrollment import auto_recover_calibration
+    from smartdoor.vision import calibration_state, revision
+    lab.device = "door-kit"
+    lab.enroll()
+    with lab.store.transaction() as db:
+        _full_calibration(db, lab.device)
+        # Second person with identical templates: separation check must fail.
+        second = db.execute("INSERT INTO people(code,name,consent) VALUES('B','Binh',1)").lastrowid
+        for row in db.execute("SELECT vector FROM templates").fetchall():
+            db.execute("INSERT INTO templates(person,profile,vector) VALUES(?,?,?)",
+                       (second, PROFILE, row[0]))
+        assert auto_recover_calibration(db) == []
+        device = db.execute("SELECT * FROM devices WHERE id=?", (lab.device,)).fetchone()
+        assert calibration_state(device, revision(db)) == "stale"
+
+
+def test_history_categories_and_open_counts(lab):
+    person = lab.enroll()
+    lab.admin(f"people/{person}/permission", "PUT", {"device": lab.device, "allowed": True})
+    lab.clear(); lab.scan(b"first"); lab.scan(b"sample")  # confirm -> GRANTED
+    lab.clear(); lab.scan(b"stranger")       # DENIED unknown
+    summary = lab.admin(f"access/events/summary?device={lab.device}").json()
+    assert summary["success"] >= 1 and summary["failed"] >= 1
+    assert summary["all"] == summary["success"] + summary["failed"]
+    opens = {o["person"]: o["count"] for o in summary["opens_by_person"]}
+    assert opens.get(person, 0) >= 1
+    success = lab.admin(f"access/events?device={lab.device}&category=success").json()
+    failed = lab.admin(f"access/events?device={lab.device}&category=failed").json()
+    assert success and all(e["decision"] == "GRANTED" for e in success)
+    assert failed and all(e["decision"] != "GRANTED" for e in failed)
+    assert lab.admin(f"access/events?device={lab.device}&category=bogus").status_code == 422
+
+
+def test_history_search_sort_pagination(lab):
+    person = lab.enroll()
+    lab.admin(f"people/{person}/permission", "PUT", {"device": lab.device, "allowed": True})
+    lab.clear(); lab.scan(b"first"); lab.scan(b"sample")
+    lab.clear(); lab.scan(b"stranger")
+    base = f"access/events?device={lab.device}"
+    found = lab.admin(base + "&q=An").json()
+    assert found and all(e["name"] == "An" or any(f["name"] == "An" for f in e["faces"]) for e in found)
+    summary = lab.admin(f"access/events/summary?device={lab.device}&q=An").json()
+    assert summary["all"] == summary["success"] + summary["failed"] >= 1
+    by_result = lab.admin(base + "&sort=result").json()
+    decisions = [e["decision"] for e in by_result]
+    assert decisions == sorted(decisions, key=lambda d: d != "GRANTED")
+    by_time = lab.admin(base + "&sort=time_asc").json()
+    assert [e["id"] for e in by_time] == sorted(e["id"] for e in by_time)
+    page1 = lab.admin(base + "&limit=2&offset=0").json()
+    page2 = lab.admin(base + "&limit=2&offset=2").json()
+    assert page1 and page2 and not ({e["id"] for e in page1} & {e["id"] for e in page2})
+    assert lab.admin(base + "&sort=bogus").status_code == 422

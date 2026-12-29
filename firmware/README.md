@@ -93,7 +93,7 @@ Không cần màn hình ở cửa. Bản mặc định chỉ in `cue=... output=
 | Giây 5 đến 1 | 660 → 740 → 830 → 930 → 1.040 Hz, năm nốt ngắn đều nhịp 130 ms; hết giây 1 là giai điệu mở khóa ngay |
 | Đã kích đầu ra | 784 → 988 → 1.318 Hz, nốt cuối 450 ms |
 | Sắp ngắt | Hai nốt 1.568 Hz, bắt đầu khoảng 700 ms trước khi ngắt |
-| Gián đoạn | Ba nốt chậm 440 Hz |
+| Mất kết nối | Không bíp; web báo ngoại tuyến |
 | Đăng ký | 2 tiếng bắt đầu, 1 tiếng ngắn mỗi mẫu, 3 tiếng tăng dần khi đủ mẫu |
 | Nhiều mặt kéo dài khi thu mẫu hoặc hết hạn | 1 tiếng 750 Hz hoặc 650 Hz dài |
 
