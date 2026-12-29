@@ -12,7 +12,7 @@ HMAC-SHA256 dùng khóa 32 byte giải mã từ hex. Chuỗi ký nối từng tr
 
     v1 | đường dẫn API | device | boot | request | nonce | sent | sha256(body)
 
-Phản hồi verify dạng text/plain 5 dòng: quyết định, lý do, thời điểm hết hạn (Unix ms), độ dài xung (0 hoặc 2000) và chữ ký. Chuỗi ký phản hồi:
+Phản hồi verify dạng text/plain 5 dòng: quyết định, lý do, thời điểm hết hạn (Unix ms), độ dài xung (0 hoặc 4000) và chữ ký. Chuỗi ký phản hồi:
 
     reply | device | boot | request | nonce | sent | quyết định | lý do | hết hạn | độ dài xung
 
@@ -32,8 +32,9 @@ Preview quản trị trả JPEG cùng X-Face-Boxes và X-Face-Results cho đúng
 
 - Quyết định GRANTED được ghi trước khi gửi. Khi mất ACK, lịch sử hiển thị chưa có xác nhận. ACK stopped có thể cập nhật trực tiếp nếu mất started. ACK đến muộn không làm trạng thái lùi. Chưa có cảm biến xác nhận cửa.
 - Mỗi lệnh gắn với một yêu cầu. Khi đang chạy, ảnh mới chỉ cung cấp bằng chứng nhận diện. Mất nhận diện không cắt ngang block và không cấp thêm. Nếu mất ACK ngắt, không cấp lại trong cùng boot. Boot mới vẫn phải chờ hết thời hạn tối đa của lệnh trước, xung và thời gian nghỉ, rồi xác nhận lại.
-- Giả lập có timer riêng 2 giây, nghỉ tối thiểu 200 ms sau ACK ngắt. Không xếp hàng. Hai ảnh mới phải cùng có một người hợp lệ. A có thể được thay bằng C, người lạ B không cần rời đi. Console tách thời gian ảo của block và thời gian callback thực.
-- ESP32 dùng một xung chung cho các danh tính có quyền trong ảnh cấp lệnh. Bảng `served` ghi các danh tính này theo thiết bị qua cả lần khởi động lại. Khi hết nghỉ, người mới vẫn có thể được phục vụ dù người trước đứng cạnh. Người đã được phục vụ phải vắng trong các quan sát hợp lệ kéo dài ít nhất 1,5 giây rồi quay lại. Ảnh mờ, danh tính chưa rõ, bỏ sót do giới hạn số mặt, mất liên lạc kéo dài hoặc đổi boot không được tính làm chuỗi vắng liên tục. Bản ghi cũ thiếu danh tính vẫn dùng chốt chặn chung cho đến khi không còn người có quyền. Backend và firmware cùng chặn kích lại ít nhất 10 giây sau ngắt. Đây là giới hạn demo bổ sung, chưa có dữ liệu chứng minh chu kỳ nhiệt an toàn. Xung thật báo quá 2 giây sẽ chặn cấp tiếp để kiểm tra.
+- Cả hai chế độ dùng 4 giây mở và ít nhất 6 giây nghỉ. Trong thời gian nghỉ, một phiên xác thực hoàn tất được giữ trong RAM theo thiết bị, lệnh trước và phiên bản bộ mẫu. Mất mặt, đổi tư thế hay sai nhận diện sau đó vẫn giữ lượt. Sau nghỉ, phản hồi mới có thể là GRANTED với lý do `authorized_wait` kể cả khi ảnh trống. Người được cấp lệnh nằm ở trường person, các mặt hiện tại nằm trong event_faces.
+- Không lưu lượt qua khởi động lại, mất chuỗi kết nối, chuyển sang chỉ camera, mở phiên đăng ký hay thu hồi quyền. Thời hạn cứng của lượt là hết nghỉ cộng tối đa 4 giây. ACK ngắt, kiểm tra quyền và lệnh mới có chữ ký vẫn bắt buộc. Thời gian mở thực tế có thể trễ một vòng truyền ảnh.
+- ESP32 dùng một xung chung cho các danh tính có quyền trong ảnh cấp lệnh. Bảng `served` ghi các danh tính này theo thiết bị qua cả lần khởi động lại. Khi hết nghỉ, người mới vẫn có thể được phục vụ dù người trước đứng cạnh. Người đã được phục vụ phải vắng trong các quan sát hợp lệ kéo dài ít nhất 1,5 giây rồi quay lại. Ảnh mờ, danh tính chưa rõ, bỏ sót do giới hạn số mặt, mất liên lạc kéo dài hoặc đổi boot không được tính làm chuỗi vắng liên tục. Bản ghi cũ thiếu danh tính vẫn dùng chốt chặn chung cho đến khi không còn người có quyền. Backend và firmware cùng chặn kích lại ít nhất 6 giây sau ngắt. Đây là giới hạn demo bổ sung, chưa có dữ liệu chứng minh chu kỳ nhiệt an toàn. Xung thật báo quá 4 giây sẽ chặn cấp tiếp để kiểm tra.
 - Đăng ký là một phiên riêng theo người và thiết bị, hạn 3 phút. Người đăng ký lại dùng bộ mẫu cũ cho đến khi đủ bộ mới. Hủy phiên hoặc rút đồng ý xóa mẫu tạm. Trong lúc thu, cả thao tác mở thử cũng bị chặn.
 - Đăng nhập quản trị dùng cookie HttpOnly, SameSite Strict, Secure khi chạy HTTPS. Danh sách người, cấp quyền, lịch sử, trạng thái máy, mở phiên thu và mở thử đều yêu cầu đăng nhập. Mở thử có thời hạn 5 giây và ghi tài khoản thao tác.
 
@@ -41,9 +42,9 @@ Giao diện quản trị lấy ảnh mới nhất đã xác thực và các khun
 
 ## Phản hồi có chữ ký và nhịp gửi ảnh
 
-Thiết bị hỗ trợ âm thanh gửi `X-Door-Feedback: 1`. Khi đó dòng lý do có dạng `reason|cue|interval_ms` và toàn bộ dòng được ký như trước. Thiết bị cũ vẫn nhận lý do gốc. Hai header tùy chọn không cấp quyền. `X-Door-Output: disabled` chỉ hạ quyết định mở thành `DENIED camera_only` khi firmware tắt relay. Không tạo lệnh treo chờ ACK ở chế độ này.
+ESP32 gửi X-Door-Feedback phiên bản 2. Dòng lý do được ký gồm reason|cue|interval_ms|end_ms. Mốc UTC cuối chỉ dùng để lập lịch còi, bằng 0 nếu không chờ. Lịch dùng millis(), hiệu lực tối đa 2,2 giây tính từ lần chụp và được gia hạn qua phản hồi hợp lệ. Phiên bản 1 của simulator nhận ba trường đầu. X-Door-Output disabled chỉ hạ quyền, không tạo lệnh chờ ACK. Firmware 2 giây phải được nạp lại.
 
-Chỉ ESP32 được phát tín hiệu mở và sắp ngắt. Ngắt relay chạy bằng timer độc lập. Mất ACK ngắt sẽ thử gửi lại với nonce mới, không lặp lệnh mở. Khởi động backend nạp sẵn hai mô hình nếu đã cài. Khoảng cách mục tiêu giữa các lần gửi ảnh là 600 ms khi trống, 180 ms khi cần xác nhận, 260–300 ms khi đang xử lý và 400 ms khi chờ. Thời gian thực còn phụ thuộc camera, HTTPS và CPU. Hệ thống bỏ qua ảnh đệm cũ trên ESP32.
+Chỉ ESP32 được phát tín hiệu mở và sắp ngắt. Ngắt relay chạy bằng timer độc lập. Mất ACK ngắt sẽ thử gửi lại với nonce mới, không lặp lệnh mở. Khởi động backend nạp sẵn hai mô hình nếu đã cài. Khoảng cách mục tiêu giữa các lần gửi ảnh là 600 ms khi trống, 180 ms khi cần xác nhận, 240–350 ms khi đang xử lý và 150–300 ms khi chờ. Thời gian thực còn phụ thuộc camera, HTTPS và CPU. Hệ thống bỏ qua ảnh đệm cũ trên ESP32.
 
 Biến `SMARTDOOR_ZONE_PX` điều chỉnh kích thước tối thiểu của cạnh ngắn khung mặt theo pixel trước khi trích đặc trưng khi truy cập. Mặc định 80 px, không hạ dưới giới hạn chất lượng. Dùng kích thước khung mặt đo trên JPEG thực để hiệu chỉnh, không suy ra khoảng cách tuyệt đối. Thiết lập trước khi khởi động web. Không áp dụng vùng này vào bước thu mẫu, vẫn giữ kiểm tra chất lượng ban đầu.
 
@@ -59,4 +60,4 @@ Biến `SMARTDOOR_ZONE_PX` điều chỉnh kích thước tối thiểu của c�
 
 Một tiến trình backend dùng chung hai mạng ONNX. Các yêu cầu verify lần lượt giữ chỗ nonce trong SQLite, nhả khóa ghi để xử lý ảnh rồi đọc lại phiên, mẫu, quyền và trạng thái relay trong giao dịch quyết định. ACK và quản trị có thể ghi trong lúc AI chạy. Khi phiên thay đổi giữa chừng, phản hồi lỗi `context_changed` yêu cầu ảnh mới. Ảnh đến ngược thứ tự không nối tiếp xác nhận. Không chạy nhiều worker cho một cửa.
 
-Chỉ cache ma trận vector theo phiên bản và mô hình. Trigger tăng phiên bản khi mẫu thay đổi hoặc rút đồng ý có mẫu. Quyền được đọc lại trên từng lượt. Thiết bị không được tự chạy lệnh theo bộ đếm. Còi chờ và đếm được giới hạn bởi thời gian nghỉ còn lại. `X-Preview-TTL` là số ms còn lại để hiển thị ảnh, tối đa 3500 ms. Trang quản trị ẩn ảnh khi hết hạn hoặc mất mạng. Lịch sử vẫn giữ xác nhận thiết bị, tách biệt với trạng thái trực tiếp.
+Chỉ cache ma trận vector theo phiên bản và mô hình. Trigger tăng phiên bản khi mẫu thay đổi hoặc rút đồng ý có mẫu. Quyền được đọc lại trên từng lượt. Thiết bị không được tự chạy lệnh theo bộ đếm. Còi chờ và đếm được giới hạn bởi thời gian nghỉ còn lại. `X-Preview-TTL` là số ms còn lại để hiển thị ảnh, tối đa 3500 ms. Sau 3,5 giây, ảnh đã tải được đánh dấu cũ và làm mờ. Sau 10 giây, khi đăng xuất hoặc mất kết nối máy chủ, ảnh bị ẩn. Lịch sử vẫn giữ xác nhận thiết bị, tách biệt với trạng thái trực tiếp.

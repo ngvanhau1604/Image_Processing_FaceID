@@ -10,6 +10,8 @@ Người dùng nhìn vào camera để yêu cầu mở cửa. Laptop xác địn
 
 **Đang dùng bản cũ?** Xem [cập nhật, đổi Wi-Fi và kiểm tra trước khi demo](docs/DEMO.md) và [cách thu số liệu theo từng lượt](docs/SMART_DOOR_EVALUATION.md). Giữ nguyên CSDL cũ. Cần nạp lại nếu muốn dùng các thay đổi bên ESP32.
 
+**Bản 29/12** · [Một lệnh Windows, cập nhật firmware, tín hiệu còi và bài thử trước cửa](docs/DOOR_RUN.md). Nạp lại bản mới trước khi dùng ESP32 với xung 4 giây.
+
 ## Từ ảnh đến quyết định
 
 ```mermaid
@@ -18,11 +20,13 @@ flowchart TD
     B --> V["YuNet phát hiện mặt, SFace trích đặc trưng"]
     V --> P{"Đủ điều kiện mở tự động?"}
     D[("SQLite · mẫu, quyền, ngưỡng")] --> P
-    P -->|"Có"| G["Ghi sự kiện GRANTED"]
+    P -->|"Đã xác thực, đang nghỉ"| W["Giữ lượt qua mất dấu"]
+    W -->|"Hết nghỉ, còn quyền, trao đổi mới hợp lệ"| G
+    P -->|"Có thể mở ngay"| G["Ghi sự kiện GRANTED"]
     P -->|"Không"| N["Ghi sự kiện từ chối hoặc lỗi"]
     G --> R["ESP32 kiểm tra chữ ký và hạn lệnh"]
     N --> K["Giữ khóa"]
-    R -->|"Lệnh hợp lệ và đã bật đầu ra"| L["Relay điều khiển LY-03 trong 2 giây"]
+    R -->|"Lệnh hợp lệ và đã bật đầu ra"| L["Relay điều khiển LY-03 trong 4 giây"]
     R -->|"Lệnh sai hoặc hết hạn"| K
     L -->|"ACK bắt đầu và kết thúc"| B
 ```
@@ -30,18 +34,18 @@ flowchart TD
 - **Nhận dạng** dùng OpenCV trên CPU. YuNet phát hiện mặt và các điểm mốc. Hệ thống loại ảnh kém chất lượng, căn chỉnh, trích vector 128 chiều bằng SFace rồi so độ tương đồng cosine với mẫu đã đăng ký. Điểm cao nhất phải đạt ngưỡng và cách đủ xa ứng viên thứ hai.
 - **Xác thực tự động** cần cùng một người có quyền trong hai JPEG mới liên tiếp cách nhau tối đa 4 giây, cùng phiên thiết bị. Không phụ thuộc thứ tự người đứng. Thiết bị thật phải được hiệu chỉnh trước.
 - **Nhiều mặt** được kiểm tra riêng, tối đa 8 mặt đầu do YuNet phát hiện. Một người đạt yêu cầu là đủ, kể cả khi có người lạ, chưa có quyền hoặc ảnh mặt bên cạnh bị mờ. Đăng ký mẫu vẫn chỉ nhận một người.
-- **Duy trì** trên giả lập dùng block 2 giây. Phải có xác nhận ngắt, nghỉ ít nhất 200 ms và ảnh mới đạt yêu cầu. Không có người hợp lệ thì không cấp tiếp. Trên ESP32 chỉ cho một xung mỗi lượt, chưa xác minh chu kỳ làm việc của LY-03. Xem [cách kiểm tra](docs/SMART_DOOR_PROTOCOL.md).
+- **Chu kỳ mở** gồm xung 4 giây và nghỉ ít nhất 6 giây. ESP32 chặn tự mở lặp cho người vừa được phục vụ. [Xem giao thức](docs/SMART_DOOR_PROTOCOL.md).
 - **Mở thử** là lệnh riêng của quản trị viên, có ghi nhật ký. ACK cho biết thiết bị báo đã điều khiển đầu ra. Muốn xác nhận chốt dịch chuyển phải quan sát trực tiếp.
 
 ## Dùng tại cửa, không cần màn hình
 
 [Cập nhật firmware và kiểm tra nhận diện xoay, đếm ngược](docs/ROLL_WAIT.md)
 
-Đứng trong vùng camera, nhìn thẳng và chờ hai tiếng tăng dần trước khi kéo. Âm này chỉ phát sau khi ESP32 kích đầu ra relay. Hai tiếng ngắn cùng cao độ báo đã nhận lượt chờ. Giữ mặt trong khung khi nghe đếm ngược 3–2–1. Hai tiếng trầm dài hơn là chưa có quyền, một tiếng trầm dài (600 Hz, 500 ms) là cần thử nhận diện lại. Không dùng âm thanh làm bằng chứng chốt đã di chuyển.
+Đứng trước cửa, nhìn vào camera. Một nốt êm báo đã thấy mặt. Hai nốt lên là đã nhận lượt chờ. Sau dãy đếm tăng dần, chỉ đẩy cửa khi nghe **ba nốt lên**. Hai nốt cao gấp báo sắp ngắt. Âm thanh xác nhận đầu ra GPIO, chuyển động chốt cần quan sát riêng.
 
 Còi mặc định **chỉ ghi log** đến khi xác minh mạch điều khiển và GPIO. Có thể nghe trước trên laptop bằng `python scripts/preview_buzzer.py`, xem [bảng âm và cách kiểm tra](firmware/README.md#phản-hồi-bằng-còi).
 
-Nhóm có mặt lúc cấp lệnh được phục vụ chung. Trong khi nghỉ vẫn nhận diện. Khi hết nghỉ, người mới vẫn phải hiện diện, có quyền và được xác nhận bằng ảnh mới. Không lưu lệnh để mở sau. Giữ nguyên chế độ lặp riêng của simulator.
+Khi nghỉ, một lần xác thực thành công là đủ để giữ lượt. Camera mất dấu, kể cả khi người đã rời khung, vẫn có thể dẫn đến mở khi hết nghỉ. Backend cần trao đổi mới có chữ ký và quyền còn hiệu lực. Chỉ dùng mô hình trình diễn có người giám sát.
 
 ## Chọn chế độ
 

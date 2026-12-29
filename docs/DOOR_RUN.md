@@ -1,0 +1,104 @@
+# Smart Door IoT · Vận hành trước cửa
+
+Áp dụng cho bộ Hậu đã cấu hình. [Đặc tả 29/12](USER_FACING_SPEC_2026-12-29.md) thay hướng dẫn 2 giây mở, 10 giây nghỉ. Chỉ dùng trên mô hình có người giám sát. Nếu người được nhận lượt rời hẳn, cửa vẫn có thể mở cho người đứng sau.
+
+## Cập nhật lần đầu
+
+Dừng backend, NTP và Serial Monitor cũ. Giữ nguyên tài khoản Windows, môi trường Python, SMARTDOOR_HOME, hồ sơ thiết bị và thư mục dữ liệu. Không chạy lại setup. Mở Windows PowerShell bằng quyền quản trị trong thư mục dự án. Nếu có sửa đổi riêng, giữ lại trước khi kéo mã.
+
+~~~powershell
+Set-Location C:\IoT_SmartDoor\Image_Processing_FaceID
+git status -sb
+git pull --ff-only origin main
+Set-ExecutionPolicy -Scope Process RemoteSigned
+.\scripts\door.ps1 -Mode Check
+~~~
+
+Check hiển thị Wi-Fi, cổng USB phù hợp, HTTPS, NTP, lần gửi ảnh cuối, độ trễ và lỗi. Trước khi chạy, hai dịch vụ có thể báo False. Nếu báo sai BASE_URL, NTP_HOST hoặc TRUST_CA, xem phần đổi mạng. Firmware cũ từ chối lệnh 4.000 ms, nên nạp bản mới một lần. Tắt nguồn khóa, tháo dây điều khiển relay trước khi nạp. Cắm đúng ESP32 và đối chiếu cổng COM. Nếu phát hiện nhiều cổng, thêm -Port COMxx với số thật. Lệnh nạp kiểm tra xác nhận cổng.
+
+~~~powershell
+.\scripts\door.ps1 -Mode CameraOnly -Trace
+~~~
+
+Khi thấy HTTPS và SNTP đã được kiểm tra, mở URL in trên PowerShell. Chọn door-kit. Kiểm tra ảnh thẳng, nhận diện, âm xử lý, từ chối và camera_only. Chế độ này không kích đầu ra, không phát âm mở. Dừng bằng Ctrl+C. Nếu đã đạt, vẫn tách relay và nguồn khóa, nạp cấu hình GPIO21 HIGH dành riêng cho bộ Hậu, gõ BENCH khi được hỏi.
+
+~~~powershell
+.\scripts\door.ps1 -Mode RelayBench -Trace
+~~~
+
+Hai lệnh trên tự khởi động dịch vụ, nạp và theo dõi Serial. Bản nạp được dựng trong thư mục riêng. Luôn sao lưu header trước khi thay, giữ chân camera và còi. Đầu ra chỉ được bật bằng lựa chọn RelayBench. Nếu nạp thất bại, kiểm tra chế độ thực tế trước khi nối lại thiết bị.
+
+## Những lần sau
+
+Chỉ chạy lệnh dưới đây. Không nạp lại, không thay đổi chế độ đang có trên bo.
+
+~~~powershell
+.\scripts\door.ps1
+~~~
+
+Có thể thêm -Trace để ghi chi tiết ở backend mới, -NoMonitor nếu dùng Serial Monitor riêng, -Address với IPv4 Wi-Fi khi có nhiều card hoặc -Port với COM đã kiểm tra. Thiếu cổng thì Run vẫn phục vụ HTTPS và NTP. Cắm lại bo rồi chạy Check. Để bật theo dõi khi cổng xuất hiện sau lúc chạy, dừng và chạy lại Run. Xem nhật ký trong PowerShell khác tại cùng thư mục.
+
+~~~powershell
+.\scripts\door.ps1 -Mode Check
+.\scripts\door.ps1 -Mode Logs
+.\scripts\door.ps1 -Mode Stop
+~~~
+
+Stop thay cho Ctrl+C. Tiến trình nền kiểm tra PowerShell chủ còn chạy và nhận cờ dừng. Khi đóng cửa sổ đột ngột, nó tự dọn dịch vụ do mình tạo, hai luật riêng theo mã phiên và khởi động lại W32Time nếu đã tạm dừng. Nếu cả tiến trình bị dừng cưỡng bức, chạy Stop để xử lý bản ghi còn lại. Dịch vụ HTTPS hay NTP được tái sử dụng vẫn do chủ cũ quản lý. Nếu UDP 123 bị chiếm mà không trả lời hợp lệ, kiểm tra Get-NetUDPEndpoint -LocalPort 123. Không tự kết thúc tiến trình lạ.
+
+**Đổi mạng.** Dừng các phiên cũ. Khi IP thay đổi, chạy Network. Thêm -Wifi nếu đổi cả SSID hoặc mật khẩu, nhập trong máy. Chỉ chạy khi cần thay cấu hình mạng. Công cụ sao lưu TLS và private_config.h trong backups ngoài Git, tạo CA và chứng chỉ máy chủ mới vì khóa ký CA cũ không được lưu, đồng bộ IP và NTP. Kiểm tra đúng CA mới trên laptop trước khi tin cậy, giữ xác thực TLS. Nạp lại CameraOnly rồi mới thử RelayBench. Giữ bản sao lưu riêng, không gửi lên GitHub.
+
+~~~powershell
+.\scripts\door.ps1 -Mode Network
+~~~
+
+## Nghe và kiểm tra
+
+~~~powershell
+.\.venv\Scripts\python.exe scripts\preview_buzzer.py all
+.\.venv\Scripts\python.exe scripts\preview_buzzer.py visit --seconds 6
+.\.venv\Scripts\python.exe scripts\preview_buzzer.py visit --seconds 3
+.\.venv\Scripts\python.exe scripts\preview_buzzer.py visit --seconds 0
+~~~
+
+Nếu không có .venv tại repo, nạp hàm bằng lệnh «. .\scripts\door_runtime.ps1» rồi dùng «& (Resolve-DoorPython)» thay cho đường dẫn Python. Dùng --list để xem tần số. [Bảng âm](../firmware/README.md#phản-hồi-bằng-còi) áp dụng cho còi PWM.
+
+| Tình huống | Kết quả cần thấy hoặc nghe |
+|---|---|
+| Người mới, chưa biết mã âm | Một nốt êm báo xử lý. Hai nốt đi xuống nhẹ nhắc chỉnh tư thế, tối đa mỗi 4 giây. Hai nốt trầm đi xuống báo từ chối một lần. Hỏi người nghe họ sẽ làm gì tiếp theo. |
+| A đã có quyền | Đủ hai ảnh xác nhận tạo một lần xác thực. Ba nốt lên chỉ sau kích GPIO. Hai nốt cao gấp trước khi ngắt. A đứng yên không phát xung lặp trên ESP32. |
+| B được xác thực khi nghỉ | Hai nốt lên báo nhận lượt. Thử vào từ 5 giây và từ 3 giây. Kiểm tra lần lượt tick5 đến tick1 hoặc tick3 đến tick1. Mất dấu B, đổi tư thế, ảnh trống vẫn giữ lượt. |
+| Gián đoạn | Thử riêng thu hồi quyền, khởi động lại, ngắt mạng và tắt backend. Không mở bằng lịch cũ. Mất liên lạc kéo dài báo ba nốt thấp. Xung đã kích vẫn phải tự ngắt. |
+| Kiểm tra web và tốc độ | Chạy 15 phút liên tục, đánh dấu mọi lần dừng. Sau 3,5 giây ảnh cũ phải mờ và có nhãn. Sau 10 giây mất liên lạc báo ngoại tuyến. Kiểm tra tự phục hồi. |
+| Thử nhiều người | Ít nhất 5 người, 10 lượt độc lập mỗi người. Thử thêm người lạ, người bị thu hồi và nhiều mặt. Tách nghiêng đầu khỏi quay sang bên ở 15° và 30°. Chấm theo lượt, không theo ảnh. |
+
+Mỗi lượt ghi thời điểm, mã thử, điều kiện, kết quả mong đợi, request, reason, audio_start, ACK started/stopped, pulse_ms và quan sát chốt riêng. Kiểm tra thời gian ngắt GPIO bằng dụng cụ khi có thể. Mục tiêu mở đúng từ 90%, không mở sai trong tập thử và p95 xác thực ngoài thời gian nghỉ không quá 5 giây. Chỉ đếm một lượt chờ đã nhận cho người ban đầu. Ghi riêng nguy cơ người khác đi qua sau khi người đó rời đi.
+
+**Đo nhiệt và dòng.** Chưa có số đo của chính khóa này. Xung 4 giây và nghỉ ít nhất 6 giây tương ứng tối đa 40% thời gian cấp điện theo thiết kế. Đối chiếu thông số đúng biến thể trước khi thử lặp. Một số [LY-03 0,35 A](https://nshopvn.com/product/khoa-chot-dien-tu-ly-03-12vdc-tiet-kiem-nang-luong/) và [bản tải lớn](https://dientutuyetnga.com/products/ly-03-khoa-chot-dien-tai-lon-12v) có giới hạn khác nhau. Chưa xác minh được thì chỉ thử GPIO, relay không tải hoặc tải giả. Khi đã xác minh cho phép, dùng dụng cụ đo dòng DC và nhiệt độ phù hợp, có người giám sát, ghi dòng và nhiệt ban đầu rồi từng chu kỳ cấp/ngắt thực tế. Dừng và ngắt nguồn ngay khi quá giới hạn của linh kiện, nóng bất thường, dòng bất thường, có mùi hoặc chốt kẹt. Không coi điện áp danh định hay ACK là phép đo dòng hoặc nhiệt. Không có vòng tự kích tải trong firmware.
+
+| Lượt | Thời gian bật / nghỉ thực | Điện áp tải | Dòng đỉnh / duy trì | Nhiệt độ môi trường / vỏ trước / sau | Chốt, âm thanh, bất thường |
+|---|---|---|---|---|---|
+| Chưa đo | — | — | — | — | — |
+
+## Đối chiếu với bản kiểm thử 6fa2319
+
+| Hạng mục | a7d3487 | Bản sau đặc tả 257e937 | Phần chưa đạt nghiệm thu |
+|---|---|---|---|
+| P0 · truyền ảnh, ClientDisconnect, timeout | Đã đo từng chặng, chặn ảnh dở. Lỗi biên dịch lớp TLS | Đã sửa và biên dịch. Đo capture, tuổi JPEG, khoảng ảnh, kết nối, gửi, trả lời, lỗi và lần kết nối | Tỷ lệ lỗi và p95 Wi-Fi thật |
+| P0 · web | Đã tách ảnh mới, chậm, ngoại tuyến và lượt truy cập | Chromium kiểm tra ảnh cũ, khôi phục, lượt chờ và ACK | Độ mượt tại cửa |
+| P1 · nhận diện | Tối ưu lượt dò roll, hướng dẫn đăng ký đa góc | Giữ YuNet, SFace, ngưỡng, margin và đối sánh nhóm | Yaw, ánh sáng, nhiều người thật |
+| P1 · còi, lượt chờ, relay | Ba nhịp, mất dấu hủy lượt, 2/10 | Đã đổi 5 nhịp, giữ lượt, 4/6, kiểm tra quyền và xác nhận đầu ra | Nghe thật, chuyển động, nhiệt và dòng |
+| P1 · vận hành | Còn thiếu lệnh chung | Đã có Run, Check, Stop, Logs, CameraOnly, RelayBench và Network | Kiểm tra trực tiếp trên Wi-Fi, COM và dịch vụ Windows thật |
+
+**Đọc log.** Ghép request trên Serial với verify trong lan.log. db_auth_ms gồm kiểm tra chữ ký và giao dịch đầu. db_decision_ms gồm đối sánh, kiểm tra quyền, ghi sự kiện và commit. send_ms là thời gian trả qua ASGI, reply_ms ở ESP32 tính từ lúc ghi xong tới khi nhận xong. Các khoảng có thể lồng nhau. Check báo p50/p95 trong 15 phút và đếm lỗi từ tối đa 1 MB cuối Serial. Giữ log ở máy.
+
+**Kiểm thử ngày 29/12.** Bản de92168 đạt 207 bài kiểm thử cục bộ trên Windows, gồm Chromium, mô hình ONNX, HTTPS, gói SNTP qua loopback và phục hồi TLS bằng dữ liệu tạm. Việc thay đổi dịch vụ Windows, tường lửa và đóng tiến trình chủ được mô phỏng. [GitHub Actions](https://github.com/ngvanhau1604/Image_Processing_FaceID/actions/runs/52452019934) đã biên dịch sketch mặc định và bốn tổ hợp relay/còi với Arduino ESP32 3.3.7. Trình biên dịch 3.3.12 cục bộ gặp lỗi DLL. Chưa nạp bo hoặc đo tải thật.
+
+**Đo lặp trên laptop.** Dùng python -m scripts.bench_https trên hai bản với cùng script, CPU hai luồng OpenCV, HTTPS loopback, SQLite tạm, CA riêng, bỏ 3 lượt đầu rồi đo 30 lượt mỗi cảnh. Ảnh trống 5.426 byte và ảnh vẽ một mặt 13.510 byte. Chưa hiệu chỉnh thiết bị thử nên một mặt trả calibration_required. Không đo thời gian cơ khí hay tỷ lệ mở.
+
+| Cảnh | 6fa2319 p50 / p95 (ms) | de92168 p50 / p95 (ms) |
+|---|---:|---:|
+| Trống | 157,91 / 197,87 | 82,84 / 103,25 |
+| Một mặt | 89,50 / 133,57 | 89,92 / 135,23 |
+
+Lần đo trước ở a7d3487 cũng cho p95 trống giảm từ 180,11 xuống 113,46 ms, một mặt từ 152,48 lên 154,27 ms. Không có bằng chứng tăng tốc đáng kể khi có mặt. Đo riêng bench_roll đạt 50/50 ảnh có vector ở cả hai bản, dùng một ảnh mẫu xoay 10 góc, mỗi góc 5 biến thể. Kết quả không đại diện cho 50 người hoặc quay mặt 3D.

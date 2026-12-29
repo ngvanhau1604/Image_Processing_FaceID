@@ -1,5 +1,7 @@
 # Cập nhật, kiểm tra và demo Smart Door IoT
 
+Với bộ đã cấu hình, dùng [lệnh Windows mới và quy trình 4/6](DOOR_RUN.md). Các bước bên dưới phục vụ kiểm tra riêng từng thành phần.
+
 ## Laptop đã có dữ liệu
 
 Dừng simulator, LAN và backend bằng Ctrl+C. Đóng Serial Monitor. Giữ nguyên tài khoản Windows và biến SMARTDOOR_HOME. Trước khi cập nhật, sao lưu thư mục dữ liệu riêng khi đã dừng hệ thống. Không gửi file cấu hình, ảnh, CSDL hay thư mục TLS lên Git. Không chạy lại setup để chữa lỗi sai đường dẫn.
@@ -32,7 +34,7 @@ if ($LASTEXITCODE) { throw "Kiem tra lai nhanh va thay doi cuc bo" }
 
 YuNet trả khung và 5 mốc mặt. SFace căn chỉnh ảnh gốc, trích vector, so cosine chuẩn hóa, chọn điểm cao nhất của từng người và kiểm tra chênh lệch với người thứ hai. Không tự chỉnh ngưỡng theo phiên demo. Khi đăng ký, mẫu gần trùng từ 0,995 bị loại. Kiểm tra với mẫu đầu và trung vị các mẫu đã nhận từ 0,45. Cảnh báo và từ chối khi hồ sơ khác đứng đầu từ 0,60. Đây là quy tắc sàng lọc mẫu, cần kiểm chứng bằng dữ liệu thật. Khi bị cảnh báo, kiểm tra người đứng trước ống kính, không cố ghi đè. Mẫu cũ chỉ được thay khi hoàn tất.
 
-Roll là nghiêng đầu trong mặt phẳng ảnh, yaw là quay sang bên và pitch là cúi hoặc ngẩng. Xoay ảnh chỉ hỗ trợ roll. Khi đăng ký hoặc đang giữ lượt trên thiết bị thật, hệ thống quét đủ hướng hoặc dừng ngay khi phát hiện nhiều mặt lúc đăng ký. Ngoài các trường hợp này, luồng trực tiếp chia lượt dò xoay giữa các ảnh và thử lại góc vừa thấy người mới. Không dùng kết quả nhận diện cũ để cấp quyền. Điểm bất lợi là người mới đứng nghiêng có thể cần thêm vài khung hình trước khi được phát hiện.
+Roll là nghiêng đầu trong mặt phẳng ảnh, yaw là quay sang bên và pitch là cúi hoặc ngẩng. Xoay ảnh chỉ hỗ trợ roll. Khi đăng ký hoặc đang giữ lượt trên thiết bị thật, hệ thống quét đủ hướng hoặc dừng ngay khi phát hiện nhiều mặt lúc đăng ký. Ngoài các trường hợp này, luồng trực tiếp chia lượt dò xoay giữa các ảnh và thử lại góc vừa thấy người mới. Một lượt đã xác thực trong thời gian nghỉ được giữ kể cả khi không còn thấy mặt. Điểm bất lợi là người mới đứng nghiêng có thể cần thêm vài khung hình trước khi được phát hiện.
 
 ## Kịch bản theo số người
 

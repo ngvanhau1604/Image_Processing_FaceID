@@ -67,18 +67,18 @@ Firmware door-kit xoay ảnh OV3660 180 độ tại cảm biến (đảo cả ha
 
 1. Giữ nhánh khóa 12 V ngắt nguồn. Nạp cấu hình chỉ-camera. Đọc Serial 115200 để xác nhận OV3660, thử ảnh JPEG và trạng thái thiết bị trên UI. Khi sử dụng cổng USB Serial/JTAG tích hợp (VID 303A, PID 1001), chọn Tools → USB CDC On Boot → Enabled và USB Mode → Hardware CDC and JTAG trong Arduino IDE. Khi dùng USB-UART bên ngoài, Serial qua UART0 dùng cấu hình CDC disabled. Nhật ký hiển thị Wi-Fi, đồng bộ giờ NTP và lỗi HTTP; không in mật khẩu, khóa thiết bị hay nội dung chứng chỉ. Nếu chờ NTP, kiểm tra DNS và máy chủ thời gian đã chọn; đồng bộ được khởi tạo khi mạng Wi-Fi đã kết nối.
 2. Xác nhận GPIO riêng, mức kích, khả năng nhận 3,3 V và điện trở kéo bảo đảm relay ngắt từ lúc cấp nguồn đến khi firmware chạy. Kiểm tra lúc reset, mất mạng và mất nguồn bằng tải chỉ thị. Sau khi xác nhận, điền `relay.gpio` và `relay.active_high` trong bản sao JSON ngoài Git. Dùng đường dẫn bản sao cho `--profile`, thêm `--enable-verified-relay`, biên dịch và nạp lại để thử tải giả trước khi nối khóa.
-3. Board nhận 5 V từ USB. Dùng nhánh 12 V riêng cho tải LY-03 qua tiếp điểm relay, tiếp điểm thường hở, cầu chì và diode dập xung đúng cực trên cuộn khóa. Kiểm tra định mức DC theo đúng linh kiện nhận được. Theo mô tả LY-03 của Linhkien24hShop, khóa thường đóng dùng 12 V DC, 350 mA (4,2 W), nguồn yêu cầu 12 V/1 A và mỗi lần cấp điện phải dưới 5 giây. Cả mở tự động và mở thử dùng xung cố định 2 giây. Đo riêng độ dài xung ở tải, kiểm tra cực tính theo linh kiện thực. Nhà bán chưa công bố chu kỳ nghỉ cho phép, nên xác nhận trước bài thử lặp 30 chu trình. Bộ hẹn giờ trên ESP32 ngắt GPIO độc lập với yêu cầu mạng.
+3. Board nhận 5 V từ USB. Dùng nhánh 12 V riêng cho tải LY-03 qua tiếp điểm relay, tiếp điểm thường hở, cầu chì và diode dập xung đúng cực trên cuộn khóa. Kiểm tra định mức DC theo đúng linh kiện nhận được. Theo mô tả LY-03 của Linhkien24hShop, khóa thường đóng dùng 12 V DC, 350 mA (4,2 W), nguồn yêu cầu 12 V/1 A và mỗi lần cấp điện phải dưới 5 giây. Cả mở tự động và mở thử dùng xung cố định 4 giây. Đo riêng độ dài xung ở tải, kiểm tra cực tính theo linh kiện thực. Nhà bán chưa công bố chu kỳ nghỉ cho phép, nên xác nhận trước bài thử lặp 30 chu trình. Bộ hẹn giờ trên ESP32 ngắt GPIO độc lập với yêu cầu mạng.
 4. [Hiệu chỉnh ngưỡng theo camera](../docs/SMART_DOOR_EVALUATION.md) trước khi nghiệm thu mở tự động. Lưu log thời gian, phản hồi GPIO và quan sát chốt như các bằng chứng riêng.
 
 [Mô tả kit wmx88.vn](https://shopee.vn/product/1679957109/57405226101) · [Mô tả khóa LY-03 của Linhkien24hShop](https://shopee.vn/product/1119097536/42117424209) · [Driver camera Espressif](https://github.com/espressif/esp32-camera) · [Giới hạn GPIO ESP32-S3](https://docs.espressif.com/projects/esp-idf/en/stable/esp32s3/api-reference/peripherals/gpio.html)
 
 ## Bản điều khiển theo sự hiện diện
 
-Giữ GPIO21 kích HIGH trên bộ Hậu, xoay OV3660 180° tại cảm biến. Firmware dùng lại kết nối HTTPS, bỏ ảnh đệm cũ trước khi chụp, tiếp tục quét trong xung và gửi ACK ngắt sau khi timer chạy. Lệnh là 2.000 ms. Timer đặt sớm 10 ms để dự phòng độ trễ xử lý. Cần đo trên chân và tải thực, ACK không xác nhận vị trí chốt.
+Giữ GPIO21 kích HIGH trên bộ Hậu, xoay OV3660 180° tại cảm biến. Firmware dùng lại kết nối HTTPS, bỏ ảnh đệm cũ trước khi chụp, tiếp tục quét trong xung và gửi ACK ngắt sau khi timer chạy. Lệnh là 4.000 ms. Timer đặt sớm 10 ms để dự phòng độ trễ xử lý. Cần đo trên chân và tải thực, ACK không xác nhận vị trí chốt.
 
-Chỉ thử lặp trên relay giả lập. Đầu ra thật có thêm khoảng nghỉ tối thiểu 10 giây và một xung mỗi lượt. Không suy ra chu kỳ an toàn của LY-03 từ khoảng nghỉ này. Khóa [12 V, 0,35 A do Nshop mô tả](https://nshopvn.com/product/khoa-chot-dien-tu-ly-03-12vdc-tiet-kiem-nang-luong/) có điều kiện nhiệt độ. [Một biến thể cùng tên](https://www.mantech.co.za/Datasheets/Products/ly-03-190204a.pdf) lại ghi 0,8 A. Cần đúng tài liệu của khóa đang cầm và xác minh chu kỳ, nhiệt độ trước khi cân nhắc thay đổi chế độ.
+Chỉ thử lặp trên relay giả lập. Đầu ra thật có thêm khoảng nghỉ tối thiểu 6 giây và một xung mỗi lượt. Không suy ra chu kỳ an toàn của LY-03 từ khoảng nghỉ này. Khóa [12 V, 0,35 A do Nshop mô tả](https://nshopvn.com/product/khoa-chot-dien-tu-ly-03-12vdc-tiet-kiem-nang-luong/) có điều kiện nhiệt độ. [Một biến thể cùng tên](https://www.mantech.co.za/Datasheets/Products/ly-03-190204a.pdf) lại ghi 0,8 A. Cần đúng tài liệu của khóa đang cầm và xác minh chu kỳ, nhiệt độ trước khi cân nhắc thay đổi chế độ.
 
-Giữ nguồn 12 V ngắt và tháo relay khi nạp. Thử camera trước, sau đó relay không tải. Kiểm tra lúc khởi động và reset không tự kích, người có quyền đứng cùng người lạ chỉ tạo một xung, dừng backend giữa xung vẫn tự ngắt. Nếu xung quá 2 giây, kích bất thường hoặc thiếu xác nhận, dừng thử và kiểm tra log. Không thử nối tiếp các block trên khóa thật.
+Giữ nguồn 12 V ngắt và tháo relay khi nạp. Thử camera trước, sau đó relay không tải. Kiểm tra lúc khởi động và reset không tự kích, người có quyền đứng cùng người lạ chỉ tạo một xung, dừng backend giữa xung vẫn tự ngắt. Nếu xung quá 4 giây, kích bất thường hoặc thiếu xác nhận, dừng thử và kiểm tra log. Không thử nối tiếp các block trên khóa thật.
 
 ## Phản hồi bằng còi
 
@@ -86,19 +86,18 @@ Không cần màn hình ở cửa. Bản mặc định chỉ in `cue=... output=
 
 | Sự kiện | Âm thanh |
 |---|---|
-| Sẵn sàng sau phản hồi hợp lệ khi khung trống | 1 tiếng 1.500 Hz |
-| Đang xác nhận lần hai | 1 tiếng ngắn 1.200 Hz |
-| Đã kích đầu ra | 2 tiếng tăng từ 1.600 lên 2.400 Hz |
-| Sắp ngắt | 1 tiếng 1.800 Hz khoảng 0,35 giây trước khi ngắt |
-| Đã nhận lượt chờ | 2 tiếng 1.000 Hz, mỗi tiếng 75 ms, cách nhau 70 ms |
-| Còn khoảng 3, 2 và 1 giây | 1.550 Hz, 1.550 Hz, 2.150 Hz. Chỉ phát khi có ảnh xác nhận mới |
-| Chưa có quyền | 2 tiếng trầm 600 Hz |
-| Ảnh chưa đủ để nhận diện | 1 tiếng trầm 600 Hz kéo dài 500 ms |
-| Gián đoạn kết nối hoặc xử lý kéo dài | 1 tiếng dài 500 Hz |
+| Thấy mặt | 880 Hz, 120 ms, một lần mỗi lượt |
+| Chỉnh tư thế | 660 → 520 Hz, cách nhau ít nhất 4 giây giữa hai lần nhắc |
+| Từ chối | 392 → 330 Hz, một lần mỗi lượt |
+| Đã nhận lượt chờ | 784 → 988 Hz |
+| Giây 5 đến 1 | 660 → 740 → 830 → 930 → 1.320 Hz, nốt cuối 350 ms |
+| Đã kích đầu ra | 784 → 988 → 1.318 Hz, nốt cuối 450 ms |
+| Sắp ngắt | Hai nốt 1.568 Hz, bắt đầu khoảng 700 ms trước khi ngắt |
+| Gián đoạn | Ba nốt chậm 440 Hz |
 | Đăng ký | 2 tiếng bắt đầu, 1 tiếng ngắn mỗi mẫu, 3 tiếng tăng dần khi đủ mẫu |
 | Nhiều mặt kéo dài khi thu mẫu hoặc hết hạn | 1 tiếng 750 Hz hoặc 650 Hz dài |
 
-Không báo từ chối theo từng ảnh. Chờ ít nhất 1,5 giây cho lỗi nhận diện, bỏ qua người quá xa và ưu tiên người hợp lệ trong nhóm. Tín hiệu cấp lệnh từ backend không thể tự phát tiếng mở. Các cảnh báo có thể được thay thế bởi sự kiện mới hơn. Không nghe âm thành công nếu GPIO relay tắt.
+Không báo từ chối theo từng ảnh. Ưu tiên người có quyền trong nhóm. [Xem kịch bản trước cửa và quy trình đo nhiệt](../docs/DOOR_RUN.md). Tín hiệu cấp lệnh từ backend không thể tự phát tiếng mở. Các cảnh báo có thể được thay thế bởi sự kiện mới hơn. Không nghe âm thành công nếu GPIO relay tắt.
 
 **Nghe thử trên Windows** tại thư mục repo. Mức âm thực tế trên còi còn tùy linh kiện.
 
@@ -114,7 +113,7 @@ Không báo từ chối theo từng ảnh. Chờ ít nhất 1,5 giây cho lỗi 
 
 ## Kiểm tra bản cập nhật
 
-[Quy trình cập nhật](../docs/DEMO.md) giữ nguyên pinout, mức kích, xung 2.000 ms và nghỉ tối thiểu 10.000 ms. Cấu hình 4 giây / 6 giây chưa có căn cứ về chu kỳ nhiệt của đúng khóa. Hẹn giờ độc lập mạng có thể trễ khi hệ thống bận, cần đo thực tế. Xem [ESP Timer](https://docs.espressif.com/projects/esp-idf/en/stable/esp32s3/api-reference/system/esp_timer.html).
+[Quy trình cập nhật](../docs/DEMO.md) giữ nguyên pinout, mức kích, xung 4.000 ms và nghỉ tối thiểu 6.000 ms. Cấu hình 4 giây / 6 giây chưa có căn cứ về chu kỳ nhiệt của đúng khóa. Hẹn giờ độc lập mạng có thể trễ khi hệ thống bận, cần đo thực tế. Xem [ESP Timer](https://docs.espressif.com/projects/esp-idf/en/stable/esp32s3/api-reference/system/esp_timer.html).
 
 Khi thao tác GPIO hoặc khởi tạo xung báo lỗi, firmware khóa các xung mới, thử đưa đầu ra về mức nghỉ và không gửi ACK ngắt thành công giả. Dừng thử khi có `Relay GPIO/timer fault`. Không dùng tín hiệu phần mềm thay cho quan sát tải. Khi đăng ký, một tiếng trầm yêu cầu kiểm tra lại mẫu nếu không nhất quán hoặc trùng hồ sơ.
 
