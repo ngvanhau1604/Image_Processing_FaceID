@@ -28,7 +28,7 @@ els.historyTabs._qsa=tabButtons;
 const body=new El("body");
 const calls=[];
 const people=[{id:1,name:"Hậu",code:"hau",consent:true,samples:10,devices:["door-kit"]}];
-const devices=[{id:"door-kit",simulated:false,online:true,link:"live",camera_only:false,calibration_state:"current",liveness:{mode:"observe",threshold:0.9,ready:true},person:null}];
+const devices=[{id:"webcam-demo",simulated:true,online:false,link:"offline",last_seen:1,camera_only:false,calibration_state:"current",liveness:{mode:"observe",threshold:0.9,ready:true},person:null},{id:"door-kit",simulated:false,online:true,link:"live",last_seen:Date.now(),camera_only:false,calibration_state:"current",liveness:{mode:"observe",threshold:0.9,ready:true},person:null}];
 let authed=false;
 async function fakeFetch(url,opts={}){
   calls.push([opts.method||"GET",url]);
@@ -61,6 +61,9 @@ await els.login.onsubmit({preventDefault(){}});
 await tick();
 console.log("after login workspace hidden:", els.workspace.hidden, "login hidden:", els.login.hidden, "toggle hidden:", els.viewToggle.hidden, "calls:", JSON.stringify(calls));
 if(els.workspace.hidden) throw new Error("workspace not shown after login");
+console.log("status device:", els.device.value, "doorStatus:", els.doorStatus.dataset.state, els.doorStatus.attrs["aria-label"]);
+if(els.device.value!=="door-kit") throw new Error("simple view selected stale simulated device");
+if(els.doorStatus.dataset.state!=="online") throw new Error("green status not shown for live door camera");
 // toggle to demo and back
 els.viewToggle.onclick(); console.log("demo body simple:", body.classList.contains("simple"), "loginTitle:", els.loginTitle.textContent);
 els.viewToggle.onclick(); console.log("simple body simple:", body.classList.contains("simple"), "loginTitle:", els.loginTitle.textContent);

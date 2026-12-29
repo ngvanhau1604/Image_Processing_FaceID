@@ -177,7 +177,17 @@ function render() {
     el("subject"),
     people.filter((p) => p.consent).map((p) => [p.id, isSimple() ? p.name : p.name + " · " + p.code]),
   );
-  const device = devices.find((d) => d.id === el("device").value);
+  // The simple view has one door camera and hides the selector. Never let
+  // a stale simulated device (listed first historically) drive its status:
+  // prefer a real device, then the most recently seen heartbeat.
+  const ranked = [...devices].sort((a, b) =>
+    Number(a.simulated) - Number(b.simulated) ||
+    (b.last_seen || 0) - (a.last_seen || 0));
+  let device = devices.find((d) => d.id === el("device").value);
+  if (isSimple() || !device) {
+    device = ranked[0];
+    if (device) el("device").value = device.id;
+  }
   if (!device) return;
   el("connection").textContent = device.link === "live" ? "Đang nhận ảnh" :
     device.link === "slow" ? "Ảnh cập nhật chậm · Chờ ảnh mới" : "Ngoại tuyến · chưa có ảnh mới";

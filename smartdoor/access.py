@@ -615,7 +615,7 @@ def health(request: Request, actor=Depends(current_admin)):
             d.manual_until,e.person,e.target,e.expires,e.label AS enroll_label,e.mode AS enroll_mode,e.started_at,
             (SELECT COUNT(*) FROM drafts WHERE device=e.device) AS collected,
             d.boot FROM devices d LEFT JOIN enrollments e ON e.device=d.id AND e.expires>?
-            ORDER BY simulated DESC""", (now_ms(),),
+            ORDER BY simulated ASC, last_seen DESC""", (now_ms(),),
         )
         now = now_ms()
         version = revision(db)
@@ -628,8 +628,14 @@ def health(request: Request, actor=Depends(current_admin)):
             age = now - snapshot[0] if snapshot else None
             contact = now - row["last_seen"] if row["last_seen"] else -1
             recent = snapshot and not snapshot[3].get("invalid") and 0 <= age < FRESH_MS
+            # last_seen is updated for every authenticated frame, including
+            # no_face frames. It is the heartbeat: a missing/stale preview
+            # must not report the camera offline while frames still arrive.
+            heartbeat = 0 <= contact < FRESH_MS
             if recent:
                 link = "live" if age < SLOW_MS else "slow"
+            elif heartbeat:
+                link = "live"
             else:
                 link = "slow" if 0 <= contact < OFFLINE_MS else "offline"
             summary = snapshot[3] if recent else {}
@@ -642,7 +648,7 @@ def health(request: Request, actor=Depends(current_admin)):
                 grant_time=last["time"] if last else None, execution=last["execution"] if last else None,
                 pulse_ms=last["pulse_ms"] if last else None, guard=interlock(db, row, now),
                 rest_ms=rest_remaining(last, row, now) if last and last["execution"] == "stopped" else 0,
-                link=link, frame_age_ms=age, online=bool(recent), camera_only=summary.get("camera_only"),
+                link=link, frame_age_ms=age, online=bool(recent or heartbeat), contact_age_ms=contact if contact >= 0 else None, camera_only=summary.get("camera_only"),
                 transport_totals=dict(request.app.state.transport),
                 waiting=summary.get("waiting", []), manual_pending=(row["manual_until"] or 0) > now,
                 calibration_state=calibration_state(row, version),

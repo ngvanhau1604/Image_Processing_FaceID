@@ -493,8 +493,10 @@ def test_group_policy_preview_and_history(lab):
         )
     path = "access/events?device=webcam-demo"
     recent = lab.admin(path).json()
-    assert len(recent) == 100 and all(r["reason"] == "no_face" for r in recent)
-    older = lab.admin(path + "&before=" + str(recent[-1]["id"])).json()
+    assert recent and all(r["reason"] != "no_face" for r in recent)
+    no_face = lab.admin(path + "&reason=no_face").json()
+    assert len(no_face) == 100 and all(r["reason"] == "no_face" for r in no_face)
+    older = lab.admin(path + "&before=" + str(no_face[-1]["id"])).json()
     grant = lab.admin(path + "&decision=GRANTED").json()
     assert len(grant) == 2 and all(g in older and g["execution"] == "stopped" for g in grant)
     assert lab.admin(path + "&until=" + str(grant[-1]["time"]) + "&decision=GRANTED").json() == []
@@ -943,7 +945,14 @@ def test_manual_camera_only_and_wait_health(lab):
     assert lab.admin("access/manual-unlock", "POST", dict(device=lab.device)).status_code == 409
     assert lab.admin("devices/door-kit/preview").headers["X-Preview-TTL"]
     lab.app.state.preview.clear()
-    assert not next(d for d in lab.admin("devices/health").json() if d["id"] == lab.device)["online"]
+    # A cleared preview is not a lost camera while authenticated frames
+    # (the last_seen heartbeat) are still recent.
+    health = next(d for d in lab.admin("devices/health").json() if d["id"] == lab.device)
+    assert health["online"] and health["link"] == "live"
+    with lab.store.transaction() as db:
+        db.execute("UPDATE devices SET last_seen=? WHERE id=?", (now_ms() - 11000, lab.device))
+    health = next(d for d in lab.admin("devices/health").json() if d["id"] == lab.device)
+    assert not health["online"] and health["link"] == "offline"
 
 
 @pytest.mark.parametrize("failure,code", [("disconnect", 499), ("timeout", 408), ("partial", 400)])
