@@ -90,7 +90,7 @@ Không cần màn hình ở cửa. Bản mặc định chỉ in `cue=... output=
 | Chỉnh tư thế | 660 → 520 Hz, cách nhau ít nhất 4 giây giữa hai lần nhắc |
 | Từ chối | 392 → 330 Hz, một lần mỗi lượt |
 | Đã nhận lượt chờ | 784 → 988 Hz |
-| Giây 5 đến 1 | 660 → 740 → 830 → 930 → 1.320 Hz, nốt cuối 350 ms |
+| Giây 5 đến 1 | 660 → 740 → 830 → 930 → 1.040 Hz, năm nốt ngắn đều nhịp 130 ms; hết giây 1 là giai điệu mở khóa ngay |
 | Đã kích đầu ra | 784 → 988 → 1.318 Hz, nốt cuối 450 ms |
 | Sắp ngắt | Hai nốt 1.568 Hz, bắt đầu khoảng 700 ms trước khi ngắt |
 | Gián đoạn | Ba nốt chậm 440 Hz |

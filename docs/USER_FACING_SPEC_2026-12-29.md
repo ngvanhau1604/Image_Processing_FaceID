@@ -23,7 +23,7 @@ Một camera đặt trước cửa, khóa LY-03 và cánh cửa. Người dùng 
 | Chỉnh tư thế | 2 nốt xuống nhẹ 660 → 520 Hz | Chưa nhận diện được, đến gần/chỉnh mặt. Tối đa 1 lần/4 giây |
 | Từ chối | 2 nốt thấp 392 → 330 Hz | Người lạ/không có quyền. 1 lần/lượt |
 | Tiếp nhận | 2 nốt lên 784 → 988 Hz | Đã xác thực thành công, đã nhận lượt chờ |
-| Đếm ngược | 5 giây cuối: 660 → 740 → 830 → 930 Hz mỗi giây, giây cuối 1.320 Hz dài 350 ms | Cao độ gắn cố định với giây còn lại; vào lượt ở giây nào đếm từ giây đó, không phát lại nốt giây đã qua |
+| Đếm ngược | 5 giây cuối: 660 → 740 → 830 → 930 → 1.040 Hz, năm nốt ngắn 130 ms đều nhịp mỗi giây; hết giây 1 là giai điệu mở khóa ngay, không có nốt cuối dài gây khựng | Cao độ gắn cố định với giây còn lại; vào lượt ở giây nào đếm từ giây đó, không phát lại nốt giây đã qua |
 | Mở khóa | 3 nốt lên 784 → 988 → 1.318 Hz, nốt cuối dài 450 ms | Relay đã kích, đẩy cửa vào |
 | Sắp đóng | 2 nốt cao gấp 1.568 Hz | Sắp hết xung mở, kịp đẩy cửa |
 | Gián đoạn | 3 nốt thấp chậm 440 Hz | Mất mạng/backend lỗi |
@@ -33,8 +33,8 @@ Tần số/thời lượng trên là thiết kế mặt người dùng; ChatGPT 
 ## Kịch bản trước cửa
 1. Người đến gần, camera thấy mặt → 1 nốt êm báo đang xử lý.
 2. Xác thực đúng, không phải chờ → giai điệu mở khóa đúng lúc relay kích; sắp hết xung mở → 2 nốt cao gấp.
-3. Xác thực đúng, đang trong thời gian nghỉ → giai điệu tiếp nhận ngay lúc xác thực, im lặng phần chờ đầu, 5 giây cuối đếm ngược cao độ tăng dần, nốt cuối cao dài nối liền giai điệu mở khóa. Mất dấu người trong lúc chờ không ảnh hưởng.
-4. Xác thực được khi chỉ còn 3 giây chờ → giai điệu tiếp nhận, đếm ngược từ giây 3 (830 → 930 → 1.320 Hz), rồi mở khóa.
+3. Xác thực đúng, đang trong thời gian nghỉ → giai điệu tiếp nhận ngay lúc xác thực, im lặng phần chờ đầu, 5 giây cuối đếm ngược cao độ tăng dần đều nhịp, hết giây 1 là giai điệu mở khóa ngay. Mất dấu người trong lúc chờ không ảnh hưởng.
+4. Xác thực được khi chỉ còn 3 giây chờ → giai điệu tiếp nhận, đếm ngược từ giây 3 (830 → 930 → 1.040 Hz đều nhịp), rồi mở khóa ngay.
 5. Chưa nhận diện được → 2 nốt xuống nhẹ nhắc chỉnh tư thế, hệ thống tiếp tục thử.
 6. Người lạ/không có quyền → 2 nốt thấp một lần cho cả lượt, đứng tiếp không kêu lặp.
 7. Mất mạng/backend lỗi → 3 nốt thấp chậm báo gián đoạn.

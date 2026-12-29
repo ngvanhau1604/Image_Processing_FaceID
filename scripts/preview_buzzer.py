@@ -15,7 +15,7 @@ def patterns():
 LABELS = {
     "seen": "Đã thấy mặt, giữ yên", "retry": "Điều chỉnh tư thế", "denied": "Người lạ hoặc không có quyền",
     "wait": "Đã nhận lượt, tiếp tục chờ", "tick3": "Còn 3 giây", "tick2": "Còn 2 giây",
-    "tick1": "Còn 1 giây, chưa mở", "open": "Đã kích đầu ra", "closing": "Sắp ngắt",
+    "tick1": "Còn 1 giây", "open": "Đã kích đầu ra", "closing": "Sắp ngắt",
     "offline": "Gián đoạn", "tick5": "Còn 5 giây", "tick4": "Còn 4 giây", "begin": "Bắt đầu thu mẫu",
     "begin_sample": "Bắt đầu và nhận mẫu", "sample": "Đã nhận mẫu", "group": "Chỉ một người",
     "saved": "Đã lưu bộ mẫu", "timeout": "Hết phiên thu",
@@ -28,7 +28,7 @@ def visit_sequence(seconds):
     if seconds:
         sequence["wait"] = 1
         for tick in range(min(5, seconds), 0, -1):
-            sequence[f"tick{tick}"] = max(1.27, end - (0.38 if tick == 1 else tick))
+            sequence[f"tick{tick}"] = max(1.27, end - tick)
     return sequence | {"open": end, "closing": end + 3.3}
 
 

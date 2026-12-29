@@ -23,7 +23,7 @@ constexpr Pattern patterns[] = {
   {"tick4",        {{740,130}}},
   {"tick3",        {{830,130}}},
   {"tick2",        {{930,130}}},
-  {"tick1",        {{1320,350}}},
+  {"tick1",        {{1040,130}}},
   {"open",         {{784,110},{0,40},{988,125},{0,40},{1318,450}}},
   {"closing",      {{1568,155},{0,65},{1568,155}}},
   {"offline",      {{440,260},{0,200},{440,260},{0,200},{440,260}}},
@@ -59,7 +59,7 @@ struct Countdown {
     if (int32_t(now-afterWait)<0 || left<=0) return 0;
     // Skip elapsed seconds, including a boundary crossed during acceptance.
     while (next>0 && left<=(next-1)*1000) --next;
-    if (next>0 && left<=(next==1 ? 380 : next*1000)) return next--;
+    if (next>0 && left<=next*1000) return next--;
     return 0;
   }
 };

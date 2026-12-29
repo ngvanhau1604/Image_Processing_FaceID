@@ -19,8 +19,17 @@ int main() {
   assert(!Sound::lookup("bogus", true));
   assert(Sound::lookup("wait", false));
   const char* ticks[]={"tick1","tick2","tick3","tick4","tick5"};
-  int hz[]={1320,930,830,740,660};
-  for (int i=0;i<5;++i) assert(Sound::lookup(ticks[i],true)->notes[0].hz==hz[i]);
+  int hz[]={1040,930,830,740,660};
+  for (int i=0;i<5;++i) {
+    const auto* tick=Sound::lookup(ticks[i],true);
+    assert(tick->notes[0].hz==hz[i] && tick->notes[0].ms==130 && !tick->notes[1].ms);
+  }
+  // Equal rhythm: tick1 sounds at one second left, not as a long final note.
+  Sound::Countdown finalSecond;
+  finalSecond.renew(0,1001,1900,false);
+  assert(finalSecond.poll(0,true)==2);
+  assert(!finalSecond.poll(0,true));
+  assert(finalSecond.poll(1,true)==1);
   // Advance a simulated clock with sparse replies, including millis wrap.
   for (int start=1;start<=6;++start) {
     Sound::Countdown timer;
