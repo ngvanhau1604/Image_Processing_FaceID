@@ -5,23 +5,24 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Smart Door IoT · Quản lý khóa cửa</title>
     <link rel="stylesheet" href="/assets/style.css" />
-    <script src="/assets/app.js?v=simple-ux-3" defer></script>
+    <script src="/assets/app.js?v=login-fix-1" defer></script>
   </head>
   <body>
     <header>
-      <strong>Smart Door IoT</strong><span id="subtitle">Kiểm soát ra vào</span><span id="doorStatus" role="status" aria-label="Cửa đang hoạt động tốt"><i aria-hidden="true"></i><b hidden></b></span
-      ><button id="viewToggle" type="button">Bản đầy đủ (demo)</button
+      <strong>Smart Door IoT</strong><span id="doorStatus" role="status" aria-label="Cửa đang hoạt động tốt"><i aria-hidden="true"></i><b hidden></b></span
+      ><button id="viewToggle" type="button" hidden>Bản đầy đủ (demo)</button
       ><button id="logout" hidden>Đăng xuất</button>
     </header>
     <main>
       <form id="login" class="panel login">
-        <h1 id="loginTitle">Đăng nhập quản trị</h1>
+        <h1 id="loginTitle">Đăng nhập quản lý cửa</h1>
+        <p>Đăng nhập để quản lý người được vào và xem lịch sử ra vào.</p>
         <label
-          >Tài khoản<input
+          >Tài khoản quản trị<input
             id="username"
             required
             autocomplete="username"
-            value="admin"
+            placeholder="Nhập tài khoản quản trị"
         /></label>
         <label
           >Mật khẩu<input

@@ -10,7 +10,7 @@ ACCESS = (ROOT / "smartdoor/access.py").read_text(encoding="utf-8")
 def test_live_panel_has_dedicated_liveness_line():
     assert 'id="liveLiveness"' in INDEX
     assert 'livenessText(result.liveness_status, result.liveness_score, result.liveness_mode)' in APP
-    assert "app.js?v=simple-ux-3" in INDEX  # bust cached pre-liveness script
+    assert "app.js?v=login-fix-1" in INDEX  # bust cached pre-liveness script
 
 
 def test_history_face_cell_shows_liveness():
@@ -52,3 +52,19 @@ def test_simple_view_shows_decisions_not_technical_counts():
     assert '"Đủ"' in APP and '"Cần bổ sung"' in APP and '"Chưa có"' in APP
     assert '"Cho vào"' in APP and '"Không cho vào"' in APP
     assert "Chờ người đến cửa" in APP and "Đã thêm khuôn mặt xong. Dùng được ngay." in APP
+
+
+def test_web_runtime_login_simple_demo_history():
+    """Execute app.js (not just node --check): load, login, toggle, history.
+
+    Regression: applyView() ran at load and assigned peopleSignature before
+    its let declaration (TDZ), killing the script so login never attached.
+    """
+    import shutil, subprocess
+    node = shutil.which("node")
+    if not node:
+        import pytest; pytest.skip("node not available")
+    result = subprocess.run([node, str(ROOT / "tests/web_runtime_harness.mjs"), str(ROOT)],
+                            capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "HARNESS PASS" in result.stdout

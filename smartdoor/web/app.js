@@ -9,6 +9,7 @@ let people = [],
   nextPage = null,
   historyVersion = 0,
   editing = null,
+  peopleSignature = "",
   version = 0;
 const reasons = {
   confirm_face: "Giữ mặt trong khung để xác nhận lần hai",
@@ -73,7 +74,6 @@ function applyView(simple) {
   el("facesTitle").textContent = simple ? "Cửa nhà bạn" : "Nhận diện trực tiếp";
   el("usersTitle").textContent = simple ? "Người được vào" : "Người dùng và quyền";
   el("historyTitle").textContent = simple ? "Lịch sử" : "Lịch sử truy cập";
-  el("loginTitle").textContent = simple ? "Đăng nhập" : "Đăng nhập quản trị";
   el("thPerson").textContent = simple ? "Người" : "Người dùng";
   el("thSamples").textContent = simple ? "Khuôn mặt" : "Số mẫu";
   el("thPermission").textContent = simple ? "Được vào cửa" : "Quyền tại thiết bị";
@@ -102,6 +102,7 @@ function signedIn(active) {
   el("login").hidden = active;
   el("workspace").hidden = !active;
   el("logout").hidden = !active;
+  el("viewToggle").hidden = !active;
 }
 function offline() {
   el("network").hidden = false;
@@ -167,7 +168,6 @@ function selectOptions(select, pairs) {
   select.replaceChildren(...pairs.map(([v, t]) => new Option(t, v)));
   if (pairs.some(([v]) => String(v) === old)) select.value = old;
 }
-let peopleSignature = "";
 function render() {
   selectOptions(
     el("device"),

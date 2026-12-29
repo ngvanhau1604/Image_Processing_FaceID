@@ -189,11 +189,10 @@ body.simple details.technical { display: none; }
 details.technical summary { cursor: pointer; color: #425859; font-size: .9rem; }
 
 /* Simple user redesign: Nielsen minimalist/real-world language, WCAG large targets. */
-#doorStatus{display:none;align-items:center;gap:8px;font-weight:700}
+#doorStatus{display:inline-flex;align-items:center;gap:8px;font-weight:700}
 #doorStatus i{width:14px;height:14px;border-radius:50%;background:#35d07f;box-shadow:0 0 0 3px #ffffff33}
 #doorStatus[data-state="slow"] i{background:#ffb020}#doorStatus[data-state="offline"] i{background:#ff5a5a}
 body.simple{font-size:18px;line-height:1.6;background:#f4f7f6}
-body.simple #doorStatus{display:inline-flex}
 body.simple .bar,body.simple #frameStatus,body.simple #historyTools label:nth-child(2),
 body.simple #enrollForm details,body.simple #faces>p:first-of-type{display:none}
 body.simple main{max-width:880px;padding:20px 16px 48px}
@@ -214,7 +213,7 @@ body.simple #historyTabs button{flex:1} body.simple table{font-size:1rem}
 body.simple #opensSummary{display:none}body.simple #opensCards{display:flex}
 
 /* Final simple audit: nothing technical, only decisions. */
-body.simple #subtitle,body.simple #codeLabel,body.simple #thConsent,
+body.simple #codeLabel,body.simple #thConsent,
 body.simple #people td:nth-child(2),body.simple #enrollHelp,body.simple #sessionTitle,
 body.simple #historyHelp,body.simple #thDecision,body.simple #events td:nth-child(4),
 body.simple #cancelSession:disabled{display:none}
