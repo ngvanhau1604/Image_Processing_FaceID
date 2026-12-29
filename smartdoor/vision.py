@@ -89,6 +89,8 @@ class Vision:
         self.detector = detector
 
     def observe(self, jpeg, timings=None, *, enrolling=False, stream=None, thorough=False):
+        if not jpeg.endswith(b"\xff\xd9"):
+            return Observation("invalid_jpeg")
         start = perf_counter()
         try:
             with Image.open(BytesIO(jpeg)) as header:

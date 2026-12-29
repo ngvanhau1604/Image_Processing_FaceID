@@ -136,7 +136,13 @@ td button {
   width: 100%;
   border-radius: 8px;
 }
-#frameStatus { color: #174d49; font-size: 1.15rem; }
+#frameStatus { color: #38515b; font-size: .97rem; }
+#visit { margin: 12px 0; padding: 12px 16px; background: #eff6fa; border-left: 4px solid #356981;
+  font-weight: 600; line-height: 1.5; border-radius: 6px; overflow-wrap: anywhere; }
+#visit[data-kind="wait"], #connection[data-state="slow"] { background: #fff0cf; color: #774509; border-color: #cd8110; }
+#visit[data-kind="deny"] { background: #fcebea; color: #862737; border-color: #ac3043; }
+#visit[data-kind="grant"] { background: #e0f6ec; color: #105843; border-color: #127658; }
+#preview.stale { filter: grayscale(1); opacity: .55; }
 #faceList { padding-left: 24px; }
 #faceList li { margin-bottom: 8px; }
 #faceList, #events td { white-space: pre-line; overflow-wrap: anywhere; }

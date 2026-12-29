@@ -16,22 +16,51 @@ struct Note { uint16_t hz, ms; };
 struct Pattern { const char* name; Note notes[5]; };
 constexpr Pattern patterns[] = {
   {"ready",        {{1500,150}}},
-  {"seen",         {{1200,60}}},
+  {"seen",         {{1350,90}}},
   {"open",         {{1600,100},{0,55},{2400,150}}},
-  {"denied",       {{600,200},{0,80},{600,200}}},
+  {"denied",       {{750,175},{0,110},{750,175}}},
   {"retry",        {{600,500}}},
-  {"wait",         {{1000,75},{0,70},{1000,75}}},
-  {"tick3",        {{1550,65}}},
-  {"tick2",        {{1550,65}}},
-  {"tick1",        {{2150,85}}},
-  {"offline",      {{500,500}}},
+  {"wait",         {{1000,110},{0,90},{1000,230}}},
+  {"tick3",        {{1450,135}}},
+  {"tick2",        {{1450,135}}},
+  {"tick1",        {{2300,300}}},
+  {"offline",      {{1400,125},{0,55},{900,125},{0,55},{550,140}}},
   {"begin",        {{1250,70},{0,70},{1250,70}}},
   {"begin_sample", {{1250,70},{0,70},{1250,70},{0,80},{2200,45}}},
   {"sample",       {{2200,45}}},
   {"group",        {{750,220}}},
   {"saved",        {{1100,80},{0,45},{1600,80},{0,45},{2300,130}}},
   {"timeout",      {{650,450}}},
-  {"closing",      {{1800,70}}},
+  {"closing",      {{2150,160},{0,65},{1150,200}}},
+};
+
+// Monotonic, renewable audio lease. This type has no path to the relay.
+struct Countdown {
+  uint32_t end=0, validUntil=0;
+  int next=0;
+  bool armed=false;
+  void cancel() { next=0; armed=false; }
+  void renew(uint32_t now, int32_t left, int32_t ttl, bool newVisit) {
+    if (left<=0 || left>10000 || ttl<=0) { cancel(); return; }
+    if (newVisit || !armed || int32_t(now-validUntil)>=0) {
+      // Reserve room for the acceptance pattern. Never replay elapsed beats.
+      next=(left+(newVisit ? -450 : 150))/1000;
+      if (next>3) next=3;
+    }
+    armed=true;
+    end=now+left;
+    validUntil=now+(ttl<2200 ? ttl : 2200);
+  }
+  int poll(uint32_t now, bool connected) {
+    if (!armed) return 0;
+    if (!connected || int32_t(now-validUntil)>=0) { cancel(); return 0; }
+    int32_t left=int32_t(end-now);
+    while (next>0 && left<=next*1000) {
+      int beat=next--;
+      if (left>=beat*1000-150) return beat;
+    }
+    return 0;
+  }
 };
 
 struct Link {
@@ -78,6 +107,14 @@ constexpr auto mode=LEDC_LOW_SPEED_MODE;
 constexpr auto timerId=LEDC_TIMER_3;
 constexpr auto channelId=LEDC_CHANNEL_7;
 static QueueHandle_t queue=nullptr;
+static Countdown countdown;
+static portMUX_TYPE soundMux=portMUX_INITIALIZER_UNLOCKED;
+
+inline void schedule(int32_t left=0, int32_t ttl=0, bool newVisit=false) {
+  portENTER_CRITICAL(&soundMux);
+  countdown.renew(millis(),left,ttl,newVisit);
+  portEXIT_CRITICAL(&soundMux);
+}
 
 inline void output(uint16_t hz) {
   if (DOOR_BUZZER_ACTIVE) {
@@ -93,7 +130,15 @@ inline void output(uint16_t hz) {
 inline void run(void*) {
   const Pattern* p=nullptr;
   while (true) {
-    if (!p && xQueueReceive(queue,&p,portMAX_DELAY)!=pdTRUE) continue;
+    if (!p && xQueueReceive(queue,&p,pdMS_TO_TICKS(20))!=pdTRUE) {
+      bool connected=WiFi.status()==WL_CONNECTED;
+      portENTER_CRITICAL(&soundMux);
+      int beat=countdown.poll(millis(),connected);
+      portEXIT_CRITICAL(&soundMux);
+      if (!beat) continue;
+      p=lookup(beat==3 ? "tick3" : beat==2 ? "tick2" : "tick1",true);
+    }
+    Serial.printf("audio_start=%s at_ms=%lu\n",p->name,(unsigned long)millis());
     const Pattern* next=nullptr;
     for (const auto& note: p->notes) {
       if (!note.ms) break;
@@ -127,7 +172,7 @@ inline bool begin() {
   if (!setupOutput()) return false;
   queue=xQueueCreate(1,sizeof(const Pattern*));
   if (!queue) return false;
-  if (xTaskCreate(run,"door_audio",3072,nullptr,1,nullptr)!=pdPASS) {
+  if (xTaskCreate(run,"door_audio",4096,nullptr,1,nullptr)!=pdPASS) {
     vQueueDelete(queue); queue=nullptr;
     return false;
   }

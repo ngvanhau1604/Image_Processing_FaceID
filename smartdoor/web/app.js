@@ -132,6 +132,7 @@ function selectOptions(select, pairs) {
   select.replaceChildren(...pairs.map(([v, t]) => new Option(t, v)));
   if (pairs.some(([v]) => String(v) === old)) select.value = old;
 }
+let peopleSignature = "";
 function render() {
   selectOptions(
     el("device"),
@@ -143,8 +144,9 @@ function render() {
   );
   const device = devices.find((d) => d.id === el("device").value);
   if (!device) return;
-  el("connection").textContent = device.online ? "Đang nhận ảnh" : "Ngoại tuyến · chưa có ảnh mới";
-  el("connection").dataset.state = device.online ? "online" : "offline";
+  el("connection").textContent = device.online ? "Đang nhận ảnh" :
+    device.link === "slow" ? "Ảnh cập nhật chậm · Chờ ảnh mới" : "Ngoại tuyến · chưa có ảnh mới";
+  el("connection").dataset.state = device.online ? "online" : device.link || "offline";
   el("mode").textContent = device.simulated ? "Giả lập" : !device.online ? "ESP32 · chưa rõ đầu ra"
     : device.camera_only ? "Chỉ camera · relay tắt" : "ESP32 · chế độ relay";
   el("mode").dataset.bench = String(!device.simulated && device.online && !device.camera_only);
@@ -165,7 +167,8 @@ function render() {
     : "Chưa có lệnh mở relay";
   el("lastPulse").textContent = el("relayStatus").textContent;
   if (!device.online) {
-    el("relayStatus").textContent = el("lastPulse").textContent = "Không có ảnh mới · chưa rõ trạng thái relay";
+    el("relayStatus").textContent = el("lastPulse").textContent =
+      "Không có ảnh mới · Chưa rõ đầu ra hiện tại. " + el("relayStatus").textContent;
   } else if (device.guard) {
     el("lastPulse").textContent += " · " + reasons[device.guard];
     if (device.rest_ms > 0) el("lastPulse").textContent += " · Còn khoảng " + Math.ceil(device.rest_ms/1000) + " giây";
@@ -181,6 +184,9 @@ function render() {
     ? "Đang thu mẫu cho " + (people.find(p => p.id === device.person)?.name || "") + " · " + device.collected + "/" + device.target + " · còn " + Math.ceil(device.session_ms/1000) + " giây"
     : "Chưa có phiên thu đang chạy";
   selectOptions(el("filterPerson"), [["", "Tất cả"], ...people.map(p => [p.id, p.name + " · " + p.code])]);
+  const signature = JSON.stringify([device.id, people]);
+  if (signature === peopleSignature) return;
+  peopleSignature = signature;
   el("people").replaceChildren();
   for (const p of people) {
     const allowed = p.devices.includes(device.id);
@@ -304,20 +310,86 @@ el("older").onclick = action(() => {
   before = nextPage;
   return loadHistory();
 });
-async function refresh() {
+let lastPeople = 0;
+async function refresh(background = false) {
   const seq = ++version;
-  const rows = await Promise.all([api("people"), api("devices/health")]);
+  const reload = !background || !el("users").hidden || performance.now() - lastPeople > 7000;
+  const rows = await Promise.all([reload ? api("people") : people, api("devices/health")]);
   if (seq !== version) return;
   if (!el("network").hidden && el("message").textContent === "Chưa tải được dữ liệu.") msg("");
   el("network").hidden = true;
   [people, devices] = rows;
+  if (reload) lastPeople = performance.now();
   signedIn(true);
   render();
-  if (!before) await loadHistory();
+  if (!before && !el("history").hidden) await loadHistory();
 }
-let previewTag = "", previewVersion = 0, previewExpiry;
+let previewTag = "", previewVersion = 0, previewExpiry, staleExpiry;
+let heldUntil = 0, candidate = "", repeats = 0, waitingUntil = 0, queueNames = "";
+function banner(text, kind = "") {
+  const panel = el("visit");
+  if (panel.textContent !== text) panel.textContent = text;
+  panel.dataset.kind = kind;
+}
+function countdown() {
+  if (!waitingUntil) return;
+  const seconds = Math.ceil((waitingUntil - performance.now()) / 1000);
+  banner(seconds > 0 ? queueNames + " · Còn " + seconds + " giây nghỉ · Giữ mặt trong khung" :
+    "Hết thời gian nghỉ dự kiến · Chờ xác thực mới", "wait");
+}
+setInterval(countdown, 250);
+function visit(result, age) {
+  const now = performance.now();
+  const names = ids => ids.map(id => people.find(p => p.id === id)?.name || "#" + id).join(", ");
+  const permitted = names(result.faces.filter(f => f.reason === "permitted").map(f => f.person));
+  const wasWaiting = waitingUntil > 0;
+  waitingUntil = 0;
+  const key = result.reason + ":" + permitted;
+  repeats = key === candidate ? repeats + 1 : 1;
+  candidate = key;
+  if (result.enrolling) {
+    heldUntil = 0;
+    banner(result.reason === "enrollment_complete" ? "Đã lưu bộ mẫu" : "Đang đăng ký · Không cấp lệnh mở");
+  } else if (result.decision === "GRANTED") {
+    heldUntil = now + 3500;
+    banner("Lượt vừa qua · Đã cấp lệnh " + (result.reason === "manual" ? "thủ công" : "cho " + permitted) +
+      " · Xem xác nhận đầu ra bên dưới", "grant");
+  } else if (result.waiting?.length && result.wait_ms > 0) {
+    heldUntil = 0;
+    waitingUntil = now + Math.max(0, result.wait_ms - age);
+    queueNames = names(result.waiting) + " · Đã xác nhận quyền";
+    countdown();
+  } else if (wasWaiting) {
+    banner("Đã dừng chờ · Cần xác nhận lại");
+  } else if (now >= heldUntil) {
+    if (result.reason === "permission_denied") {
+      heldUntil = now + 2400;
+      banner(names(result.faces.map(f => f.person)) + " · Không có quyền", "deny");
+    } else if (permitted) banner(permitted + " · " + (reasons[result.reason] || result.reason));
+    else if (result.reason === "no_face") banner("Chờ lượt truy cập");
+    else if (repeats >= 2) {
+      heldUntil = now + 1600;
+      banner(reasons[result.reason] || "Chưa xác nhận · Nhìn thẳng và giữ yên", "deny");
+    } else banner("Đang kiểm tra · Giữ mặt trong khung");
+  }
+}
+function markStale() {
+  if (el("preview").hidden || el("preview").classList.contains("stale")) return;
+  el("preview").classList.add("stale");
+  el("faceList").replaceChildren();
+  el("frameStatus").textContent = "Ảnh cũ · Không dùng để xác thực";
+  el("feedback").textContent = "";
+  el("manual").disabled = true;
+  waitingUntil = heldUntil = 0;
+  banner("Đang chờ ảnh mới · Chưa thể xác thực", "wait");
+  staleExpiry = setTimeout(clearPreview, 6500);
+}
 function clearPreview() {
   ++previewVersion;
+  clearTimeout(staleExpiry);
+  heldUntil = waitingUntil = repeats = 0;
+  candidate = "";
+  banner("Chờ lượt truy cập");
   clearTimeout(previewExpiry);
   previewTag = "";
   el("preview").hidden = true;
@@ -400,23 +472,30 @@ setInterval(async () => {
     if (generation !== previewVersion || device !== el("device").value) return;
     if (response.status === 304) return;
     if (response.status === 401) signedIn(false);
-    if (response.status !== 200) { clearPreview(); return; }
+    if (response.status !== 200) {
+      if (response.headers.has("X-Preview-Stale")) markStale();
+      else clearPreview();
+      return;
+    }
     const image = await createImageBitmap(await response.blob());
     const ttl = Number(response.headers.get("X-Preview-TTL")) - (performance.now() - start);
-    if (ttl <= 0 || generation !== previewVersion) { image.close(); clearPreview(); return; }
+    if (ttl <= 0 || generation !== previewVersion) { image.close(); return; }
     if (el("device").value !== device || el("workspace").hidden || el("faces").hidden) { image.close(); canvas.hidden = true; return; }
     canvas.width = image.width;
     canvas.height = image.height;
     const ctx = canvas.getContext("2d");
     ctx.drawImage(image, 0, 0);
     image.close();
-    drawFaces(ctx, JSON.parse(response.headers.get("X-Face-Boxes")),
-      JSON.parse(response.headers.get("X-Face-Results")));
+    const result = JSON.parse(response.headers.get("X-Face-Results"));
+    clearTimeout(staleExpiry);
+    canvas.classList.remove("stale");
+    drawFaces(ctx, JSON.parse(response.headers.get("X-Face-Boxes")), result);
+    visit(result, 3500 - ttl);
     previewTag = response.headers.get("ETag");
     clearTimeout(previewExpiry);
-    previewExpiry = setTimeout(clearPreview, ttl);
+    previewExpiry = setTimeout(markStale, ttl);
     canvas.hidden = false;
-  } catch { clearPreview(); el("frameStatus").textContent = "Gián đoạn ảnh · đang kết nối lại…"; }
+  } catch { if (generation === previewVersion) markStale(); }
   finally { previewBusy = false; }
 }, 400);
 function resetForm() {
@@ -499,14 +578,14 @@ for (const b of document.querySelectorAll("nav button"))
       n.setAttribute("aria-current", n === b ? "page" : "false");
     }
     clearPreview();
-    loadHistory().catch(e => msg(e.message));
+    if (b.dataset.page === "history") loadHistory().catch(e => msg(e.message));
   };
 document.querySelector("nav button").click();
 let refreshing = false;
 async function poll() {
   if (refreshing || document.hidden) return;
   refreshing = true;
-  try { await refresh(); } catch (e) {
+  try { await refresh(true); } catch (e) {
     if (el("network").hidden && !el("workspace").hidden) msg(e.message);
   } finally { refreshing = false; }
 }

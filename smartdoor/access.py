@@ -1,4 +1,6 @@
+import asyncio
 import hmac
+from starlette.requests import ClientDisconnect
 import json
 import logging
 from collections import defaultdict
@@ -36,13 +38,55 @@ class Decision:
     remaining_ms: int = 0
 
 
+FRESH_MS = 3500
+OFFLINE_MS = 10000
+
+
+class RequestTiming:
+    """Measure through the last ASGI body write, including thread-pool dispatch."""
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or scope["path"] != VERIFY:
+            return await self.app(scope, receive, send)
+        start = monotonic()
+        stats = scope["timing"] = {}
+
+        async def timed_send(message):
+            if message["type"] == "http.response.start":
+                stats["status"] = message["status"]
+                stats["ready_ms"] = round(1000*(monotonic()-start), 1)
+            await send(message)
+            if message["type"] == "http.response.body" and not message.get("more_body"):
+                total = 1000*(monotonic()-start)
+                log.debug("verify %s send_ms=%.1f total_ms=%.1f",
+                          stats, total-stats["ready_ms"], total)
+
+        await self.app(scope, receive, timed_send)
+
+
 async def bounded_body(request: Request):
     limit = MAX_BYTES if request.url.path == VERIFY else 160
     data = bytearray()
-    async for chunk in request.stream():
-        if len(data) + len(chunk) > limit:
-            raise HTTPException(413, "Nội dung vượt giới hạn")
-        data.extend(chunk)
+    start = monotonic()
+    try:
+        async with asyncio.timeout(WINDOW / 1000):
+            async for chunk in request.stream():
+                if len(data) + len(chunk) > limit:
+                    raise HTTPException(413, "Nội dung vượt giới hạn")
+                data.extend(chunk)
+    except (ClientDisconnect, TimeoutError) as exc:
+        reason = "client_disconnect" if isinstance(exc, ClientDisconnect) else "body_timeout"
+        counts = request.app.state.transport
+        counts[reason] += 1
+        log.warning("%s count=%d path=%s received=%d elapsed_ms=%.1f",
+                    reason, counts[reason], request.url.path, len(data), 1000*(monotonic()-start))
+        raise HTTPException(499 if isinstance(exc, ClientDisconnect) else 408, reason) from None
+    if request.headers.get("content-length", str(len(data))) != str(len(data)):
+        request.app.state.transport["length_mismatch"] += 1
+        raise HTTPException(400, "length_mismatch")
+    request.scope.setdefault("timing", {}).update(body_ms=round(1000*(monotonic()-start), 1), size=len(data))
     return bytes(data)
 
 
@@ -72,6 +116,7 @@ def authenticate(request, db, body):
         raise HTTPException(401, "Invalid signature")
     now = now_ms()
     if not now - WINDOW <= ticket.sent <= now + 1000:
+        log.warning("expired_request device=%s age_ms=%d", ticket.device, now-ticket.sent)
         raise HTTPException(401, "Expired request")
     db.execute("DELETE FROM receipts WHERE time<?", (now - 60_000,))
     try:
@@ -269,14 +314,21 @@ def evaluate(db, device, ticket, obs, body, session, faces, scores, started_at, 
 @router.post("/access/verify", response_class=PlainTextResponse)
 def verify(request: Request, body: bytes = Depends(bounded_body)):
     state = request.app.state
+    queued = monotonic()
     with state.verify_lock:
+        request.scope["timing"]["lock_ms"] = round(1000*(monotonic()-queued), 1)
         return verify_frame(request, body, state)
 
 
 def verify_frame(request, body, state):
+    stats = request.scope["timing"]
+    began = monotonic()
     # Commit the nonce reservation before releasing the writer. No model calls under BEGIN IMMEDIATE.
     with state.store.transaction() as db:
+        auth = monotonic()
         device, ticket = authenticate(request, db, body)
+        stats.update(request=ticket.request, auth_ms=round(1000*(monotonic()-auth), 1),
+                     age_ms=now_ms()-ticket.sent, gap_ms=now_ms()-device["last_seen"] if device["last_seen"] else None)
         expire(db, now_ms())
         query = "SELECT * FROM enrollments WHERE device=?"
         params = (ticket.device,)
@@ -293,12 +345,16 @@ def verify_frame(request, body, state):
             db.execute("UPDATE devices SET manual_until=NULL WHERE id=?", params)
             return response_text(device["secret"], ticket, "ERROR", "processing_timeout",
                                  min(ticket.sent + WINDOW, now_ms() + COMMAND_TTL))
+    observed = monotonic()
+    stats["db_auth_ms"] = round(1000*(observed-began), 1)
     vision = state.vision
     timings = defaultdict(list) if log.isEnabledFor(logging.DEBUG) else None
     options = {"enrolling": initial is not None}
     if isinstance(vision, Vision):
         options.update(stream=ticket.device, thorough=bool(device["held"]), timings=timings)
     obs = vision.observe(body, **options)
+    writing = monotonic()
+    stats["ai_ms"] = round(1000*(writing-observed), 1)
     with state.store.transaction() as db:
         expire(db, now_ms())
         session = db.execute(query, params).fetchone()
@@ -378,17 +434,29 @@ def verify_frame(request, body, state):
         reason = result.reason
         if not continuous and ticket.device in state.feedback:
             state.feedback[ticket.device].reset_wait()
-        if request.headers.get("X-Door-Feedback") == "1":
+        protocol = request.headers.get("X-Door-Feedback")
+        if protocol in ("1", "2"):
             feedback = request.app.state.feedback.get(ticket.device)
             if not feedback or feedback.boot != ticket.boot:
                 feedback = request.app.state.feedback[ticket.device] = Feedback(ticket.boot)
             cue, interval = feedback.frame(now_ms(), result, faces, session)
-            if result.waiting and cue != "none":
+            if protocol == "2":
+                # Absolute end, bound by the reply HMAC. This is audio only.
+                end = 0
+                if session and result.reason == "sample_collected":
+                    interval = 1000  # Allow the visitor to change pose between accepted samples.
+                if result.waiting:
+                    end = rest_remaining(last_grant(db, device), device, 0)
+                    if cue.startswith("tick"):
+                        cue = "none"
+                reason = f"{reason}|{cue}|{interval}|{end}"
+            elif result.waiting and cue != "none":
                 if result.remaining_ms < 200:
                     cue = "none"
                 else:
                     expires = min(expires, now_ms() + result.remaining_ms)
-            reason = f"{reason}|{cue}|{interval}"
+            if protocol == "1":
+                reason = f"{reason}|{cue}|{interval}"
         reply = response_text(device["secret"], ticket, result.status, reason, expires)
         if result.status != "ERROR":
             summary = dict(
@@ -398,7 +466,11 @@ def verify_frame(request, body, state):
             )
             request.app.state.preview[ticket.device] = (now_ms(), body, obs.boxes, summary)
         else:
-            request.app.state.preview.pop(ticket.device, None)
+            state.transport[result.reason] += 1
+            old = state.preview.get(ticket.device)
+            if old:
+                state.preview[ticket.device] = (*old[:3], dict(old[3], invalid=True))
+    stats.update(db_decision_ms=round(1000*(monotonic()-writing), 1), result=result.reason)
     return reply
 
 
@@ -433,12 +505,15 @@ def preview(device: str, request: Request, actor=Depends(current_admin)):
 
     frame = request.app.state.preview.get(device)
     headers = {"Cache-Control": "no-store"}
-    if not frame or not 0 <= now_ms() - frame[0] < 3500:
+    age = now_ms() - frame[0] if frame else -1
+    if not frame or frame[3].get("invalid") or not 0 <= age < FRESH_MS:
+        if 0 <= age < OFFLINE_MS:
+            headers["X-Preview-Stale"] = "1"
         return Response(status_code=204, headers=headers)
     headers["ETag"] = '"' + frame[3]["request"] + '"'
     if request.headers.get("if-none-match") == headers["ETag"]:
         return Response(status_code=304, headers=headers)
-    headers["X-Preview-TTL"] = str(max(0, 3500 - (now_ms() - frame[0])))
+    headers["X-Preview-TTL"] = str(FRESH_MS - age)
     headers["X-Face-Boxes"] = json.dumps(frame[2])
     headers["X-Face-Results"] = json.dumps(frame[3])
     return Response(frame[1], media_type="image/jpeg", headers=headers)
@@ -457,6 +532,8 @@ def manual(payload: DeviceChoice, request: Request, actor=Depends(current_admin)
         if not row or not row["last_seen"] or not 0 <= now - row["last_seen"] < 3500:
             raise HTTPException(409, "Thiết bị chưa kết nối")
         snapshot = request.app.state.preview.get(payload.device)
+        if snapshot and (snapshot[3].get("invalid") or not 0 <= now-snapshot[0] < FRESH_MS):
+            raise HTTPException(409, "Cần ảnh mới từ thiết bị")
         if not snapshot and not row["simulated"]:
             raise HTTPException(409, "Cần ảnh mới từ thiết bị")
         if snapshot and snapshot[3].get("camera_only"):
@@ -492,7 +569,11 @@ def health(request: Request, actor=Depends(current_admin)):
             last = last_grant(db, row)
             device = row["id"]
             snapshot = request.app.state.preview.get(device)
-            recent = snapshot and 0 <= now - snapshot[0] < 3500
+            now = now_ms()  # Read time after capturing the immutable frame tuple.
+            age = now - snapshot[0] if snapshot else None
+            contact = now - row["last_seen"] if row["last_seen"] else -1
+            recent = snapshot and not snapshot[3].get("invalid") and 0 <= age < FRESH_MS
+            link = "live" if recent else "slow" if 0 <= contact < OFFLINE_MS else "offline"
             summary = snapshot[3] if recent else {}
             result.append(dict(
                 id=device, simulated=row["simulated"], last_seen=row["last_seen"], profile=row["profile"],
@@ -501,7 +582,8 @@ def health(request: Request, actor=Depends(current_admin)):
                 grant_time=last["time"] if last else None, execution=last["execution"] if last else None,
                 pulse_ms=last["pulse_ms"] if last else None, guard=interlock(db, row, now),
                 rest_ms=rest_remaining(last, row, now) if last and last["execution"] == "stopped" else 0,
-                online=bool(recent), camera_only=summary.get("camera_only"),
+                link=link, frame_age_ms=age, online=bool(recent), camera_only=summary.get("camera_only"),
+                transport_totals=dict(request.app.state.transport),
                 waiting=summary.get("waiting", []), manual_pending=(row["manual_until"] or 0) > now,
                 calibration_state=calibration_state(row, version),
             ))

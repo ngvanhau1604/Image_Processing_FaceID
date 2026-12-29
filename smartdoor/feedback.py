@@ -10,6 +10,7 @@ class Feedback:
     absent: int | None = None
     arrived: bool = False
     warned: bool = False
+    refused: bool = False
     waiting: frozenset[int] = frozenset()
     next_tick: int = 3
     bad_since: int | None = None
@@ -70,7 +71,7 @@ class Feedback:
             if self.absent is None:
                 self.absent = now
             elif now - self.absent >= 1500:
-                self.arrived = self.warned = False
+                self.arrived = self.warned = self.refused = False
             return "none", 600
 
         self.absent = None
@@ -80,7 +81,7 @@ class Feedback:
         if any(f.reason == "permitted" for f in faces):
             self.bad_since = None
             if reason == "cooldown" and result.waiting:
-                # No queued timers. Every cue requires this frame's authorization.
+                # Legacy tick hints. V2 uses a short, renewable audio lease instead.
                 new_visit = self.waiting.isdisjoint(result.waiting)
                 self.waiting = result.waiting
                 left = result.remaining_ms
@@ -103,8 +104,12 @@ class Feedback:
             return "none", 500
         if self.bad_since is None:
             self.bad_since = now
-        if not self.warned and now - self.bad_since >= 1500:
-            self.warned = True
-            denied = any(f.reason == "permission_denied" for f in faces)
-            return ("denied" if denied else "retry"), 350
+        denied = any(f.reason == "permission_denied" for f in faces)
+        if now - self.bad_since >= 1500:
+            if denied and not self.refused:
+                self.refused = self.warned = True
+                return "denied", 350
+            if not self.warned:
+                self.warned = True
+                return "retry", 350
         return "none", 300

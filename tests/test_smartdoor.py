@@ -857,3 +857,77 @@ def test_manual_camera_only_and_wait_health(lab):
     assert lab.admin("devices/door-kit/preview").headers["X-Preview-TTL"]
     lab.app.state.preview.clear()
     assert not next(d for d in lab.admin("devices/health").json() if d["id"] == lab.device)["online"]
+
+
+@pytest.mark.parametrize("failure,code", [("disconnect", 499), ("timeout", 408), ("partial", 400)])
+def test_missing_upload_never_enters_verification(lab, failure, code):
+    import asyncio
+    from fastapi import Request, HTTPException
+    from smartdoor.access import bounded_body
+
+    pieces = iter([{"type": "http.request", "body": b"half", "more_body": failure != "partial"},
+                   {"type": "http.disconnect"}])
+
+    async def receive():
+        item = next(pieces)
+        if item["type"] == "http.disconnect" and failure == "timeout":
+            raise TimeoutError
+        return item
+
+    scope = dict(type="http", path=VERIFY, app=lab.app, headers=[(b"content-length", b"8")])
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(bounded_body(Request(scope, receive)))
+    assert exc.value.status_code == code
+    assert lab.app.state.transport[exc.value.detail] == 1
+    assert lab.admin("access/events").json() == [] and not lab.app.state.preview
+
+
+def test_live_slow_offline_and_snapshot_clock(lab, monkeypatch):
+    lab.device = "door-kit"
+    lab.scan(b"no_face")
+    snap = lab.app.state.preview[lab.device]
+    clock = [snap[0]]
+
+    class Updated(dict):
+        def get(self, key, default=None):
+            if key == lab.device:
+                clock[0] = max(clock[0], snap[0]+5)
+                return (snap[0]+5, *snap[1:])
+            return super().get(key, default)
+
+    lab.app.state.preview = Updated(lab.app.state.preview)
+    monkeypatch.setattr("smartdoor.access.now_ms", lambda: clock[0])
+    for offset, link in [(0, "live"), (4800, "slow"), (11000, "offline")]:
+        clock[0] = snap[0]+offset
+        row = next(d for d in lab.admin("devices/health").json() if d["id"] == lab.device)
+        assert row["link"] == link and row["online"] == (link == "live")
+        preview = lab.admin("devices/door-kit/preview")
+        assert preview.status_code == (200 if link == "live" else 204)
+        assert ("x-preview-stale" in preview.headers) == (link == "slow")
+        if link != "live":
+            assert lab.admin("access/manual-unlock", "POST", dict(device=lab.device)).status_code == 409
+
+
+def test_signed_lease_cannot_survive_interruption(lab):
+    first, _ = waiting_group(lab)
+    key = lab.keys[lab.device]
+
+    def scan(body):
+        t = Ticket.new(lab.device, lab.boot)
+        headers = t.headers(key, VERIFY, body)
+        headers["X-Door-Feedback"] = "2"
+        text = lab.post(VERIFY, body, t, headers).text
+        status, reason = Pending(t).consume(key, text)
+        assert status == "DENIED"
+        fields = reason.split("|")
+        with pytest.raises(ValueError, match="signature"):
+            Pending(t).consume(key, text.replace(reason, reason + "1"))
+        return int(fields[-1])
+
+    end = scan(b"BC:renew")
+    assert 0 < end-now_ms() <= 6000
+    assert scan(b"BC:renew2") == end
+    assert scan(b"no_face") == 0
+    lab.stop(first, ago=11000)
+    assert scan(b"BC:return") == 0
+    assert len(lab.admin("access/events?decision=GRANTED").json()) == 1

@@ -74,7 +74,11 @@ def detect(detector, frame, enrolling, search=None, thorough=False):
     if not enrolling and len(faces) == 1 and len(rows[0]) == 15:
         r = rows[0]
         tilt = degrees(atan2(r[7] - r[5], r[6] - r[4]))
-        if abs(tilt) >= 9 or r[14] < 0.925:
+        if 9 <= abs(tilt) <= 45:
+            # The eye line gives the sign of the correction. Re-detect landmarks
+            # near upright, then align once on the original JPEG pixels.
+            angles = (30 if tilt > 0 else -30,)
+        elif r[14] < 0.925:
             angles = (30, -30)
     original_count = len(faces)
     if search is not None and not enrolling:
@@ -84,8 +88,9 @@ def detect(detector, frame, enrolling, search=None, thorough=False):
         if thorough or step == 0 or (faces and search.empty):
             angles = RESCUE
         elif not faces and search.empty >= 2:
-            # Partition the fallback views. Cover every angle within three idle frames.
-            angles = ((30, -30), (90, -90, 180), ())[step % 3]
+            # One extra orientation while idle. Held and enrolling always scan
+            # all views, so this cannot shorten the served-person latch.
+            angles = (RESCUE[step % len(RESCUE)],)
         elif faces:
             # Spread discovery work across frames. A recovered angle runs again immediately.
             extra = (RESCUE[(step // 2) % len(RESCUE)],) if step % 2 == 0 else ()

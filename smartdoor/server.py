@@ -1,5 +1,6 @@
 from contextlib import asynccontextmanager
 import logging
+from collections import Counter
 from threading import Lock
 import os
 import cv2
@@ -30,6 +31,7 @@ def create_app(folder=None):
             for name in ("smartdoor.vision", "smartdoor.access"):
                 logging.getLogger(name).setLevel(logging.DEBUG)
             logging.basicConfig()
+        app.state.transport = Counter()
         app.state.preview = {}
         app.state.vision = Vision(app.state.store.folder / "models")
         app.state.vision.activation_px = max(MIN_FACE_SIZE, int(os.getenv("SMARTDOOR_ZONE_PX", MIN_FACE_SIZE)))
@@ -50,6 +52,7 @@ def create_app(folder=None):
         # Pydantic can echo rejected inputs, including passwords.
         return JSONResponse({"detail": "Dữ liệu không hợp lệ. Kiểm tra lại các trường."}, status_code=422)
 
+    app.add_middleware(access.RequestTiming)
     app.include_router(admin.router)
     app.include_router(access.router)
     assets = ROOT / "smartdoor" / "web"

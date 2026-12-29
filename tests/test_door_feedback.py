@@ -85,6 +85,9 @@ def test_preview_matches_firmware_patterns():
     assert len(cues) == 17
     assert [hz for hz, _ in cues["wait"] if hz] == [1000, 1000]
     assert cues["tick3"] == cues["tick2"]
+    assert cues["tick1"][0][1] >= 2*cues["tick2"][0][1]
+    assert 350 <= sum(ms for _, ms in cues["closing"]) < 600
+    assert cues["closing"][0][0] > cues["closing"][-1][0]
     assert cues["tick1"][0][0] > cues["tick2"][0][0]
     assert cues["retry"] == [(600, 500)]
     assert cues["open"] == [(1600, 100), (0, 55), (2400, 150)]
