@@ -38,6 +38,8 @@ class Decision:
     waiting: frozenset[int] = frozenset()
     remaining_ms: int = 0
     admitted: frozenset[int] = frozenset()
+    liveness_status: str | None = None
+    liveness_score: float | None = None
 
 
 @dataclass(frozen=True)
@@ -78,10 +80,12 @@ def keep_visit(state, db, device, ticket, result, continuous, session, disabled,
     if guard == "cooldown" and left:
         state.visits[name] = Visit(last["id"], people, version,
                                   prior.until if prior else monotonic()+(left+CONFIRM_WINDOW_MS)/1000)
-        return Decision("DENIED", "cooldown", min(people), waiting=people, remaining_ms=left)
+        return Decision("DENIED", "cooldown", min(people), waiting=people, remaining_ms=left,
+                                liveness_status=result.liveness_status, liveness_score=result.liveness_score)
     if guard is None and not left:
         # Fresh signed exchange, including if the latest camera frame lost the face.
-        return Decision("GRANTED", "authorized_wait", min(people), admitted=people)
+        return Decision("GRANTED", "authorized_wait", min(people), admitted=people,
+                                liveness_status=result.liveness_status, liveness_score=result.liveness_score)
     return result
 
 
@@ -283,7 +287,7 @@ def interlock(db, device, now):
     return None
 
 
-def evaluate(db, device, ticket, obs, body, session, faces, scores, started_at, digest, continuous):
+def evaluate(db, device, ticket, obs, body, session, faces, scores, started_at, digest, continuous, liveness_mode="observe"):
     now = now_ms()
     name = device["id"]
     same_boot = device["boot"] == ticket.boot
@@ -304,6 +308,18 @@ def evaluate(db, device, ticket, obs, body, session, faces, scores, started_at, 
         if guard:
             return Decision("DENIED", guard)
         return Decision("GRANTED", "manual", actor=device["manual_actor"])
+    live = getattr(obs, "liveness", None)
+    if live is not None:
+        scores = dict(scores, liveness_status=live.status, liveness_score=live.score)
+    if allowed and live is not None:
+        # Enforce is opt-in after field measurement. A single low reading only
+        # asks for the next frame (retry cue); it never locks a real person
+        # out, because every following frame is re-evaluated. Unavailable
+        # fails open for this friendliness-first door, loudly logged/shown.
+        if liveness_mode == "enforce" and live.status in ("spoof", "uncertain"):
+            return Decision("DENIED", "liveness_retry", min(allowed), **scores)
+        if liveness_mode == "enforce" and live.status == "unavailable":
+            log.warning("liveness unavailable in enforce mode, failing open: %s", live.reason)
     if not allowed:
         if len(faces) == 1:
             return Decision("DENIED", faces[0].reason, faces[0].person, **scores)
@@ -316,7 +332,7 @@ def evaluate(db, device, ticket, obs, body, session, faces, scores, started_at, 
         return Decision("DENIED", "duplicate_frame", **scores)
     confirmed = set()
     if (continuous and previous and previous["boot"] == ticket.boot and previous["time"] >= started_at
-            and previous["reason"] in ("confirm_face", "pulse_active", "cooldown")
+            and previous["reason"] in ("confirm_face", "pulse_active", "cooldown", "liveness_retry")
             and previous["frame_digest"] and previous["sent_at"] is not None
             and 0 <= ticket.sent - previous["sent_at"] <= CONFIRM_WINDOW_MS
             and 0 <= now - previous["time"] <= CONFIRM_WINDOW_MS):
@@ -410,22 +426,24 @@ def verify_frame(request, body, state):
                           and prior[3] == disabled
                           and 0 <= monotonic() - prior[2] <= CONFIRM_WINDOW_MS / 1000
                           and request.headers.get("X-Door-Previous", prior[1]) == prior[1])
-        result = evaluate(db, device, ticket, obs, body, session, faces, scores, state.started_at, digest, continuous)
+        result = evaluate(db, device, ticket, obs, body, session, faces, scores, state.started_at, digest, continuous,
+                          getattr(getattr(state, "liveness", None), "mode", "observe"))
         result = keep_visit(state, db, device, ticket, result, continuous, session, disabled, version)
         if result.reason == "enrollment_complete":
             state.gallery.clear()
             state.continuity.clear()
             state.preview.clear()
         if disabled and (result.status == "GRANTED" or result.waiting):
-            result = Decision("DENIED", "camera_only", result.person)
+            result = Decision("DENIED", "camera_only", result.person,
+                                  liveness_status=result.liveness_status, liveness_score=result.liveness_score)
         expires = min(ticket.sent + WINDOW, now_ms() + COMMAND_TTL)
         if result.status == "GRANTED":
             expires = min(expires, ticket.sent + (2000 if device["simulated"] else CONFIRM_WINDOW_MS))
         if now_ms() >= expires:
             result = Decision("ERROR", "processing_timeout")
         event = db.execute(
-            """INSERT INTO events(device,boot,request,time,person,decision,reason,actor,score,runner_up,execution,candidate,profile,frame_digest,face_count,sent_at,gallery_revision)
-                      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            """INSERT INTO events(device,boot,request,time,person,decision,reason,actor,score,runner_up,execution,candidate,profile,frame_digest,face_count,sent_at,gallery_revision,liveness_status,liveness_score,liveness_mode)
+                      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (
                 ticket.device,
                 ticket.boot,
@@ -444,6 +462,9 @@ def verify_frame(request, body, state):
                 obs.count,
                 ticket.sent,
                 version,
+                result.liveness_status,
+                result.liveness_score,
+                getattr(getattr(state, "liveness", None), "mode", None),
             ),
         ).lastrowid
         if faces:
@@ -484,8 +505,15 @@ def verify_frame(request, body, state):
                 reason = f"{reason}|{cue}|{interval}"
         reply = response_text(device["secret"], ticket, result.status, reason, expires)
         if result.status != "ERROR":
+            if result.liveness_status is not None:
+                log.info("liveness device=%s mode=%s status=%s score=%s decision=%s reason=%s",
+                         ticket.device, getattr(getattr(state, "liveness", None), "mode", None),
+                         result.liveness_status,
+                         None if result.liveness_score is None else round(result.liveness_score, 4),
+                         result.status, result.reason)
             summary = dict(
                 faces=[vars(f) for f in faces], count=obs.count, reason=result.reason,
+                liveness_status=result.liveness_status, liveness_score=result.liveness_score,
                 wait_ms=result.remaining_ms, waiting=sorted(result.waiting), admitted=sorted(result.admitted), camera_only=disabled,
                 decision=result.status, enrolling=session is not None, request=ticket.request,
             )
@@ -614,6 +642,8 @@ def health(request: Request, actor=Depends(current_admin)):
                 transport_totals=dict(request.app.state.transport),
                 waiting=summary.get("waiting", []), manual_pending=(row["manual_until"] or 0) > now,
                 calibration_state=calibration_state(row, version),
+                liveness=(request.app.state.liveness.status()
+                          if getattr(request.app.state, "liveness", None) else None),
             ))
         return result
 

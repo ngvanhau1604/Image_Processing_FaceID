@@ -47,6 +47,7 @@ class Observation(Probe):
     probes: tuple[Probe, ...] = ()
     count: int = 0
     scale_vector: bytes | None = None
+    liveness: object | None = None  # smartdoor.liveness.LivenessResult when checked
 
 
 class Vision:
@@ -59,11 +60,13 @@ class Vision:
         min_face=MIN_FACE_SIZE,
         preprocess="original",
         alignment="landmarks",
+        liveness=None,
     ):
         self.min_face = min_face
         self.activation_px = min_face
         self.preprocess = preprocess
         self.alignment = alignment
+        self.liveness = liveness
         self.options = FaceDetectionOptions(
             backend="yunet",
             model_path=directory / YUNET_FILENAME,
@@ -150,11 +153,17 @@ class Vision:
                 if len(faces) > 1:
                     return Observation("multiple_faces", boxes=boxes, probes=probes, count=len(faces))
                 native = probes[0]
+                live = None
+                if self.liveness is not None and not enrolling and native.vector is not None:
+                    start = perf_counter()
+                    live = self.liveness.evaluate(frame, rows[0].row[:4])
+                    if timings is not None:
+                        timings["liveness_ms"].append((perf_counter() - start) * 1000)
                 extra = None
                 if (stream == "door-kit" and not enrolling and native.vector is not None
                         and rows[0].angle == 0 and rows[0].side >= 150 and self.alignment == "landmarks"):
                     extra = self._near_probe(frame, rows[0], timings)
-                return Observation(native.reason, native.vector, boxes, probes, 1, extra)
+                return Observation(native.reason, native.vector, boxes, probes, 1, extra, live)
             except (ValueError, OSError, cv2.error):
                 return Observation("ai_unavailable")
 

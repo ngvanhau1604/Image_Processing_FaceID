@@ -95,7 +95,7 @@ class Feedback:
         self.absent = None
         if reason in ("pulse_active", "awaiting_stop", "duplicate_frame", "camera_only"):
             return "none", 350
-        permitted = any(f.reason == "permitted" for f in faces)
+        permitted = reason != "liveness_retry" and any(f.reason == "permitted" for f in faces)
         kind = "denied" if faces and all(f.reason in ("unknown", "permission_denied") for f in faces) else "retry"
         if self.bad_since is None or self.bad_kind != kind:
             self.bad_since, self.bad_kind = now, kind

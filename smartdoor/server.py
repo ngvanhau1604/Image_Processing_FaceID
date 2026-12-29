@@ -9,6 +9,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.exceptions import RequestValidationError
 from fastapi.staticfiles import StaticFiles
 from . import access, admin, enrollment  # noqa: F401
+from .liveness import Liveness
 from .vision import MIN_FACE_SIZE, Vision
 from .storage import ROOT, Store, data_directory, now_ms
 
@@ -33,7 +34,10 @@ def create_app(folder=None):
             logging.basicConfig()
         app.state.transport = Counter()
         app.state.preview = {}
-        app.state.vision = Vision(app.state.store.folder / "models")
+        app.state.liveness = Liveness(app.state.store.folder / "models")
+        logging.warning("Smart Door liveness mode=%s threshold=%.2f (observe = log only, never blocks)",
+                        app.state.liveness.mode, app.state.liveness.threshold)
+        app.state.vision = Vision(app.state.store.folder / "models", liveness=app.state.liveness)
         app.state.vision.activation_px = max(MIN_FACE_SIZE, int(os.getenv("SMARTDOOR_ZONE_PX", MIN_FACE_SIZE)))
         if (app.state.store.folder / "models").is_dir():
             try:

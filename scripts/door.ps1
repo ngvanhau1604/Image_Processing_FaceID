@@ -3,7 +3,8 @@ param(
     [ValidateSet("Run","Check","Stop","CameraOnly","RelayBench","Network","Logs")]
     [string]$Mode="Run",
     [string]$Address, [string]$Port, [string]$ArduinoCli,
-    [switch]$NoMonitor, [switch]$Wifi, [switch]$Trace
+    [switch]$NoMonitor, [switch]$Wifi, [switch]$Trace,
+    [ValidateSet("observe","enforce","off")] [string]$LivenessMode="observe"
 )
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
@@ -119,6 +120,9 @@ $ready = Join-Path $data "$token.ready"
 $serial = $null
 $session = $null
 $oldTrace = $env:SMARTDOOR_DEBUG
+$oldLiveness = $env:SMARTDOOR_LIVENESS_MODE
+$env:SMARTDOOR_LIVENESS_MODE = $LivenessMode
+Write-Host "Liveness mode: $LivenessMode (observe = ghi diem, khong chan mo)"
 if ($Trace) { $env:SMARTDOOR_DEBUG="1" }
 try {
     $launch = @("-u","-m","smartdoor.lan_ops","run",$Address,$prefix,"--owner",$PID,"--token",$token)
@@ -171,5 +175,6 @@ try {
 } finally {
     if ($serial) { $serial.Dispose() }
     $env:SMARTDOOR_DEBUG = $oldTrace
+    $env:SMARTDOOR_LIVENESS_MODE = $oldLiveness
     if ($session) { Stop-DoorSession $session }
 }

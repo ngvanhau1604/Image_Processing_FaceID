@@ -45,6 +45,7 @@ const reasons = {
   context_changed: "Phiên hoặc cấu hình vừa thay đổi · chờ ảnh mới",
   enrollment_complete: "Đã hoàn tất bộ mẫu",
   processing_timeout: "Quá thời hạn xử lý",
+  liveness_retry: "Chưa chắc người thật · giữ yên, nhìn thẳng để thử lại",
 };
 const execution = {
   pending: "Đã cấp lệnh, chưa có xác nhận",
@@ -164,6 +165,12 @@ function render() {
         legacy: "Hiệu chỉnh cũ · cần kiểm chứng lại trên camera",
         stale: "Bộ mẫu đã đổi · hiệu chỉnh lại trước khi mở tự động",
       })[device.calibration_state] || "Chờ hiệu chỉnh bằng camera thực";
+  const live = device.liveness;
+  el("livenessState").textContent = !live ? "Liveness: chưa rõ trạng thái"
+    : live.mode === "off" ? "Liveness: tắt"
+    : "Liveness: " + (live.mode === "enforce" ? "ĐANG CHẶN ảnh giả" : "quan sát, chỉ ghi điểm, không chặn") +
+      " · ngưỡng " + live.threshold +
+      (live.ready ? " · mô hình sẵn sàng" : " · mô hình CHƯA sẵn sàng" + (live.error ? " (" + live.error + ")" : ""));
   el("relayStatus").textContent = device.grant_time
     ? "Lệnh relay gần nhất · " + new Date(device.grant_time).toLocaleString("vi-VN") + " · " + relayText(device)
     : "Chưa có lệnh mở relay";
@@ -277,7 +284,11 @@ async function loadHistory() {
       new Date(e.time).toLocaleString("vi-VN") + "\n#" + e.id + summary,
       deviceName(device), historyText(e),
       grants.length ? "Cấp " + grants.length + " lệnh" : states[e.decision],
-      reasons[e.reason] || e.reason,
+      (reasons[e.reason] || e.reason) + (e.liveness_status
+        ? " · Liveness " + e.liveness_status +
+          (e.liveness_score == null ? "" : " " + Number(e.liveness_score).toFixed(3)) +
+          (e.liveness_mode ? " (" + e.liveness_mode + ")" : "")
+        : ""),
       grants.length > 1 ? stopped + "/" + grants.length + " đã báo ngắt · xem từng khung để đối chiếu" :
         relayText(grants[0] || e),
     ]);
@@ -416,6 +427,10 @@ function drawFaces(ctx, boxes, result) {
   const state = stopped ? "Dừng cấp block" : states[result.decision];
   el("frameStatus").textContent = result.count + " mặt · Backend · " + state +
     " · " + (reasons[result.reason] || result.reason);
+  if (result.liveness_status) {
+    el("frameStatus").textContent += " · Liveness: " + result.liveness_status +
+      (result.liveness_score == null ? "" : " " + result.liveness_score.toFixed(3));
+  }
   if (result.wait_ms > 0) {
     el("frameStatus").textContent = result.count + " mặt · Đã xác nhận quyền · Còn khoảng " +
       Math.ceil(result.wait_ms / 1000) + " giây nghỉ · Đã giữ lượt";

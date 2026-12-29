@@ -98,7 +98,8 @@ class Store:
                                 BEGIN UPDATE gallery_state SET revision=revision+1 WHERE id=1; END""")
             columns = {r[1] for r in db.execute("PRAGMA table_info(events)")}
             for column, kind in (("candidate", "INTEGER"), ("profile", "TEXT"), ("frame_digest", "TEXT"), ("face_count", "INTEGER"),
-                                 ("stopped_at", "INTEGER"), ("sent_at", "INTEGER"), ("gallery_revision", "INTEGER")):
+                                 ("stopped_at", "INTEGER"), ("sent_at", "INTEGER"), ("gallery_revision", "INTEGER"),
+                                 ("liveness_status", "TEXT"), ("liveness_score", "REAL"), ("liveness_mode", "TEXT")):
                 if column not in columns:
                     db.execute(f"ALTER TABLE events ADD COLUMN {column} {kind}")
 

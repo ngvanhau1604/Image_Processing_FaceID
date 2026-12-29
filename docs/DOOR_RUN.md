@@ -117,3 +117,29 @@ Nạp lại bằng CameraOnly -Trace theo mục trên. Chạy liên tục hơn 1
 | Một mặt | 89,50 / 133,57 | 89,92 / 135,23 |
 
 Lần đo trước ở a7d3487 cũng cho p95 trống giảm từ 180,11 xuống 113,46 ms, một mặt từ 152,48 lên 154,27 ms. Không có bằng chứng tăng tốc đáng kể khi có mặt. Đo riêng bench_roll đạt 50/50 ảnh có vector ở cả hai bản, dùng một ảnh mẫu xoay 10 góc, mỗi góc 5 biến thể. Kết quả không đại diện cho 50 người hoặc quay mặt 3D.
+
+## Liveness detection (chống ảnh in/video mặt)
+
+Mặc định **quan sát** (`observe`): mỗi khung nhận diện được đều được chấm điểm MiniFASNet, ghi vào log, lịch sử web và cột `liveness_status/liveness_score/liveness_mode` của sự kiện, nhưng **không chặn mở khóa**. Người thật không phải làm thêm thao tác nào. Chỉ bật chặn sau khi đã đo đủ trên chính bộ này.
+
+Cập nhật một lần (tải thêm hai mô hình MiniFASNet đã ghim checksum và cài `onnxruntime`):
+
+~~~powershell
+git pull --ff-only origin main
+. .\\scripts\\door_runtime.ps1
+& (Resolve-DoorPython) -m pip install -r requirements-smartdoor.txt
+& (Resolve-DoorPython) -m smartdoor.models
+.\\scripts\\door.ps1 -Mode RelayBench -Trace
+~~~
+
+Đọc điểm khi test: dòng `liveness device=door-kit mode=observe status=... score=...` trong `lan.log` (xem bằng `-Mode Logs`), khung trạng thái ảnh trên web (`Liveness: live 0.987`), và cột lý do trong Lịch sử truy cập. `status` gồm `live` (điểm thấp nhất của hai mô hình ≥ ngưỡng, mặc định 0,90), `spoof` (cả hai mô hình ≤ 0,05), `uncertain` (ở giữa), `unavailable` (thiếu/lỗi mô hình — luôn hiện rõ, không âm thầm coi như đã kiểm tra).
+
+Kế hoạch đo trước khi chặn: (1) người thật chính diện khoảng 50 cm nhiều lượt qua vài chu kỳ mở lại; (2) ảnh in mặt người được phép đưa trước camera; (3) video mặt trên điện thoại; (4) người lạ. Ghi khoảng điểm của từng nhóm. Chỉ chuyển sang chặn khi người thật qua ổn định trên ngưỡng và ảnh giả nằm dưới ngưỡng rõ rệt; nếu hai nhóm chồng lấn, giữ quan sát và báo lại số đo thay vì hạ ngưỡng mù.
+
+Bật chặn (chỉ sau khi đo đạt):
+
+~~~powershell
+.\\scripts\\door.ps1 -Mode RelayBench -Trace -LivenessMode enforce
+~~~
+
+Ở chế độ chặn, khung `spoof/uncertain` bị từ chối bằng lý do `liveness_retry` và còi nhắc chỉnh tư thế; khung tiếp theo luôn được chấm lại nên một lần điểm thấp không khóa cứng người thật ngoài cửa. Lượt chờ đã xác thực không bị xét lại khi mất dấu. Nếu mô hình không khả dụng ở chế độ chặn, hệ thống **mở theo nhận diện như cũ (fail-open)** kèm cảnh báo log và trạng thái trên web, vì đây là mô hình trình diễn ưu tiên thân thiện: thiếu mô hình không được khóa chủ nhà ngoài cửa; đổi lại, khi đó ảnh giả không bị chặn và trạng thái `unavailable` phải được xử lý ngay. Đổi ngưỡng bằng biến môi trường `SMARTDOOR_LIVENESS_THRESHOLD` (0,5–1) trước khi chạy, tắt hẳn bằng `-LivenessMode off`.
