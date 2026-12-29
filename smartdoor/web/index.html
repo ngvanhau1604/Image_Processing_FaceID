@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Smart Door IoT · Quản lý khóa cửa</title>
     <link rel="stylesheet" href="/assets/style.css" />
-    <script src="/assets/app.js?v=enroll-sessions-1" defer></script>
+    <script src="/assets/app.js?v=new-person-calibration-1" defer></script>
   </head>
   <body>
     <header>
@@ -92,7 +92,7 @@
           </div>
           <h1>Đăng ký khuôn mặt</h1>
           <p>
-            Mỗi lần thu tạo một phiên mẫu mới, không xóa phiên cũ. Hệ thống dùng tối đa 3 phiên gần nhất của mỗi người; phiên cũ hơn được lưu trữ. Người mới chỉ cần 1 phiên là dùng được. Chọn nhãn có kính/không kính để thu thêm điều kiện. Chế độ hướng dẫn tự lọc khung theo góc còn thiếu, mục tiêu khoảng 10 giây và tự gia hạn khi chưa đủ. Relay giữ tắt trong khi thu mẫu. Thu thêm cho người đã có mẫu và đang hiệu chỉnh tốt sẽ dùng được ngay; thu lần đầu hoặc khi hiệu chỉnh đã cũ thì phải hiệu chỉnh lại trước khi mở tự động.
+            Mỗi lần thu tạo một phiên mẫu mới, không xóa phiên cũ. Hệ thống dùng tối đa 3 phiên gần nhất của mỗi người; phiên cũ hơn được lưu trữ. Người mới chỉ cần 1 phiên là dùng được. Chọn nhãn có kính/không kính để thu thêm điều kiện. Chế độ hướng dẫn tự lọc khung theo góc còn thiếu, mục tiêu khoảng 10 giây và tự gia hạn khi chưa đủ. Relay giữ tắt trong khi thu mẫu. Thu thêm cho người đã có mẫu và đang hiệu chỉnh tốt sẽ dùng được ngay; thu người mới khi hiệu chỉnh đang tốt cũng dùng được ngay; chỉ khi hiệu chỉnh đã cũ mới cần khôi phục ở tab Thiết bị.
           </p>
           <form id="enrollForm">
             <label>Người tham gia<select id="subject" required></select></label
@@ -125,6 +125,7 @@
           <h1>Thiết bị</h1>
           <p id="hardwareState"></p>
           <p id="calibration"></p>
+          <button id="recoverCalibration" type="button" hidden>Khôi phục hiệu chỉnh cũ</button>
           <p id="livenessState"></p>
           <p id="lastPulse"></p>
           <button id="manual">Mở thử trong 4 giây</button>

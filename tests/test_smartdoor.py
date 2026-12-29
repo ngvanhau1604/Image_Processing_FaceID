@@ -173,6 +173,63 @@ def test_reenrollment_keeps_current_calibration(lab):
     assert lab.scan(b"sample")[1] != "calibration_required"
 
 
+
+def _full_calibration(db, device, threshold=0.72, margin=0.2):
+    from smartdoor.vision import revision
+    meta={"gallery_revision": revision(db), "profile": PROFILE,
+          "threshold": threshold, "margin": margin}
+    db.execute("UPDATE devices SET profile=?,threshold=?,margin=?,calibration=? WHERE id=?",
+               (PROFILE, threshold, margin, json.dumps(meta), device))
+
+
+def test_new_person_enrollment_keeps_current_calibration(lab):
+    from smartdoor.vision import calibration_state, revision
+    lab.device = "door-kit"
+    first = lab.enroll()
+    lab.admin(f"people/{first}/permission", "PUT", {"device": lab.device, "allowed": True})
+    with lab.store.transaction() as db:
+        _full_calibration(db, lab.device)
+    second = lab.admin("people", "POST", {"code": "B", "name": "Binh", "consent": True}).json()["id"]
+    assert lab.admin("enrollments", "POST", {"device": lab.device, "person": second}).status_code == 201
+    for i in range(5):
+        lab.scan(f"stranger-{i}".encode())
+    with lab.store.transaction(False) as db:
+        device = db.execute("SELECT * FROM devices WHERE id=?", (lab.device,)).fetchone()
+        assert calibration_state(device, revision(db)) == "current"
+        assert json.loads(device["calibration"])["transfer_mode"] == "new_person"
+        assert device["threshold"] == 0.72 and device["margin"] == 0.2
+    lab.clear()
+    assert lab.scan(b"sample")[1] != "calibration_required"
+
+
+def test_reuse_previous_calibration_web_recovery(lab):
+    from smartdoor.vision import calibration_state, revision
+    lab.device = "door-kit"
+    lab.enroll()
+    with lab.store.transaction() as db:
+        _full_calibration(db, lab.device)
+        # Simulate the pre-fix state: a new person was enrolled and the
+        # gallery revision moved past the calibration.
+        second = db.execute("INSERT INTO people(code,name,consent) VALUES('B','Binh',1)").lastrowid
+        vector = np.zeros(128, dtype="<f4")
+        vector[1] = 1
+        for _ in range(5):
+            db.execute("INSERT INTO templates(person,profile,vector) VALUES(?,?,?)",
+                       (second, PROFILE, vector.tobytes()))
+    with lab.store.transaction(False) as db:
+        device = db.execute("SELECT * FROM devices WHERE id=?", (lab.device,)).fetchone()
+        assert calibration_state(device, revision(db)) == "stale"
+    response = lab.admin(f"devices/{lab.device}/calibration/reuse-previous", "POST")
+    assert response.is_success, response.text
+    assert response.json() == {"ok": True, "threshold": 0.72, "margin": 0.2}
+    with lab.store.transaction(False) as db:
+        device = db.execute("SELECT * FROM devices WHERE id=?", (lab.device,)).fetchone()
+        assert calibration_state(device, revision(db)) == "current"
+        assert json.loads(device["calibration"])["transfer_mode"] == "reuse_previous_web"
+        assert db.execute("SELECT COUNT(*) FROM audit WHERE action='recover_calibration_web'").fetchone()[0] == 1
+    # Second call is a no-op conflict, not a silent re-apply.
+    assert lab.admin(f"devices/{lab.device}/calibration/reuse-previous", "POST").status_code == 409
+
 @pytest.mark.parametrize("reason", ["multiple_faces", "blurry", "invalid_jpeg", "ai_unavailable"])
 def test_fail_closed_conditions(lab, reason):
     assert lab.scan(reason.encode())[0] in {"DENIED", "ERROR"}

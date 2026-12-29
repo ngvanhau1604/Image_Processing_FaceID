@@ -163,7 +163,7 @@ function render() {
     : ({
         current: "Đã hiệu chỉnh với bộ mẫu hiện tại",
         legacy: "Hiệu chỉnh cũ · cần kiểm chứng lại trên camera",
-        stale: "Bộ mẫu đã đổi · hiệu chỉnh lại trước khi mở tự động",
+        stale: "Bộ mẫu đã đổi · bấm Khôi phục hiệu chỉnh cũ để dùng lại ngưỡng đã đo, không cần thu người lạ",
       })[device.calibration_state] || "Chờ hiệu chỉnh bằng camera thực";
   const live = device.liveness;
   el("livenessState").textContent = !live ? "Liveness: chưa rõ trạng thái"
@@ -185,6 +185,7 @@ function render() {
   }
   el("startSession").disabled = Boolean(device.person) || !el("subject").value;
   el("cancelSession").disabled = !device.person;
+  el("recoverCalibration").hidden = device.simulated || device.calibration_state !== "stale";
   el("manual").disabled = !device.online || Boolean(device.person || device.guard || device.manual_pending || device.camera_only);
   el("samples").hidden = !device.person;
   el("samples").max = device.target || 5;
@@ -620,6 +621,12 @@ el("subject").onchange=()=>loadSessions();
 el("cancelSession").onclick = action(async () => {
   await api("enrollments/" + el("device").value, "DELETE");
   msg("Đã hủy phiên thu.");
+  await refresh();
+});
+el("recoverCalibration").onclick = action(async () => {
+  if (!confirm("Dùng lại ngưỡng hiệu chỉnh đã đo trước đây cho bộ mẫu hiện tại? Hệ thống sẽ kiểm tra mẫu các người không quá giống nhau trước khi áp dụng.")) return;
+  const r = await api("devices/" + encodeURIComponent(el("device").value) + "/calibration/reuse-previous", "POST");
+  msg("Đã khôi phục hiệu chỉnh cũ · ngưỡng " + r.threshold + " · biên " + r.margin + ". Nhận diện dùng được ngay.");
   await refresh();
 });
 el("manual").onclick = action(async () => {

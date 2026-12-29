@@ -128,10 +128,11 @@ def progress(db, device):
             "instruction":BIN_TEXT[missing[0]] if missing else "Đã đủ góc, giữ yên để bổ sung mẫu",
             "ready":len(bins)>=5 and {"frontal","turn_left","turn_right"} <= set(bins)}
 
-def _apply_transfer(db, device, person, row):
+def _apply_transfer(db, device, person, row, mode="same_person"):
     metadata=json.loads(row["calibration"] or "{}")
     metadata["transferred_from_revision"]=metadata.get("gallery_revision")
     metadata["gallery_revision"]=revision(db); metadata["transferred_at"]=now_ms()
+    metadata["transfer_mode"]=mode
     db.execute("UPDATE devices SET calibration=? WHERE id=?",(json.dumps(metadata),device))
     audit(db,device,"transfer_calibration",person)
 
@@ -182,6 +183,62 @@ def delete_session(sid:int, request:Request, actor=Depends(current_admin)):
         audit(db,actor,"delete_enrollment_session",sid); request.app.state.gallery.clear()
     return {"ok":True}
 
+def _active_vectors(db):
+    rows=db.execute("SELECT t.person,t.vector FROM templates t LEFT JOIN enrollment_sessions s ON s.id=t.session WHERE t.profile=? AND (t.session IS NULL OR s.active=1)",(PROFILE,)).fetchall()
+    out={}
+    for person,blob in rows:
+        v=unit_vector(blob)
+        if v is not None: out.setdefault(person,[]).append(v)
+    return out
+
+def _max_cross_similarity(vectors, others):
+    best=-1.0
+    for v in vectors:
+        for group in others:
+            for o in group: best=max(best,float(v@o))
+    return best
+
+def _gallery_separation_ok(db, threshold):
+    """Every pair of different people must stay below the access threshold,
+    and each person's samples must be mutually consistent."""
+    groups=_active_vectors(db)
+    people=sorted(groups)
+    for i,a in enumerate(people):
+        own=groups[a]
+        if len(own)>=2:
+            sims=[float(own[x]@own[y]) for x in range(len(own)) for y in range(x+1,len(own))]
+            if float(np.median(sims))<MIN_CONSISTENCY: return False
+        for b in people[i+1:]:
+            if _max_cross_similarity(groups[a],[groups[b]])>=threshold: return False
+    return True
+
+@router.post("/devices/{device}/calibration/reuse-previous")
+def reuse_previous_calibration(device:str, request:Request, actor=Depends(current_admin)):
+    """One web action to recover a stale calibration after enrollment.
+
+    Threshold/margin are camera+model properties measured with known and
+    UNKNOWN sessions; adding a person does not change the camera. Recovery
+    reuses them unchanged only after verifying profile separation and
+    per-person consistency on the current gallery. No threshold lowering.
+    """
+    with change(request) as db:
+        row=db.execute("SELECT * FROM devices WHERE id=?",(device,)).fetchone()
+        if not row or row["simulated"]: raise HTTPException(404,"Không tìm thấy thiết bị thật")
+        if calibration_state(row,revision(db))!="stale":
+            raise HTTPException(409,"Hiệu chỉnh không ở trạng thái cũ; không cần khôi phục")
+        metadata=json.loads(row["calibration"] or "{}")
+        threshold,margin=row["threshold"],row["margin"]
+        if (threshold is None or margin is None or row["profile"]!=PROFILE
+                or metadata.get("profile")!=PROFILE
+                or metadata.get("threshold")!=threshold or metadata.get("margin")!=margin):
+            raise HTTPException(409,"Không có hiệu chỉnh cũ hợp lệ để dùng lại")
+        if not _gallery_separation_ok(db,threshold):
+            raise HTTPException(409,"Mẫu các người quá giống nhau; cần hiệu chỉnh đầy đủ với người lạ")
+        _apply_transfer(db,device,actor,row,mode="reuse_previous_web")
+        audit(db,actor,"recover_calibration_web",device)
+        request.app.state.gallery.clear()
+    return {"ok":True,"threshold":threshold,"margin":margin}
+
 def collect(db, session, observation, jpeg):
     if observation.count > 1 or observation.reason == "multiple_faces":
         return "multiple_faces"
@@ -208,14 +265,24 @@ def collect(db, session, observation, jpeg):
         return "sample_collected"
     device_row=db.execute("SELECT * FROM devices WHERE id=?",(device,)).fetchone()
     own=db.execute("SELECT COUNT(*) FROM templates t LEFT JOIN enrollment_sessions s ON s.id=t.session WHERE t.person=? AND t.profile=? AND (t.session IS NULL OR s.active=1)",(session["person"],PROFILE)).fetchone()[0]
-    transfer=bool(own and device_row is not None and not device_row["simulated"] and calibration_state(device_row,revision(db))=="current")
+    calibrated=bool(device_row is not None and not device_row["simulated"] and calibration_state(device_row,revision(db))=="current")
+    if calibrated and not own:
+        # New person: threshold/margin belong to camera+model, already measured
+        # with UNKNOWN sessions. Reuse them only if the new samples cannot match
+        # another profile at/above the access threshold; otherwise stop before
+        # touching the gallery so existing users keep working.
+        drafts=[unit_vector(r[0]) for r in db.execute("SELECT vector FROM drafts WHERE device=?",(device,))]
+        others=[v for pid,v in _active_vectors(db).items() if pid!=session["person"]]
+        if _max_cross_similarity([d for d in drafts if d is not None],others)>=device_row["threshold"]:
+            return "identity_conflict"
+    transfer=calibrated
     label=session["label"] if "label" in session.keys() else "thuong"
     mode=session["mode"] if "mode" in session.keys() else "manual"
     sid=db.execute("INSERT INTO enrollment_sessions(person,created_at,label,profile,sample_count,active,source,bins,mode) VALUES(?,?,?,?,?,1,'web',?,?)",
         (session["person"],now_ms(),label,PROFILE,count,json.dumps(prog["bins"]),mode)).lastrowid
     db.execute("INSERT INTO templates(person,profile,vector,session) SELECT ?,profile,vector,? FROM drafts WHERE device=?",(session["person"],sid,device))
     archived=_archive_excess(db,session["person"])
-    if transfer: _apply_transfer(db,device,session["person"],device_row)
+    if transfer: _apply_transfer(db,device,session["person"],device_row,mode="same_person" if own else "new_person")
     audit(db,device,"finish_enrollment",f"{session['person']}/session:{sid}/archived:{archived}")
     db.execute("DELETE FROM enrollments WHERE device=?",(device,))
     return "enrollment_complete"
