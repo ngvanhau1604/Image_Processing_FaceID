@@ -54,7 +54,8 @@ class Observation(Probe):
 def pose_from_row(row):
     """Relative pose proxies from YuNet landmarks; no image retained."""
     try:
-        m=np.asarray(row[4:14],dtype=float).reshape(5,2); eye=m[1]-m[0]
+        m=np.asarray(row[4:14],dtype=float).reshape(5,2)
+        eye=m[1]-m[0]
         dist=max(float(np.linalg.norm(eye)),1.0)
         from math import atan2,degrees
         roll=degrees(atan2(eye[1],eye[0]))

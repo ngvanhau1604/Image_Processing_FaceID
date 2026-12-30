@@ -1085,7 +1085,8 @@ def test_auto_calibration_recovers_stale_without_button(lab):
     with lab.store.transaction() as db:
         _full_calibration(db, lab.device)
         second = db.execute("INSERT INTO people(code,name,consent) VALUES('B','Binh',1)").lastrowid
-        vector = np.zeros(128, dtype="<f4"); vector[1] = 1
+        vector = np.zeros(128, dtype="<f4")
+        vector[1] = 1
         for _ in range(5):
             db.execute("INSERT INTO templates(person,profile,vector) VALUES(?,?,?)",
                        (second, PROFILE, vector.tobytes()))
@@ -1121,8 +1122,11 @@ def test_auto_calibration_stays_blocked_when_profiles_too_similar(lab):
 def test_history_categories_and_open_counts(lab):
     person = lab.enroll()
     lab.admin(f"people/{person}/permission", "PUT", {"device": lab.device, "allowed": True})
-    lab.clear(); lab.scan(b"first"); lab.scan(b"sample")  # confirm -> GRANTED
-    lab.clear(); lab.scan(b"stranger")       # DENIED unknown
+    lab.clear()
+    lab.scan(b"first")
+    lab.scan(b"sample")  # confirm -> GRANTED
+    lab.clear()
+    lab.scan(b"stranger")       # DENIED unknown
     summary = lab.admin(f"access/events/summary?device={lab.device}").json()
     assert summary["success"] >= 1 and summary["failed"] >= 1
     assert summary["all"] == summary["success"] + summary["failed"]
@@ -1138,8 +1142,11 @@ def test_history_categories_and_open_counts(lab):
 def test_history_search_sort_pagination(lab):
     person = lab.enroll()
     lab.admin(f"people/{person}/permission", "PUT", {"device": lab.device, "allowed": True})
-    lab.clear(); lab.scan(b"first"); lab.scan(b"sample")
-    lab.clear(); lab.scan(b"stranger")
+    lab.clear()
+    lab.scan(b"first")
+    lab.scan(b"sample")
+    lab.clear()
+    lab.scan(b"stranger")
     base = f"access/events?device={lab.device}"
     found = lab.admin(base + "&q=An").json()
     assert found and all(e["name"] == "An" or any(f["name"] == "An" for f in e["faces"]) for e in found)
@@ -1159,8 +1166,13 @@ def test_history_search_sort_pagination(lab):
 def test_history_visits_group_frames_and_accent_search(lab):
     person = lab.enroll()
     lab.admin(f"people/{person}/permission", "PUT", {"device": lab.device, "allowed": True})
-    lab.clear(); lab.scan(b"first"); lab.scan(b"sample"); lab.scan(b"sample")
-    lab.clear(); lab.scan(b"stranger"); lab.scan(b"stranger")
+    lab.clear()
+    lab.scan(b"first")
+    lab.scan(b"sample")
+    lab.scan(b"sample")
+    lab.clear()
+    lab.scan(b"stranger")
+    lab.scan(b"stranger")
     data = lab.admin(f"access/visits?device={lab.device}").json()
     assert data["counts"]["all"] == data["counts"]["success"] + data["counts"]["failed"]
     assert data["counts"]["success"] == 1 and data["counts"]["failed"] == 1
@@ -1171,8 +1183,11 @@ def test_history_visits_group_frames_and_accent_search(lab):
 def test_audit_search_consent_duplicate_delete_suspend(lab):
     person = lab.enroll()
     lab.admin(f"people/{person}/permission", "PUT", {"device": lab.device, "allowed": True})
-    lab.clear(); lab.scan(b"first"); lab.scan(b"sample")
-    lab.clear(); lab.scan(b"stranger")
+    lab.clear()
+    lab.scan(b"first")
+    lab.scan(b"sample")
+    lab.clear()
+    lab.scan(b"stranger")
     stranger = lab.admin(f"access/visits?device={lab.device}&q=nguoi%20la").json()
     assert stranger["rows"] and all(r["cause"] == "unknown" for r in stranger["rows"])
     assert lab.admin("people", "POST", {"code": "x1", "name": "X", "consent": False}).status_code == 422

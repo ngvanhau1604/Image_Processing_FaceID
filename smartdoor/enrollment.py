@@ -110,14 +110,21 @@ def sample_issue(db, session, blob):
 
 
 def pose_bin(pose):
-    if not pose: return "frontal"
+    if not pose:
+        return "frontal"
     roll,yaw,pitch=pose.get("roll",0),pose.get("yaw",0),pose.get("pitch",0)
-    if yaw <= -0.18: return "turn_left"
-    if yaw >= 0.18: return "turn_right"
-    if roll <= -10: return "tilt_left"
-    if roll >= 10: return "tilt_right"
-    if pitch <= 0.32: return "up"
-    if pitch >= 0.62: return "down"
+    if yaw <= -0.18:
+        return "turn_left"
+    if yaw >= 0.18:
+        return "turn_right"
+    if roll <= -10:
+        return "tilt_left"
+    if roll >= 10:
+        return "tilt_right"
+    if pitch <= 0.32:
+        return "up"
+    if pitch >= 0.62:
+        return "down"
     return "frontal"
 
 def progress(db, device):
@@ -131,7 +138,8 @@ def progress(db, device):
 def _apply_transfer(db, device, person, row, mode="same_person"):
     metadata=json.loads(row["calibration"] or "{}")
     metadata["transferred_from_revision"]=metadata.get("gallery_revision")
-    metadata["gallery_revision"]=revision(db); metadata["transferred_at"]=now_ms()
+    metadata["gallery_revision"]=revision(db)
+    metadata["transferred_at"]=now_ms()
     metadata["transfer_mode"]=mode
     db.execute("UPDATE devices SET calibration=? WHERE id=?",(json.dumps(metadata),device))
     audit(db,device,"transfer_calibration",person)
@@ -140,11 +148,14 @@ def _archive_excess(db, person):
     archived=[]
     while True:
         active=db.execute("SELECT * FROM enrollment_sessions WHERE person=? AND active=1 ORDER BY created_at,id",(person,)).fetchall()
-        if len(active)<=3: break
+        if len(active)<=3:
+            break
         counts={}
-        for x in active: counts[x["label"]]=counts.get(x["label"],0)+1
+        for x in active:
+            counts[x["label"]]=counts.get(x["label"],0)+1
         victim=next((x for x in active if counts[x["label"]]>1), active[0])
-        db.execute("UPDATE enrollment_sessions SET active=0 WHERE id=?",(victim["id"],)); archived.append(victim["id"])
+        db.execute("UPDATE enrollment_sessions SET active=0 WHERE id=?",(victim["id"],))
+        archived.append(victim["id"])
     return archived
 
 @router.get("/people/{person}/enrollment-sessions")
@@ -164,15 +175,20 @@ def _preserve_calibration(db, person):
     devices=db.execute("SELECT * FROM devices WHERE simulated=0").fetchall()
     valid=[d for d in devices if own and calibration_state(d,before)=="current"]
     db.execute("UPDATE gallery_state SET revision=revision+1 WHERE id=1")
-    for d in valid: _apply_transfer(db,d["id"],person,d)
+    for d in valid:
+        _apply_transfer(db,d["id"],person,d)
 
 @router.post("/enrollment-sessions/{sid}/reactivate")
 def reactivate(sid:int, request:Request, actor=Depends(current_admin)):
     with change(request) as db:
         row=db.execute("SELECT * FROM enrollment_sessions WHERE id=?",(sid,)).fetchone()
-        if not row: raise HTTPException(404,"Không tìm thấy phiên mẫu")
+        if not row:
+            raise HTTPException(404,"Không tìm thấy phiên mẫu")
         db.execute("UPDATE enrollment_sessions SET active=1,created_at=? WHERE id=?",(now_ms(),sid))
-        archived=_archive_excess(db,row["person"]); _preserve_calibration(db,row["person"]); auto_recover_calibration(db); audit(db,actor,"reactivate_enrollment_session",sid)
+        archived=_archive_excess(db,row["person"])
+        _preserve_calibration(db,row["person"])
+        auto_recover_calibration(db)
+        audit(db,actor,"reactivate_enrollment_session",sid)
         request.app.state.gallery.clear()
     return {"ok":True,"archived":archived}
 
@@ -180,11 +196,14 @@ def reactivate(sid:int, request:Request, actor=Depends(current_admin)):
 def delete_session(sid:int, request:Request, actor=Depends(current_admin)):
     with change(request) as db:
         row=db.execute("SELECT * FROM enrollment_sessions WHERE id=?",(sid,)).fetchone()
-        if not row: raise HTTPException(404,"Không tìm thấy phiên mẫu")
+        if not row:
+            raise HTTPException(404,"Không tìm thấy phiên mẫu")
         db.execute("DELETE FROM templates WHERE session=?",(sid,))
         db.execute("DELETE FROM enrollment_sessions WHERE id=?",(sid,))
-        _preserve_calibration(db,row["person"]); auto_recover_calibration(db)
-        audit(db,actor,"delete_enrollment_session",sid); request.app.state.gallery.clear()
+        _preserve_calibration(db,row["person"])
+        auto_recover_calibration(db)
+        audit(db,actor,"delete_enrollment_session",sid)
+        request.app.state.gallery.clear()
     return {"ok":True}
 
 def _active_vectors(db):
@@ -192,14 +211,16 @@ def _active_vectors(db):
     out={}
     for person,blob in rows:
         v=unit_vector(blob)
-        if v is not None: out.setdefault(person,[]).append(v)
+        if v is not None:
+            out.setdefault(person,[]).append(v)
     return out
 
 def _max_cross_similarity(vectors, others):
     best=-1.0
     for v in vectors:
         for group in others:
-            for o in group: best=max(best,float(v@o))
+            for o in group:
+                best=max(best,float(v@o))
     return best
 
 def _gallery_separation_ok(db, threshold):
@@ -211,9 +232,11 @@ def _gallery_separation_ok(db, threshold):
         own=groups[a]
         if len(own)>=2:
             sims=[float(own[x]@own[y]) for x in range(len(own)) for y in range(x+1,len(own))]
-            if float(np.median(sims))<MIN_CONSISTENCY: return False
+            if float(np.median(sims))<MIN_CONSISTENCY:
+                return False
         for b in people[i+1:]:
-            if _max_cross_similarity(groups[a],[groups[b]])>=threshold: return False
+            if _max_cross_similarity(groups[a],[groups[b]])>=threshold:
+                return False
     return True
 
 def _reuse_previous(db, row, actor, mode):
@@ -289,11 +312,14 @@ def collect(db, session, observation, jpeg):
     existing = db.execute("SELECT id,quality FROM drafts WHERE device=? AND bin=?",(device,b)).fetchone() if guided and b else None
     count = db.execute("SELECT COUNT(*) FROM drafts WHERE device=?",(device,)).fetchone()[0]
     if existing and count >= session["target"]:
-        if quality <= existing["quality"]: return "duplicate_sample"
-        db.execute("DELETE FROM drafts WHERE id=?",(existing["id"],)); count-=1
+        if quality <= existing["quality"]:
+            return "duplicate_sample"
+        db.execute("DELETE FROM drafts WHERE id=?",(existing["id"],))
+        count-=1
     result=db.execute("INSERT OR IGNORE INTO drafts(device,fingerprint,profile,vector,bin,quality) VALUES(?,?,?,?,?,?)",
         (device,sha256(jpeg).hexdigest(),PROFILE,observation.vector,b,quality))
-    if not result.rowcount: return "duplicate_sample"
+    if not result.rowcount:
+        return "duplicate_sample"
     count=db.execute("SELECT COUNT(*) FROM drafts WHERE device=?",(device,)).fetchone()[0]
     prog=progress(db,device)
     if count < session["target"] or (guided and not prog["ready"]):

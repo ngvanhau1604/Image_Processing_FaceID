@@ -663,36 +663,48 @@ INTERMEDIATE_REASONS = {"confirm_face","pulse_active","cooldown","block_active",
 def _norm(text):
     return "".join(c for c in unicodedata.normalize("NFD", text or "") if unicodedata.category(c) != "Mn").replace("đ","d").replace("Đ","D").lower()
 def _visit_rows(db, device=None, since=None, until=None, person=None):
-    clauses=["e.reason NOT IN ('no_face','duplicate_frame','sample_collected','duplicate_sample','context_changed')"]; args=[]
+    clauses=["e.reason NOT IN ('no_face','duplicate_frame','sample_collected','duplicate_sample','context_changed')"]
+    args=[]
     for pred,val in (("e.device=?",device),("e.time>=?",since),("e.time<?",until)):
-        if val is not None: clauses.append(pred); args.append(val)
+        if val is not None:
+            clauses.append(pred)
+            args.append(val)
     rows=[dict(r,faces=[]) for r in db.execute(f"SELECT e.*,p.name,p.code FROM events e LEFT JOIN people p ON p.id=e.person WHERE {' AND '.join(clauses)} ORDER BY e.id",args)]
     by={r['id']:r for r in rows}
     if by:
         ids=list(by)
         for i in range(0,len(ids),500):
-            chunk=ids[i:i+500]; slots=','.join('?'*len(chunk))
+            chunk=ids[i:i+500]
+            slots=','.join('?'*len(chunk))
             for r in db.execute(f"SELECT f.event,f.position,f.person,f.reason,p.name,p.code FROM event_faces f LEFT JOIN people p ON p.id=f.person WHERE f.event IN ({slots}) ORDER BY f.event,f.position",chunk):
                 by[r['event']]['faces'].append(dict(r))
-    visits=[]; cur=None
+    visits=[]
+    cur=None
     def signature(e):
         people=tuple(sorted({f['person'] for f in e['faces'] if f['person']} | ({e['person']} if e['person'] else set())))
-        kinds=tuple(sorted({f['reason'] for f in e['faces']} or {e['reason']}))
         return (e['device'],e['boot'],people, 'manual' if e['reason']=='manual' else '')
     def finish():
         nonlocal cur
-        if not cur: return
-        items=cur['items']; grants=[e for e in items if e['decision']=='GRANTED']
+        if not cur:
+            return
+        items=cur['items']
+        grants=[e for e in items if e['decision']=='GRANTED']
         terminal=[e for e in items if e['reason'] not in INTERMEDIATE_REASONS and e['decision']!='GRANTED']
-        if grants: outcome='success'
-        elif terminal: outcome='failed'
-        else: cur=None; return
+        if grants:
+            outcome='success'
+        elif terminal:
+            outcome='failed'
+        else:
+            cur=None
+            return
         rep=grants[0] if grants else terminal[-1]
         people={}
         for e in items:
-            if e['person']: people[e['person']]={'id':e['person'],'name':e.get('name'),'code':e.get('code')}
+            if e['person']:
+                people[e['person']]={'id':e['person'],'name':e.get('name'),'code':e.get('code')}
             for f in e['faces']:
-                if f['person']: people[f['person']]={'id':f['person'],'name':f.get('name'),'code':f.get('code')}
+                if f['person']:
+                    people[f['person']]={'id':f['person'],'name':f.get('name'),'code':f.get('code')}
         reasons_all={e['reason'] for e in items}|{f['reason'] for e in items for f in e['faces']}
         cause=('manual' if rep['reason']=='manual' else 'success' if outcome=='success' else
                'unknown' if 'unknown' in reasons_all else 'permission' if 'permission_denied' in reasons_all else
@@ -704,10 +716,14 @@ def _visit_rows(db, device=None, since=None, until=None, person=None):
     for e in rows:
         sig=signature(e)
         duplicate_grant=bool(cur and cur.get('closed') and e['decision']=='GRANTED' and sig==cur['sig'] and e['time']-cur['last']<=1000)
-        if cur and not duplicate_grant and (sig!=cur['sig'] or e['time']-cur['last']>4000 or cur.get('closed')): finish()
-        if not cur: cur={'sig':sig,'items':[],'last':e['time'],'closed':False}
-        cur['items'].append(e); cur['last']=e['time']
-        if e['decision']=='GRANTED': cur['closed']=True
+        if cur and not duplicate_grant and (sig!=cur['sig'] or e['time']-cur['last']>4000 or cur.get('closed')):
+            finish()
+        if not cur:
+            cur={'sig':sig,'items':[],'last':e['time'],'closed':False}
+        cur['items'].append(e)
+        cur['last']=e['time']
+        if e['decision']=='GRANTED':
+            cur['closed']=True
     finish()
     if person is not None:
         visits=[v for v in visits if any(p['id']==person for p in v['people'])]
@@ -715,8 +731,10 @@ def _visit_rows(db, device=None, since=None, until=None, person=None):
 
 @router.get("/access/visits")
 def visits(request: Request, actor=Depends(current_admin), device: str|None=None, category: str="all", q: str|None=None, sort: str="time_desc", offset: int=Query(0,ge=0), limit: int=Query(25,ge=1,le=100), since: int|None=None, until: int|None=None, person: int|None=None):
-    if category not in ("all","failed","success"): raise HTTPException(422,"Danh mục lịch sử không hợp lệ")
-    if sort not in ("time_desc","time_asc","name","result"): raise HTTPException(422,"Cách sắp xếp lịch sử không hợp lệ")
+    if category not in ("all","failed","success"):
+        raise HTTPException(422,"Danh mục lịch sử không hợp lệ")
+    if sort not in ("time_desc","time_asc","name","result"):
+        raise HTTPException(422,"Cách sắp xếp lịch sử không hợp lệ")
     with request.app.state.store.transaction(False) as db:
         allv=_visit_rows(db,device,since,until,person)
         if q:
@@ -732,17 +750,26 @@ def visits(request: Request, actor=Depends(current_admin), device: str|None=None
         opens={}
         manual_opens=0
         for v in allv:
-            if v['outcome']!='success': continue
-            if v['manual']: manual_opens+=1; continue
+            if v['outcome']!='success':
+                continue
+            if v['manual']:
+                manual_opens+=1
+                continue
             for p in v['people']:
                 # Only count admitted/grant person when known; fallback people in visit.
-                if v.get('person') and p['id']!=v['person']: continue
-                o=opens.setdefault(p['id'],{**p,'person':p['id'],'count':0}); o['count']+=1
+                if v.get('person') and p['id']!=v['person']:
+                    continue
+                o=opens.setdefault(p['id'],{**p,'person':p['id'],'count':0})
+                o['count']+=1
         rows=[v for v in allv if category=='all' or v['outcome']==category]
-        if sort=='time_desc': rows.sort(key=lambda v:v['id'],reverse=True)
-        elif sort=='time_asc': rows.sort(key=lambda v:v['id'])
-        elif sort=='name': rows.sort(key=lambda v:(_norm(v['people'][0]['name']) if v['people'] else 'zzz',-v['id']))
-        else: rows.sort(key=lambda v:(v['outcome']!='success',-v['id']))
+        if sort=='time_desc':
+            rows.sort(key=lambda v:v['id'],reverse=True)
+        elif sort=='time_asc':
+            rows.sort(key=lambda v:v['id'])
+        elif sort=='name':
+            rows.sort(key=lambda v:(_norm(v['people'][0]['name']) if v['people'] else 'zzz',-v['id']))
+        else:
+            rows.sort(key=lambda v:(v['outcome']!='success',-v['id']))
         return {"rows":rows[offset:offset+limit],"total":len(rows),"counts":counts,"opens_by_person":sorted(opens.values(),key=lambda o:-o['count']),"manual_opens":manual_opens,"offset":offset,"limit":limit,"since":since,"until":until}
 
 @router.get("/access/events")

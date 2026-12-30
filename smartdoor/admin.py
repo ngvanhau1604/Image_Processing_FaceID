@@ -168,7 +168,9 @@ def delete_person(person: int, request: Request, actor=Depends(current_admin)):
     with change(request) as db:
         if not db.execute("SELECT 1 FROM people WHERE id=?", (person,)).fetchone():
             raise HTTPException(404, "Không tìm thấy người dùng")
-        request.app.state.gallery.clear(); request.app.state.continuity.clear(); request.app.state.preview.clear()
+        request.app.state.gallery.clear()
+        request.app.state.continuity.clear()
+        request.app.state.preview.clear()
         for table in ("permissions", "templates", "enrollment_sessions", "enrollments", "served"):
             db.execute(f"DELETE FROM {table} WHERE person=?", (person,))
         db.execute("UPDATE events SET person=NULL WHERE person=?", (person,))
@@ -183,6 +185,7 @@ def suspend_person(person: int, request: Request, actor=Depends(current_admin)):
         if not db.execute("SELECT 1 FROM people WHERE id=?", (person,)).fetchone():
             raise HTTPException(404, "Không tìm thấy người dùng")
         db.execute("DELETE FROM permissions WHERE person=?", (person,))
-        request.app.state.continuity.clear(); request.app.state.preview.clear()
+        request.app.state.continuity.clear()
+        request.app.state.preview.clear()
         audit(db, actor, "suspend_person", person)
     return {"ok": True}

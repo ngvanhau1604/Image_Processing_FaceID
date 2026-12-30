@@ -112,7 +112,8 @@ class Store:
                                 ("drafts", (("bin","TEXT"),("quality","REAL NOT NULL DEFAULT 0")))):
                 have={x[1] for x in db.execute(f"PRAGMA table_info({table})")}
                 for col,kind in cols:
-                    if col not in have: db.execute(f"ALTER TABLE {table} ADD COLUMN {col} {kind}")
+                    if col not in have:
+                        db.execute(f"ALTER TABLE {table} ADD COLUMN {col} {kind}")
             # Migration: existing templates become one active session per person.
             _mig_rev=db.execute("SELECT revision FROM gallery_state WHERE id=1").fetchone()[0]
             _mig_devices=db.execute("SELECT id,calibration FROM devices WHERE calibration IS NOT NULL").fetchall()
@@ -123,10 +124,13 @@ class Store:
             if _new_rev!=_mig_rev:
                 import json as _json
                 for _did,_cal in _mig_devices:
-                    try:_meta=_json.loads(_cal or "{}")
-                    except Exception: continue
+                    try:
+                        _meta=_json.loads(_cal or "{}")
+                    except Exception:
+                        continue
                     if isinstance(_meta,dict) and _meta.get("gallery_revision")==_mig_rev:
-                        _meta["gallery_revision"]=_new_rev;_meta["migrated_sessions_at"]=now_ms()
+                        _meta["gallery_revision"]=_new_rev
+                        _meta["migrated_sessions_at"]=now_ms()
                         db.execute("UPDATE devices SET calibration=? WHERE id=?",(_json.dumps(_meta),_did))
             db.execute("CREATE INDEX IF NOT EXISTS event_time ON events(device,time)")
             db.execute("CREATE INDEX IF NOT EXISTS template_owner ON templates(person,profile)")

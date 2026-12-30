@@ -60,10 +60,12 @@ def test_web_runtime_login_simple_demo_history():
     Regression: applyView() ran at load and assigned peopleSignature before
     its let declaration (TDZ), killing the script so login never attached.
     """
-    import shutil, subprocess
+    import shutil
+    import subprocess
     node = shutil.which("node")
     if not node:
-        import pytest; pytest.skip("node not available")
+        import pytest
+        pytest.skip("node not available")
     result = subprocess.run([node, str(ROOT / "tests/web_runtime_harness.mjs"), str(ROOT)],
                             capture_output=True, text=True, timeout=60)
     assert result.returncode == 0, result.stdout + result.stderr
