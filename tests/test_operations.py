@@ -34,7 +34,10 @@ def test_legacy_upgrade_idempotent_and_rollback(tmp_path):
             assert revision(db) == 0
         with pytest.raises(RuntimeError), store.transaction() as db:
             db.execute("INSERT INTO people VALUES(1,'A','Sample',1)")
-            db.execute("INSERT INTO templates VALUES(1,1,'fixture',?)", (bytes(512),))
+            db.execute(
+                "INSERT INTO templates(id,person,profile,vector) VALUES(1,1,'fixture',?)",
+                (bytes(512),),
+            )
             assert revision(db) == 1
             raise RuntimeError("abort")
         with store.transaction(False) as db:
