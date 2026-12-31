@@ -196,8 +196,8 @@ function render() {
   el("connection").dataset.state = device.link === "live" ? "online" : device.link || "offline";
   // awaiting_stop is the normal wait for the ESP32 stop ACK after a pulse;
   // only a wait beyond the pulse plus 15 s (or a real overrun) is a fault.
-  const awaitingMs = device.guard === "awaiting_stop" && device.grant_time
-    ? Date.now() - device.grant_time - 4000 : 0;
+  const awaitingMs = device.guard === "awaiting_stop"
+    ? (device.awaiting_ms ?? (device.grant_time ? Date.now() - device.grant_time - 4000 : 0)) : 0;
   const relayFault = device.guard === "pulse_overrun" || awaitingMs > 15000;
   const awaitingStop = device.guard === "awaiting_stop" && !relayFault;
   const calibFault = !device.simulated && device.calibration_state === "stale";
@@ -358,7 +358,13 @@ function historyGroups(rows) {
   return groups;
 }
 el("detail").onchange = action(loadHistory);
+let historyBusy = false;
 async function loadHistory() {
+  if (historyBusy) return;
+  historyBusy = true;
+  try { return await loadHistoryOnce(); } finally { historyBusy = false; }
+}
+async function loadHistoryOnce() {
   const seq = ++historyVersion;
   const device = devices.find(d => d.id === el("device").value);
   if (!device || el("history").hidden || el("workspace").hidden) return;
@@ -470,7 +476,6 @@ async function refresh(background = false) {
   if (reload) lastPeople = performance.now();
   signedIn(true);
   render();
-  if (!historyPaused && !historyOffset && !el("history").hidden) await loadHistory();
 }
 let previewTag = "", previewVersion = 0, previewExpiry, staleExpiry;
 let heldUntil = 0, candidate = "", repeats = 0, waitingUntil = 0, queueNames = "";
@@ -490,6 +495,9 @@ function visit(result, age) {
   const now = performance.now();
   const names = ids => ids.map(id => people.find(p => p.id === id)?.name || "#" + id).join(", ");
   const permitted = names(result.faces.filter(f => f.reason === "permitted").map(f => f.person));
+  const accompanying = permitted && result.faces.length >= 2 &&
+    result.faces.some(f => f.reason === "unknown" || f.reason === "permission_denied")
+    ? " · Cảnh báo: có người lạ/chưa có quyền đi kèm" : "";
   const wasWaiting = waitingUntil > 0;
   waitingUntil = 0;
   const key = result.reason + ":" + permitted;
@@ -500,18 +508,18 @@ function visit(result, age) {
     banner(result.reason === "enrollment_complete" ? (isSimple() ? "Đã thêm khuôn mặt xong. Dùng được ngay." : "Đã lưu bộ mẫu · Kiểm tra trạng thái hiệu chỉnh ở tab Thiết bị") : (isSimple() ? "Đang thêm khuôn mặt…" : "Đang đăng ký · Không cấp lệnh mở"));
   } else if (result.decision === "GRANTED") {
     heldUntil = now + 3500;
-    banner(isSimple() ? "Đã mở cửa" + (result.admitted?.length || permitted ? " cho " + (result.admitted?.length ? names(result.admitted) : permitted) : "") :
+    banner((isSimple() ? "Đã mở cửa" + (result.admitted?.length || permitted ? " cho " + (result.admitted?.length ? names(result.admitted) : permitted) : "") :
       "Lượt vừa qua · Đã cấp lệnh " + (result.reason === "manual" ? "thủ công" : "cho " + (result.admitted?.length ? names(result.admitted) : permitted)) +
-      " · Xem xác nhận đầu ra bên dưới", "grant");
+      " · Xem xác nhận đầu ra bên dưới") + accompanying, "grant");
   } else if (result.waiting?.length && result.wait_ms > 0) {
     heldUntil = 0;
     waitingUntil = now + Math.max(0, result.wait_ms - age);
-    queueNames = names(result.waiting) + (isSimple() ? "" : " · Đã xác nhận quyền");
+    queueNames = names(result.waiting) + (isSimple() ? "" : " · Đã xác nhận quyền") + accompanying;
     countdown();
   } else if (wasWaiting) {
     banner("Lượt đã gián đoạn · Vui lòng thử lại");
   } else if (now >= heldUntil ||
-      (!permitted && result.faces.some(f => f.reason === "unknown" || f.reason === "permission_denied"))) {
+      (!permitted && repeats >= 2 && result.faces.some(f => f.reason === "unknown" || f.reason === "permission_denied"))) {
     // A contradictory face in the live frame overrides the held grant
     // banner so the text never disagrees with the label on the image.
     if (result.reason === "permission_denied") {
@@ -519,7 +527,7 @@ function visit(result, age) {
       banner(names(result.faces.map(f => f.person)) + (isSimple() ? " chưa được vào cửa" : " · Không có quyền"), "deny");
     } else if (permitted) {
       heldUntil = now + 1400;
-      banner("Vừa nhận diện · " + permitted + " · " + (reasons[result.reason] || result.reason));
+      banner("Vừa nhận diện · " + permitted + " · " + (reasons[result.reason] || result.reason) + accompanying);
     }
     else if (result.reason === "no_face") banner(isSimple() ? "Chờ người đến cửa" : "Chờ lượt truy cập");
     else if (repeats >= 2) {
@@ -793,3 +801,9 @@ poll(); loadSessions().catch(()=>{});
 setInterval(() => {
   if (!el("workspace").hidden || !el("network").hidden) poll();
 }, 2000);
+// History grouping is the heaviest read; refresh it sparsely and only
+// while visible so it cannot contend with door verification.
+setInterval(() => {
+  if (!document.hidden && !historyPaused && !historyOffset &&
+      !el("history").hidden && !el("workspace").hidden) loadHistory().catch(() => {});
+}, 15000);

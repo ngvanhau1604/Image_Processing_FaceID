@@ -687,6 +687,8 @@ def health(request: Request, actor=Depends(current_admin)):
             else:
                 link = "slow" if 0 <= contact < OFFLINE_MS else "offline"
             summary = snapshot[3] if recent else {}
+            guard = interlock(db, row, now)
+            awaiting_ms = max(0, now - last["time"] - PULSE) if guard == "awaiting_stop" and last else 0
             result.append(dict(
                 id=device, simulated=row["simulated"], last_seen=row["last_seen"], profile=row["profile"],
                 person=row["person"], target=row["target"], collected=row["collected"],
@@ -694,7 +696,7 @@ def health(request: Request, actor=Depends(current_admin)):
                 enroll_progress=enrollment_progress(db,device) if row["person"] else None,
                 session_ms=max(0, (row["expires"] or 0) - now),
                 grant_time=last["time"] if last else None, execution=last["execution"] if last else None,
-                pulse_ms=last["pulse_ms"] if last else None, guard=interlock(db, row, now),
+                pulse_ms=last["pulse_ms"] if last else None, guard=guard, awaiting_ms=awaiting_ms,
                 rest_ms=rest_remaining(last, row, now) if last and last["execution"] == "stopped" else 0,
                 link=link, frame_age_ms=age, online=bool(recent or heartbeat), contact_age_ms=contact if contact >= 0 else None, camera_only=summary.get("camera_only"),
                 transport_totals=dict(request.app.state.transport),
