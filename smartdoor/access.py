@@ -27,6 +27,24 @@ log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1")
 
 
+def rate_limited_warning(state, key, message, *args, interval=10.0):
+    """Log at most once per interval per key; count suppressed repeats."""
+    slots = getattr(state, "slow_log", None)
+    if slots is None:
+        slots = state.slow_log = {}
+    now = monotonic()
+    last, suppressed = slots.get(key, (0.0, 0))
+    if now - last < interval:
+        slots[key] = (last, suppressed + 1)
+        return False
+    slots[key] = (now, 0)
+    if suppressed:
+        log.warning(message + " suppressed=%d", *args, suppressed)
+    else:
+        log.warning(message, *args)
+    return True
+
+
 @dataclass
 class Decision:
     status: str
@@ -404,8 +422,11 @@ def verify_frame(request, body, state):
     stats["ai_ms"] = round(1000*(writing-observed), 1)
     stats["stages_ms"] = {k: [round(v, 1) for v in values] for k, values in timings.items()}
     if stats["ai_ms"] > 800:
-        log.warning("slow_frame ai_ms=%.1f stages_ms=%s reason=%s",
-                    stats["ai_ms"], stats["stages_ms"], obs.reason)
+        rate_limited_warning(state, "slow_frame",
+                             "slow_frame ai_ms=%.1f stages_ms=%s reason=%s body_ms=%s stall_ms=%s dispatch_ms=%s lock_ms=%s db_auth_ms=%s",
+                             stats["ai_ms"], stats["stages_ms"], obs.reason,
+                             stats.get("body_ms"), stats.get("stall_ms"),
+                             stats.get("dispatch_ms"), stats.get("lock_ms"), stats.get("db_auth_ms"))
     with state.store.transaction() as db:
         stats["db_reopen_ms"] = round(1000*(monotonic()-writing), 1)
         expire(db, now_ms())
@@ -426,6 +447,7 @@ def verify_frame(request, body, state):
         device = current
         start = monotonic()
         faces, scores = ([], {}) if session else recognize(db, device, obs, state.gallery, version)
+        stats["recognize_ms"] = round(1000*(monotonic()-start), 1)
         digest = sha256(body).hexdigest() if any(f.reason == "permitted" for f in faces) else None
         log.debug("stages_ms=%s match_ms=%.1f", timings, (monotonic()-start)*1000)
         # This optional hint can only invalidate evidence, never authorize a grant.
@@ -438,6 +460,7 @@ def verify_frame(request, body, state):
         result = evaluate(db, device, ticket, obs, body, session, faces, scores, state.started_at, digest, continuous,
                           getattr(getattr(state, "liveness", None), "mode", "observe"))
         result = keep_visit(state, db, device, ticket, result, continuous, session, disabled, version)
+        stats["evaluate_ms"] = round(1000*(monotonic()-start)-stats["recognize_ms"], 1)
         if result.reason == "enrollment_complete":
             state.gallery.clear()
             state.continuity.clear()
@@ -450,6 +473,7 @@ def verify_frame(request, body, state):
             expires = min(expires, ticket.sent + (2000 if device["simulated"] else CONFIRM_WINDOW_MS))
         if now_ms() >= expires:
             result = Decision("ERROR", "processing_timeout")
+        commit_started = monotonic()
         event = db.execute(
             """INSERT INTO events(device,boot,request,time,person,decision,reason,actor,score,runner_up,execution,candidate,profile,frame_digest,face_count,sent_at,gallery_revision,liveness_status,liveness_score,liveness_mode)
                       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
@@ -534,7 +558,22 @@ def verify_frame(request, body, state):
             old = state.preview.get(ticket.device)
             if old:
                 state.preview[ticket.device] = (*old[:3], dict(old[3], invalid=True))
+        stats["commit_ms"] = round(1000*(monotonic()-commit_started), 1)
     stats.update(db_decision_ms=round(1000*(monotonic()-writing), 1), result=result.reason)
+    total_ms = sum(stats.get(k) or 0 for k in
+                   ("body_ms", "dispatch_ms", "lock_ms", "db_auth_ms", "ai_ms", "db_decision_ms"))
+    stats["total_ms"] = round(total_ms, 1)
+    if total_ms > 800 or result.reason == "processing_timeout":
+        rate_limited_warning(
+            state, "slow_verify",
+            "slow_verify total_ms=%.1f body_ms=%s stall_ms=%s dispatch_ms=%s lock_ms=%s "
+            "db_auth_ms=%s ai_ms=%s stages_ms=%s db_reopen_ms=%s recognize_ms=%s "
+            "evaluate_ms=%s commit_ms=%s db_decision_ms=%s age_ms=%s gap_ms=%s result=%s",
+            stats["total_ms"], stats.get("body_ms"), stats.get("stall_ms"),
+            stats.get("dispatch_ms"), stats.get("lock_ms"), stats.get("db_auth_ms"),
+            stats.get("ai_ms"), stats.get("stages_ms"), stats.get("db_reopen_ms"),
+            stats.get("recognize_ms"), stats.get("evaluate_ms"), stats.get("commit_ms"),
+            stats.get("db_decision_ms"), stats.get("age_ms"), stats.get("gap_ms"), result.reason)
     return reply
 
 
@@ -755,9 +794,16 @@ def visits(request: Request, actor=Depends(current_admin), device: str|None=None
     # Hold the read transaction only while fetching rows; grouping,
     # filtering, counting and paging run after it closes so a history
     # poll cannot block the verify writer.
+    history_started=monotonic()
     with request.app.state.store.transaction(False) as db:
         event_rows=_visit_event_rows(db,device,since,until)
+    fetch_ms=round(1000*(monotonic()-history_started),1)
     allv=_group_visits(event_rows,person)
+    history_ms=round(1000*(monotonic()-history_started),1)
+    if history_ms > 500:
+        rate_limited_warning(request.app.state, "slow_history",
+                             "slow_history rows=%d visits=%d fetch_ms=%.1f total_ms=%.1f",
+                             len(event_rows), len(allv), fetch_ms, history_ms)
     if q:
         nq=' '.join(_norm(q.strip()).split())
         aliases={'nguoi la':'unknown','stranger':'unknown','unknown':'unknown','chua co quyen':'permission','permission':'permission','loi ky thuat':'technical','technical':'technical','mo thu':'manual','manual':'manual','thanh cong':'success'}
@@ -791,7 +837,7 @@ def visits(request: Request, actor=Depends(current_admin), device: str|None=None
         rows.sort(key=lambda v:(_norm(v['people'][0]['name']) if v['people'] else 'zzz',-v['id']))
     else:
         rows.sort(key=lambda v:(v['outcome']!='success',-v['id']))
-    return {"rows":rows[offset:offset+limit],"total":len(rows),"counts":counts,"opens_by_person":sorted(opens.values(),key=lambda o:-o['count']),"manual_opens":manual_opens,"offset":offset,"limit":limit,"since":since,"until":until}
+    return {"rows":rows[offset:offset+limit],"total":len(rows),"counts":counts,"opens_by_person":sorted(opens.values(),key=lambda o:-o['count']),"manual_opens":manual_opens,"offset":offset,"limit":limit,"since":since,"until":until,"event_rows":len(event_rows),"history_ms":history_ms}
 
 @router.get("/access/events")
 def events(
