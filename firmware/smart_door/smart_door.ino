@@ -253,7 +253,10 @@ void pulse(const String& target, int64_t expires) {
   if (!stopped && !relayFault) Sound::play("open");
   if (closingCue && Sound::queue && esp_timer_start_once(closingCue,REMIND_MS*1000ULL)!=ESP_OK)
     Serial.println("closing timer failed");
-  acknowledge(target,"started",0);
+  // Do not send an informational "started" ACK synchronously here: two HTTP
+  // attempts could block capture and stopped reporting for seconds. The
+  // backend treats pending -> stopped as authoritative and accepts stopped
+  // directly; reportStopped() retries until that confirmation lands.
 }
 
 // Network delays must never postpone the local cut-off or pause capture for a pulse.

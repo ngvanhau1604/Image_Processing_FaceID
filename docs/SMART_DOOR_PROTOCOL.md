@@ -6,7 +6,7 @@ Xem [sơ đồ luồng mở tự động](../README.md) và [phân công phần 
 
 ## Yêu cầu và phản hồi
 
-POST /api/v1/access/verify nhận JPEG nhị phân. POST /api/v1/access/ack nhận ba dòng ASCII gồm request_id của lệnh mở, started hoặc stopped và số mili giây. started gửi 0. stopped gửi độ dài xung do thiết bị đo. Cả hai dùng X-Device, X-Boot, X-Request, X-Nonce, X-Sent (Unix ms) và X-Signature. Mỗi boot/request/nonce là 32 ký tự hex thường. Mỗi lần gửi ACK lại phải tạo request/nonce mới và giữ nguyên mã lệnh gốc.
+POST /api/v1/access/verify nhận JPEG nhị phân. POST /api/v1/access/ack nhận ba dòng ASCII gồm request_id của lệnh mở, started hoặc stopped và số mili giây. Firmware hiện chỉ gửi stopped với độ dài xung do thiết bị đo để không chặn vòng chụp/báo ngắt bằng ACK started đồng bộ; backend vẫn nhận started từ simulator/firmware cũ và started gửi 0. Cả hai dùng X-Device, X-Boot, X-Request, X-Nonce, X-Sent (Unix ms) và X-Signature. Mỗi boot/request/nonce là 32 ký tự hex thường. Mỗi lần gửi ACK lại phải tạo request/nonce mới và giữ nguyên mã lệnh gốc.
 
 HMAC-SHA256 dùng khóa 32 byte giải mã từ hex. Chuỗi ký nối từng trường bằng LF, không có LF cuối. Chữ ký hex thường. Yêu cầu ký theo thứ tự:
 
