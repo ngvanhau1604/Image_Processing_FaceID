@@ -670,7 +670,7 @@ def health(request: Request, actor=Depends(current_admin)):
 INTERMEDIATE_REASONS = {"confirm_face","pulse_active","cooldown","block_active","single_pulse","wait_until_clear","authorized_wait","duplicate_frame","context_changed","sample_collected","duplicate_sample","no_face"}
 def _norm(text):
     return "".join(c for c in unicodedata.normalize("NFD", text or "") if unicodedata.category(c) != "Mn").replace("đ","d").replace("Đ","D").lower()
-def _visit_rows(db, device=None, since=None, until=None, person=None):
+def _visit_event_rows(db, device=None, since=None, until=None):
     clauses=["e.reason NOT IN ('no_face','duplicate_frame','sample_collected','duplicate_sample','context_changed')"]
     args=[]
     for pred,val in (("e.device=?",device),("e.time>=?",since),("e.time<?",until)):
@@ -686,6 +686,8 @@ def _visit_rows(db, device=None, since=None, until=None, person=None):
             slots=','.join('?'*len(chunk))
             for r in db.execute(f"SELECT f.event,f.position,f.person,f.reason,p.name,p.code FROM event_faces f LEFT JOIN people p ON p.id=f.person WHERE f.event IN ({slots}) ORDER BY f.event,f.position",chunk):
                 by[r['event']]['faces'].append(dict(r))
+    return rows
+def _group_visits(rows, person=None):
     visits=[]
     cur=None
     def signature(e):
@@ -750,42 +752,46 @@ def visits(request: Request, actor=Depends(current_admin), device: str|None=None
         raise HTTPException(422,"Danh mục lịch sử không hợp lệ")
     if sort not in ("time_desc","time_asc","name","result"):
         raise HTTPException(422,"Cách sắp xếp lịch sử không hợp lệ")
+    # Hold the read transaction only while fetching rows; grouping,
+    # filtering, counting and paging run after it closes so a history
+    # poll cannot block the verify writer.
     with request.app.state.store.transaction(False) as db:
-        allv=_visit_rows(db,device,since,until,person)
-        if q:
-            nq=' '.join(_norm(q.strip()).split())
-            aliases={'nguoi la':'unknown','stranger':'unknown','unknown':'unknown','chua co quyen':'permission','permission':'permission','loi ky thuat':'technical','technical':'technical','mo thu':'manual','manual':'manual','thanh cong':'success'}
-            if nq in aliases:
-                allv=[v for v in allv if v.get('cause')==aliases[nq] or (aliases[nq]=='unknown' and v.get('tailgating'))]
-            else:
-                matched=[v for v in allv if any(nq in _norm(p.get('name')) or nq==_norm(p.get('code')) for p in v['people'])]
-                # Person search never falls back to reason text and never mixes stranger-only visits.
-                allv=matched
-        counts={"all":len(allv),"success":sum(v['outcome']=='success' for v in allv),"failed":sum(v['outcome']=='failed' for v in allv)}
-        opens={}
-        manual_opens=0
-        for v in allv:
-            if v['outcome']!='success':
-                continue
-            if v['manual']:
-                manual_opens+=1
-                continue
-            for p in v['people']:
-                # Only count admitted/grant person when known; fallback people in visit.
-                if v.get('person') and p['id']!=v['person']:
-                    continue
-                o=opens.setdefault(p['id'],{**p,'person':p['id'],'count':0})
-                o['count']+=1
-        rows=[v for v in allv if category=='all' or v['outcome']==category]
-        if sort=='time_desc':
-            rows.sort(key=lambda v:v['id'],reverse=True)
-        elif sort=='time_asc':
-            rows.sort(key=lambda v:v['id'])
-        elif sort=='name':
-            rows.sort(key=lambda v:(_norm(v['people'][0]['name']) if v['people'] else 'zzz',-v['id']))
+        event_rows=_visit_event_rows(db,device,since,until)
+    allv=_group_visits(event_rows,person)
+    if q:
+        nq=' '.join(_norm(q.strip()).split())
+        aliases={'nguoi la':'unknown','stranger':'unknown','unknown':'unknown','chua co quyen':'permission','permission':'permission','loi ky thuat':'technical','technical':'technical','mo thu':'manual','manual':'manual','thanh cong':'success'}
+        if nq in aliases:
+            allv=[v for v in allv if v.get('cause')==aliases[nq] or (aliases[nq]=='unknown' and v.get('tailgating'))]
         else:
-            rows.sort(key=lambda v:(v['outcome']!='success',-v['id']))
-        return {"rows":rows[offset:offset+limit],"total":len(rows),"counts":counts,"opens_by_person":sorted(opens.values(),key=lambda o:-o['count']),"manual_opens":manual_opens,"offset":offset,"limit":limit,"since":since,"until":until}
+            matched=[v for v in allv if any(nq in _norm(p.get('name')) or nq==_norm(p.get('code')) for p in v['people'])]
+            # Person search never falls back to reason text and never mixes stranger-only visits.
+            allv=matched
+    counts={"all":len(allv),"success":sum(v['outcome']=='success' for v in allv),"failed":sum(v['outcome']=='failed' for v in allv)}
+    opens={}
+    manual_opens=0
+    for v in allv:
+        if v['outcome']!='success':
+            continue
+        if v['manual']:
+            manual_opens+=1
+            continue
+        for p in v['people']:
+            # Only count admitted/grant person when known; fallback people in visit.
+            if v.get('person') and p['id']!=v['person']:
+                continue
+            o=opens.setdefault(p['id'],{**p,'person':p['id'],'count':0})
+            o['count']+=1
+    rows=[v for v in allv if category=='all' or v['outcome']==category]
+    if sort=='time_desc':
+        rows.sort(key=lambda v:v['id'],reverse=True)
+    elif sort=='time_asc':
+        rows.sort(key=lambda v:v['id'])
+    elif sort=='name':
+        rows.sort(key=lambda v:(_norm(v['people'][0]['name']) if v['people'] else 'zzz',-v['id']))
+    else:
+        rows.sort(key=lambda v:(v['outcome']!='success',-v['id']))
+    return {"rows":rows[offset:offset+limit],"total":len(rows),"counts":counts,"opens_by_person":sorted(opens.values(),key=lambda o:-o['count']),"manual_opens":manual_opens,"offset":offset,"limit":limit,"since":since,"until":until}
 
 @router.get("/access/events")
 def events(

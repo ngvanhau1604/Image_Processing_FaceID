@@ -87,6 +87,8 @@ class Store:
             connection.execute("PRAGMA foreign_keys=ON")
             connection.execute("PRAGMA secure_delete=ON")
             connection.execute("PRAGMA busy_timeout=8000")
+            # WAL lets history readers run without blocking the verify writer.
+            connection.execute("PRAGMA journal_mode=WAL")
 
         with self.transaction() as db:
             for statement in SCHEMA.split(";"):
