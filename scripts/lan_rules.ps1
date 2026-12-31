@@ -25,9 +25,15 @@ if ($Mode -eq "Start") {
     $bound = @(Get-NetUDPEndpoint -LocalPort 123 -ErrorAction SilentlyContinue |
         Where-Object { $_.LocalAddress -in @("0.0.0.0","::",$Address) })
     if ($bound.Count) {
-        $clock = Get-CimInstance Win32_Service -Filter "Name='W32Time'"
-        $foreign = @($bound | Where-Object { $_.OwningProcess -ne $clock.ProcessId })
-        if ($clock.State -ne "Running" -or $foreign.Count) {
+        # Avoid Get-CimInstance Win32_Service: WMI can stall for minutes on
+        # some machines, which previously timed out backend startup.
+        $clock = Get-Service -Name W32Time
+        $clockPid = 0
+        foreach ($line in (& sc.exe queryex W32Time)) {
+            if ($line -match '^\s*PID\s+:\s*(\d+)') { $clockPid = [int]$Matches[1] }
+        }
+        $foreign = @($bound | Where-Object { $_.OwningProcess -ne $clockPid })
+        if ($clock.Status -ne "Running" -or $foreign.Count) {
             throw "UDP 123 busy and no valid NTP response. Check Get-NetUDPEndpoint -LocalPort 123."
         }
         New-Item -ItemType File -Path $marker | Out-Null

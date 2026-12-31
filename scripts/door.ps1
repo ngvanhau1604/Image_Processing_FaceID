@@ -39,7 +39,7 @@ function Stop-DoorSession($session) {
     [IO.File]::WriteAllText($flag,"stop")
     $child = Get-Process -Id ([int]$session.process) -ErrorAction SilentlyContinue
     if ($child -and $child.StartTime.ToFileTimeUtc().ToString() -eq $session.started) {
-        if (-not $child.WaitForExit(45000)) { throw "Still stopping. Check lan.log and retry Stop." }
+        if (-not $child.WaitForExit(120000)) { throw "Still stopping. Check lan.log and retry Stop." }
     }
     & $rules Restore $data $session.address $id
     foreach ($file in @($flag,(Join-Path $data "$id.ready"))) {
@@ -129,7 +129,7 @@ try {
     $child = Start-Process -FilePath $python -ArgumentList $launch -WorkingDirectory $root -WindowStyle Hidden -PassThru
     $session = @{token=$token; process=$child.Id; started=$child.StartTime.ToFileTimeUtc().ToString(); address=$Address; prefix=$prefix}
     [IO.File]::WriteAllText($record,($session | ConvertTo-Json -Compress))
-    $end = (Get-Date).AddSeconds(45)
+    $end = (Get-Date).AddSeconds(120)
     while (-not (Test-Path -LiteralPath $ready)) {
         if ($child.HasExited -or (Get-Date) -gt $end) {
             if (Test-Path $log) { Get-Content -LiteralPath $log -Tail 15 }
