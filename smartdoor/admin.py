@@ -141,6 +141,9 @@ def update_person(person: int, payload: Person, request: Request, actor=Depends(
             request.app.state.preview.clear()
             for table in ("permissions", "templates", "enrollment_sessions", "enrollments"):
                 db.execute(f"DELETE FROM {table} WHERE person=?", (person,))
+            # Candidate is the calibration identity label derived from face
+            # matching; consent withdrawal must not leave it reusable.
+            db.execute("UPDATE events SET candidate=NULL WHERE candidate=?", (person,))
         audit(db, actor, "update_person" if payload.consent else "withdraw_consent", person)
     return {"id": person}
 
@@ -174,6 +177,7 @@ def delete_person(person: int, request: Request, actor=Depends(current_admin)):
         for table in ("permissions", "templates", "enrollment_sessions", "enrollments", "served"):
             db.execute(f"DELETE FROM {table} WHERE person=?", (person,))
         db.execute("UPDATE events SET person=NULL WHERE person=?", (person,))
+        db.execute("UPDATE events SET candidate=NULL WHERE candidate=?", (person,))
         db.execute("UPDATE event_faces SET person=NULL WHERE person=?", (person,))
         db.execute("DELETE FROM people WHERE id=?", (person,))
         audit(db, actor, "delete_person", person)

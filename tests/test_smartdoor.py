@@ -1194,5 +1194,10 @@ def test_audit_search_consent_duplicate_delete_suspend(lab):
     assert lab.admin("people", "POST", {"code": "x2", "name": "An", "consent": True}).status_code == 409
     assert lab.admin(f"people/{person}/suspend", "POST").status_code == 200
     assert lab.admin("people").json()[0]["devices"] == []
+    with lab.store.transaction(False) as db:
+        assert db.execute("SELECT count(*) FROM events WHERE candidate=?", (person,)).fetchone()[0]
     assert lab.admin(f"people/{person}", "DELETE").status_code == 200
     assert lab.admin("people").json() == []
+    with lab.store.transaction(False) as db:
+        assert db.execute("SELECT count(*) FROM events WHERE person=? OR candidate=?",
+                          (person, person)).fetchone()[0] == 0
