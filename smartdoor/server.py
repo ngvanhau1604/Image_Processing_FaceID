@@ -48,6 +48,8 @@ def create_app(folder=None):
         app.state.visits = {}
         app.state.history_cache = {}
         app.state.history_cache_lock = Lock()
+        app.state.login_failures = {}
+        app.state.login_failures_lock = Lock()
         if os.getenv("SMARTDOOR_DEBUG") == "1":
             for name in ("smartdoor.vision", "smartdoor.access"):
                 logging.getLogger(name).setLevel(logging.DEBUG)

@@ -2,6 +2,8 @@ import hashlib
 import secrets
 import sqlite3
 import unicodedata
+from threading import Lock
+from time import monotonic
 from contextlib import contextmanager
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -60,14 +62,41 @@ def change(request):
         raise HTTPException(409, "Dữ liệu trùng hoặc đối tượng không còn tồn tại") from exc
 
 
+LOGIN_FAILURE_LIMIT = 10
+LOGIN_FAILURE_WINDOW = 300.0
+
+
+def _login_failures(request):
+    failures = getattr(request.app.state, "login_failures", None)
+    if failures is None:
+        failures = request.app.state.login_failures = {}
+        request.app.state.login_failures_lock = Lock()
+    return failures, request.app.state.login_failures_lock
+
+
 @router.post("/login")
 def login(payload: Login, request: Request, response: Response):
+    failures, failures_lock = _login_failures(request)
+    client = request.client.host if request.client else "unknown"
+    key = (client, payload.username.casefold())
+    now = monotonic()
+    with failures_lock:
+        recent = [stamp for stamp in failures.get(key, []) if now - stamp < LOGIN_FAILURE_WINDOW]
+        failures[key] = recent
+        if len(recent) >= LOGIN_FAILURE_LIMIT:
+            retry = max(1, int(LOGIN_FAILURE_WINDOW - (now - recent[0])) + 1)
+            raise HTTPException(429, "Đăng nhập sai quá nhiều lần. Thử lại sau ít phút.",
+                                headers={"Retry-After": str(retry)})
     with request.app.state.store.transaction(False) as db:
         row = db.execute(
             "SELECT password_hash FROM accounts WHERE username=?", (payload.username,)
         ).fetchone()
     if not row or not verify_password(payload.password, row[0]):
+        with failures_lock:
+            failures.setdefault(key, []).append(monotonic())
         raise HTTPException(401, "Sai thông tin đăng nhập")
+    with failures_lock:
+        failures.pop(key, None)
     token = secrets.token_urlsafe(32)
     with change(request) as db:
         db.execute("DELETE FROM sessions WHERE expires<=?", (now_ms(),))
