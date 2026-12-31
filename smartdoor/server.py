@@ -14,9 +14,20 @@ from .vision import MIN_FACE_SIZE, Vision
 from .storage import ROOT, Store, data_directory, now_ms
 
 
+class _DisconnectFilter(logging.Filter):
+    """Routine client disconnects must not flood the log with tracebacks."""
+
+    def filter(self, record):
+        exc = record.exc_info[1] if record.exc_info else None
+        return not isinstance(exc, (ConnectionResetError, BrokenPipeError))
+
+
 def create_app(folder=None):
     @asynccontextmanager
     async def lifespan(app):
+        asyncio_log = logging.getLogger("asyncio")
+        if not any(isinstance(f, _DisconnectFilter) for f in asyncio_log.filters):
+            asyncio_log.addFilter(_DisconnectFilter())
         app.state.store = Store(folder or data_directory())
         app.state.started_at = now_ms()
         with app.state.store.transaction() as db:

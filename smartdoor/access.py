@@ -391,13 +391,20 @@ def verify_frame(request, body, state):
     observed = monotonic()
     stats["db_auth_ms"] = round(1000*(observed-began), 1)
     vision = state.vision
-    timings = defaultdict(list) if log.isEnabledFor(logging.DEBUG) else None
+    # Stage timings are cheap counters; always collect them so a slow frame
+    # can be attributed (decode/detect/embedding/liveness) without enabling
+    # full DEBUG logging in production.
+    timings = defaultdict(list)
     options = {"enrolling": initial is not None}
     if isinstance(vision, Vision):
         options.update(stream=ticket.device, timings=timings)
     obs = vision.observe(body, **options)
     writing = monotonic()
     stats["ai_ms"] = round(1000*(writing-observed), 1)
+    stats["stages_ms"] = {k: [round(v, 1) for v in values] for k, values in timings.items()}
+    if stats["ai_ms"] > 800:
+        log.warning("slow_frame ai_ms=%.1f stages_ms=%s reason=%s",
+                    stats["ai_ms"], stats["stages_ms"], obs.reason)
     with state.store.transaction() as db:
         stats["db_reopen_ms"] = round(1000*(monotonic()-writing), 1)
         expire(db, now_ms())
@@ -710,7 +717,14 @@ def _visit_rows(db, device=None, since=None, until=None, person=None):
                'unknown' if 'unknown' in reasons_all else 'permission' if 'permission_denied' in reasons_all else
                'liveness' if 'liveness_retry' in reasons_all else 'technical' if any(e['decision']=='ERROR' for e in items) or reasons_all & {'awaiting_stop','pulse_overrun','ai_unavailable','calibration_required','processing_timeout'} else
                'quality' if reasons_all & {'small','blurry','edge','dark','overexposed','low_detail','ambiguous','multiple_faces'} else 'waiting')
-        tailgating=bool(outcome=='success' and rep['reason']!='manual' and ('unknown' in reasons_all or 'permission_denied' in reasons_all))
+        # Tailgating needs a second face in the same frame as an admitted
+        # person. Unknown frames of the same person across the visit (pose
+        # or light flicker) must not raise the warning.
+        tailgating=bool(outcome=='success' and rep['reason']!='manual' and any(
+            len(e['faces'])>=2
+            and any(f['reason'] in ('unknown','permission_denied') for f in e['faces'])
+            and any(f['reason']=='permitted' or (rep['person'] and f['person']==rep['person']) for f in e['faces'])
+            for e in items))
         visits.append({**rep,'outcome':outcome,'cause':cause,'tailgating':tailgating,'visit_start':items[0]['time'],'visit_end':items[-1]['time'],'frame_count':len(items),'people':list(people.values()),'manual':rep['reason']=='manual'})
         cur=None
     for e in rows:

@@ -92,6 +92,8 @@ Mỗi lượt ghi thời điểm, mã thử, điều kiện, kết quả mong đ
 
 **Đọc log.** Ghép request trên Serial với verify trong lan.log. db_auth_ms gồm kiểm tra chữ ký và giao dịch đầu. db_decision_ms gồm đối sánh, kiểm tra quyền, ghi sự kiện và commit. send_ms là thời gian trả qua ASGI, reply_ms ở ESP32 tính từ lúc ghi xong tới khi nhận xong. Các khoảng có thể lồng nhau. Check báo p50/p95 trong 15 phút và tách bộ đếm Serial tích lũy riêng. Giữ log ở máy.
 
+**Xoay vòng log và lưu trữ sự kiện.** Mỗi lần khởi động phiên, `lan.log`/`serial.log` lớn hơn 10 MB được xoay thành `.1`–`.3` (giữ tối đa 3 bản cũ), không đụng cơ sở dữ liệu. Khung xử lý chậm hơn 800 ms ghi một dòng `slow_frame` kèm thời gian từng giai đoạn (decode/detect/embedding/liveness) để truy nguyên nhân đứng hình mà không cần bật DEBUG toàn bộ. Sự kiện trong cơ sở dữ liệu **không tự xóa**: lịch sử người dùng đang xem giữ nguyên; chính sách gom/lưu trữ dài hạn (ví dụ gộp sự kiện khung hình cũ hơn 90 ngày thành lượt truy cập, sao lưu trước khi gộp) chỉ triển khai sau demo khi đã có bản sao lưu và xác nhận của chủ máy.
+
 ### Đo gián đoạn sau aa7776c
 
 Nạp lại bằng CameraOnly -Trace theo mục trên. Chạy liên tục hơn 15 phút sau khi nhìn thấy ảnh đầu tiên. Giữ web mở, chuyển giữa camera và lịch sử, ghi riêng lúc can thiệp vật lý. Chạy lệnh sau ở cửa sổ PowerShell thứ hai khi phiên vẫn đang hoạt động.

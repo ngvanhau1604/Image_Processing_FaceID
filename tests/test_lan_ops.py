@@ -172,3 +172,14 @@ def test_link_report_matches_attempts_without_exposing_request_ids(tmp_path):
     assert result["p95_gap_final_request"]["send_ms"] == .1
     assert key not in str(result)
     assert report(tmp_path, [], end+901000)["window"]["serial_attempts"] == 0
+
+
+def test_rotate_logs_only_oversized(tmp_path):
+    (tmp_path / "lan.log").write_bytes(b"x" * 100)
+    (tmp_path / "lan.log.1").write_bytes(b"old1")
+    (tmp_path / "serial.log").write_bytes(b"small")
+    ops.rotate_logs(tmp_path, limit=50)
+    assert not (tmp_path / "lan.log").exists()
+    assert (tmp_path / "lan.log.1").read_bytes() == b"x" * 100
+    assert (tmp_path / "lan.log.2").read_bytes() == b"old1"
+    assert (tmp_path / "serial.log").read_bytes() == b"small"

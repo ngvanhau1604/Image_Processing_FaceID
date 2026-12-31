@@ -29,7 +29,7 @@ const reasons = {
   block_active: "Đã cấp block 4 giây · không cộng thêm thời gian",
   cooldown: "Đang nghỉ giữa hai xung",
   single_pulse: "Nhóm vừa mở đã được phục vụ · vẫn nhận người mới",
-  awaiting_stop: "Thiếu xác nhận ngắt · kiểm tra kết nối và chế độ relay",
+  awaiting_stop: "Đang chờ thiết bị xác nhận đã ngắt",
   pulse_overrun: "Xung vượt 4 giây · ngừng thử và kiểm tra thiết bị",
   ai_unavailable: "Mô hình chưa sẵn sàng",
   invalid_jpeg: "Ảnh không hợp lệ",
@@ -194,11 +194,17 @@ function render() {
   el("connection").textContent = device.link === "live" ? "Đang nhận ảnh" :
     device.link === "slow" ? "Ảnh cập nhật chậm · Chờ ảnh mới" : "Ngoại tuyến · chưa có ảnh mới";
   el("connection").dataset.state = device.link === "live" ? "online" : device.link || "offline";
-  const relayFault = ["awaiting_stop","pulse_overrun"].includes(device.guard);
+  // awaiting_stop is the normal wait for the ESP32 stop ACK after a pulse;
+  // only a wait beyond the pulse plus 15 s (or a real overrun) is a fault.
+  const awaitingMs = device.guard === "awaiting_stop" && device.grant_time
+    ? Date.now() - device.grant_time - 4000 : 0;
+  const relayFault = device.guard === "pulse_overrun" || awaitingMs > 15000;
+  const awaitingStop = device.guard === "awaiting_stop" && !relayFault;
   const calibFault = !device.simulated && device.calibration_state === "stale";
   setDoorStatus(relayFault ? "offline" : calibFault || device.link === "slow" ? "slow" : el("connection").dataset.state,
     relayFault ? "Cửa cần kiểm tra — chưa mở thêm" : calibFault ? "Cửa cần kiểm tra khuôn mặt mẫu" : device.link === "live" ? "Camera đang hoạt động" : device.link === "slow" ? "Camera đang chậm" : "Camera mất kết nối");
   el("doorStateText").textContent = relayFault ? "Khóa: cần kiểm tra, chưa mở thêm." :
+    awaitingStop ? "Khóa: đang chờ cửa đóng hẳn." :
     device.guard === "pulse_active" || device.guard === "block_active" ? "Khóa: đang mở trong chu kỳ 4 giây." :
     device.guard === "cooldown" ? "Khóa: đang đóng, nghỉ " + Math.ceil((device.rest_ms||0)/1000) + " giây." :
     device.manual_pending ? "Khóa: đã nhận yêu cầu mở thử 4 giây." : "Khóa: đang đóng.";
@@ -504,7 +510,10 @@ function visit(result, age) {
     countdown();
   } else if (wasWaiting) {
     banner("Lượt đã gián đoạn · Vui lòng thử lại");
-  } else if (now >= heldUntil) {
+  } else if (now >= heldUntil ||
+      (!permitted && result.faces.some(f => f.reason === "unknown" || f.reason === "permission_denied"))) {
+    // A contradictory face in the live frame overrides the held grant
+    // banner so the text never disagrees with the label on the image.
     if (result.reason === "permission_denied") {
       heldUntil = now + 2400;
       banner(names(result.faces.map(f => f.person)) + (isSimple() ? " chưa được vào cửa" : " · Không có quyền"), "deny");

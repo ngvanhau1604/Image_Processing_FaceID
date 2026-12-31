@@ -17,12 +17,15 @@ jobs:
       - name: Check Windows PowerShell script syntax
         shell: powershell
         run: |
-          $tokens = $null
-          $errors = $null
-          [System.Management.Automation.Language.Parser]::ParseFile(
-              (Resolve-Path "scripts/run_integrated_lan.ps1").Path,
-              [ref]$tokens, [ref]$errors) | Out-Null
-          if ($errors) { $errors | Format-List; exit 1 }
+          $failed = $false
+          foreach ($script in Get-ChildItem "scripts/*.ps1") {
+            $tokens = $null
+            $errors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile(
+                $script.FullName, [ref]$tokens, [ref]$errors) | Out-Null
+            if ($errors) { Write-Host $script.Name; $errors | Format-List; $failed = $true }
+          }
+          if ($failed) { exit 1 }
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"

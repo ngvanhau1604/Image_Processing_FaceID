@@ -1,8 +1,10 @@
 import fs from "node:fs";
+import path from "node:path";
 import vm from "node:vm";
-const root = process.argv[2] || new URL("..", import.meta.url).pathname.replace(/\/$/, "");
-const html = fs.readFileSync(root + "/smartdoor/web/index.html", "utf8");
-const js = fs.readFileSync(root + "/smartdoor/web/app.js", "utf8");
+import { fileURLToPath } from "node:url";
+const root = process.argv[2] || path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+const html = fs.readFileSync(path.join(root, "smartdoor", "web", "index.html"), "utf8");
+const js = fs.readFileSync(path.join(root, "smartdoor", "web", "app.js"), "utf8");
 class Option{constructor(t,v){this.text=t;this.value=String(v);}}
 class El {
   constructor(tag="div"){this.tagName=tag.toUpperCase();this.children=[];this.dataset={};this.hidden=false;this.value="";this.textContent="";this.className="";this.disabled=false;this.checked=false;this.cells=[];this.attrs={};

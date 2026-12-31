@@ -228,6 +228,22 @@ def run(root, host, network, owner, token):
             time.sleep(.35)
 
 
+def rotate_logs(root, limit=10_000_000, keep=3):
+    """Rotate oversized session logs at startup; never touch the database."""
+    for name in ("lan.log", "serial.log"):
+        path = root / name
+        try:
+            if not path.is_file() or path.stat().st_size <= limit:
+                continue
+            for index in range(keep - 1, 0, -1):
+                older = root / f"{name}.{index}"
+                if older.exists():
+                    older.replace(root / f"{name}.{index + 1}")
+            path.replace(root / f"{name}.1")
+        except OSError:
+            continue
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("mode", choices=["run", "network", "check"])
@@ -255,6 +271,7 @@ def main():
         if not re.fullmatch("[a-f0-9]{32}", args.token or ""):
             parser.error("Invalid session ID")
         owner = psutil.Process(args.owner)
+        rotate_logs(root)
         with (root/"lan.log").open("a", encoding="utf8", buffering=1) as log:
             sys.stdout = sys.stderr = log
             try:
