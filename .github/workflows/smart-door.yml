@@ -36,6 +36,10 @@ jobs:
       - run: python -m ruff check .
       - run: node --check smartdoor/web/app.js
       - run: ./scripts/start_demo.ps1 -Mode Check
+      - name: Encoding regression without PYTHONUTF8
+        env:
+          PYTHONUTF8: "0"
+        run: python -m pytest -q tests/test_encoding.py tests/test_backup_db.py tests/test_slow_log.py
       - run: python -m pytest -q --run-door-browser
   esp32s3:
     runs-on: ubuntu-latest

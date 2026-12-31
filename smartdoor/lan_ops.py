@@ -60,7 +60,7 @@ def header_path(root):
 def configured(root, host):
     header = header_path(root).read_text(encoding="utf8")
     for field, value in {"BASE_URL": f"https://{host}:8443", "NTP_HOST": host,
-                         "TRUST_CA": (root/"tls"/"ca.pem").read_text()}.items():
+                         "TRUST_CA": (root/"tls"/"ca.pem").read_text(encoding="utf-8")}.items():
         if f'constexpr char {field}[] = {json.dumps(value)};' not in header:
             raise ValueError(f"{field} mismatch. Stop and use Network, then upload CameraOnly.")
 
@@ -78,7 +78,7 @@ def rotate_network(root, host, wifi=None):
         stage = Path(temp)
         make_tls(stage, host)
         values = dict(BASE_URL=f"https://{host}:8443", NTP_HOST=host,
-                      TRUST_CA=(stage/"tls"/"ca.pem").read_text())
+                      TRUST_CA=(stage/"tls"/"ca.pem").read_text(encoding="utf-8"))
         if wifi:
             values.update(WIFI_NAME=wifi[0], WIFI_PASS=wifi[1])
         for name, val in values.items():

@@ -27,26 +27,26 @@ def test_simple_and_full_views_and_plain_history():
     assert 'data-category="failed"' in INDEX and 'data-category="success"' in INDEX
     assert 'id="opensSummary"' in INDEX
     assert "turnText" in APP and "Chi tiết kỹ thuật" in APP
-    assert "body.simple" in pathlib.Path("smartdoor/web/style.css").read_text()
+    assert "body.simple" in pathlib.Path("smartdoor/web/style.css").read_text(encoding="utf-8")
 
 def test_simple_view_hides_device_management_and_shows_status_dot():
     assert 'id="doorStatus"' in INDEX
-    css = pathlib.Path("smartdoor/web/style.css").read_text()
+    css = pathlib.Path("smartdoor/web/style.css").read_text(encoding="utf-8")
     assert "body.simple .bar" in css and "min-height:48px" in css
     assert "setDoorStatus" in APP and "Camera đang hoạt động" in APP
 
 def test_simple_history_opens_are_cards_not_confusing_line():
     assert 'id="opensCards"' in INDEX and "opensCards" in APP
-    css = pathlib.Path("smartdoor/web/style.css").read_text()
+    css = pathlib.Path("smartdoor/web/style.css").read_text(encoding="utf-8")
     assert "body.simple #opensSummary{display:none}" in css
 
 def test_history_excludes_no_face_and_has_empty_state():
-    access = pathlib.Path("smartdoor/access.py").read_text()
+    access = pathlib.Path("smartdoor/access.py").read_text(encoding="utf-8")
     assert access.count("no_face','duplicate_frame") >= 2
     assert "Chưa có lượt nào trong mục này" in APP
 
 def test_simple_view_shows_decisions_not_technical_counts():
-    css = pathlib.Path("smartdoor/web/style.css").read_text()
+    css = pathlib.Path("smartdoor/web/style.css").read_text(encoding="utf-8")
     for hidden in ["#codeLabel", "#thConsent", "#enrollHelp", "#sessionTitle", "#historyHelp", "#thDecision"]:
         assert hidden in css
     assert '"Đủ"' in APP and '"Cần bổ sung"' in APP and '"Chưa có"' in APP
@@ -67,6 +67,6 @@ def test_web_runtime_login_simple_demo_history():
         import pytest
         pytest.skip("node not available")
     result = subprocess.run([node, str(ROOT / "tests/web_runtime_harness.mjs"), str(ROOT)],
-                            capture_output=True, text=True, timeout=60)
+                            capture_output=True, text=True, encoding="utf-8", timeout=60)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "HARNESS PASS" in result.stdout

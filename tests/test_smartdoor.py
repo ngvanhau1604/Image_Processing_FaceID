@@ -287,7 +287,7 @@ def test_hardware_requires_calibration_and_tls(lab, tmp_path):
     assert a[1] == b[1] == "calibration_required"
     manifest = tmp_path / "labels.csv"
     manifest.write_text(
-        f"request,expected_code,session\n{a[2].request},A,visit2\n{b[2].request},UNKNOWN,visit2\n"
+        f"request,expected_code,session\n{a[2].request},A,visit2\n{b[2].request},UNKNOWN,visit2\n", encoding="utf-8"
     )
     with pytest.raises(ValueError, match="hai phiên"):
         calibrate(lab.store, lab.device, manifest, True)
@@ -322,7 +322,7 @@ def test_hardware_provision_and_private_data(lab, tmp_path, monkeypatch):
     folder = prepare_firmware(
         lab.store, profile, "https://127.0.0.1:8443", "fixture", "private-wifi", "127.0.0.1"
     )
-    assert "RELAY_PIN = -1" in (folder / "private_config.h").read_text()
+    assert "RELAY_PIN = -1" in (folder / "private_config.h").read_text(encoding="utf-8")
     monkeypatch.setenv("SMARTDOOR_HOME", str(Path(__file__).resolve().parent / "private"))
     with pytest.raises(ValueError):
         data_directory()
@@ -1050,7 +1050,7 @@ def test_recover_calibration_alone_reuses_previous_threshold(lab, tmp_path):
     manifest.write_text(
         "request,expected_code,session\n"
         f"{a[2].request},A,visit1\n{b[2].request},UNKNOWN,visit1\n"
-        f"{c[2].request},A,visit2\n{d[2].request},UNKNOWN,visit2\n"
+        f"{c[2].request},A,visit2\n{d[2].request},UNKNOWN,visit2\n", encoding="utf-8"
     )
     first = calibrate(lab.store, lab.device, manifest, True)
     # Simulate re-enrollment under an old backend: gallery changes, calibration stale.
@@ -1062,7 +1062,7 @@ def test_recover_calibration_alone_reuses_previous_threshold(lab, tmp_path):
     assert e[1] == f[1] == "calibration_required"
     recovery = tmp_path / "labels-owner.csv"
     recovery.write_text(
-        f"request,expected_code,session\n{e[2].request},A,alone1\n{f[2].request},A,alone2\n"
+        f"request,expected_code,session\n{e[2].request},A,alone1\n{f[2].request},A,alone2\n", encoding="utf-8"
     )
     with pytest.raises(ValueError):
         calibrate(lab.store, lab.device, recovery, True)

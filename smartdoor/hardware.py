@@ -148,7 +148,7 @@ def prepare_firmware(store, profile, url, ssid, password, ntp, relay_enabled=Fal
         or endpoint.username
     ):
         raise ValueError("Cần HTTPS origin của máy chủ")
-    cert = (store.folder / "tls" / "ca.pem").read_text()
+    cert = (store.folder / "tls" / "ca.pem").read_text(encoding="utf-8")
     with store.transaction(False) as db:
         row = db.execute("SELECT secret FROM devices WHERE id='door-kit' AND simulated=0").fetchone()
     if not row:

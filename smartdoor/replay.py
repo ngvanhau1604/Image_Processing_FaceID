@@ -248,7 +248,7 @@ def main():
         dataset_sha256=digest.hexdigest(),
         opencv=cv2.__version__,
         commit=subprocess.check_output(
-            ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True
+            ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True, encoding="utf-8"
         ).strip(),
         min_face=args.min_face,
         alignment=args.alignment,

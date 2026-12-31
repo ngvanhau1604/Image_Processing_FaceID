@@ -55,9 +55,20 @@ if ((Test-Path -LiteralPath $record) -and $Mode -ne "Check") {
     $old = Get-Content -LiteralPath $record -Raw | ConvertFrom-Json
     $process = Get-Process -Id ([int]$old.process) -ErrorAction SilentlyContinue
     if ($process -and $process.StartTime.ToFileTimeUtc().ToString() -eq $old.started -and $Mode -ne "Stop") {
-        Write-Host "Smart Door running on $($old.address). Stop before flashing or changing network."
-        & $python -m smartdoor.lan_ops check $old.address $old.prefix
-        return
+        $readyFile = Join-Path $data "$($old.token).ready"
+        if (Test-Path -LiteralPath $readyFile) {
+            Write-Host "Smart Door running on $($old.address). Stop before flashing or changing network."
+            & $python -m smartdoor.lan_ops check $old.address $old.prefix
+            if ($LASTEXITCODE -eq 0) { return }
+            throw "Existing Smart Door session is not healthy. Run Stop, then retry."
+        }
+        # A previous session may still be cleaning up after an abrupt stop.
+        # Never report success while it is dying: wait for it to exit, then
+        # restore its rules below and start a fresh session.
+        Write-Host "Previous Smart Door session is cleaning up; waiting up to 30 seconds."
+        if (-not $process.WaitForExit(30000)) {
+            throw "Previous Smart Door session did not finish cleanup. Check lan.log and retry."
+        }
     }
     Stop-DoorSession $old
 }
@@ -137,7 +148,7 @@ try {
         }
         Start-Sleep -Milliseconds 300
     }
-    Write-Host "HTTPS and LAN time verified. https://$($Address):8443/   Ctrl+C to stop."
+    Write-Host "Startup stage: backend ready."; Write-Host "HTTPS and LAN time verified. https://$($Address):8443/   Ctrl+C to stop."
     if ($upload) {
         & (Join-Path $PSScriptRoot "run_integrated_lan.ps1") -Address $Address -Port $Port -ArduinoCli $ArduinoCli -UploadOnly -RelayBench:($Mode -eq "RelayBench")
         Start-Sleep -Seconds 2

@@ -372,7 +372,7 @@ def main():
             calibration=calibration,
             conditions=sorted({r["condition"].strip() for r in rows}),
             sessions=sorted(sessions),
-            git_commit=subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
+            git_commit=subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True, encoding="utf-8").strip(),
         )
     print(json.dumps(report, ensure_ascii=False, indent=2))
 

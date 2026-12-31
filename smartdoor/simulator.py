@@ -124,7 +124,7 @@ def main():
         target.scheme != "http" or target.hostname not in ("localhost", "127.0.0.1", "::1")
     ):
         parser.error("HTTPS required outside loopback")
-    config = json.loads((data_directory() / "simulator.json").read_text())
+    config = json.loads((data_directory() / "simulator.json").read_text(encoding="utf-8"))
     if args.esp:
         from .storage import Store
         store = Store(data_directory())

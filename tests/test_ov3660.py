@@ -54,12 +54,12 @@ def test_capture_resume_and_replay(tmp_path, monkeypatch, request):
         collect("E1", "authorized", "P1", "enroll")
         root = tmp_path / "captures"
         manifest = root / "E1" / "frames.jsonl"
-        frame = json.loads(manifest.read_text())
+        frame = json.loads(manifest.read_text(encoding="utf-8"))
         assert (manifest.parent / frame["file"]).read_bytes() == payload[0]
         payload[0] = b"corrupt"
         with pytest.raises(SystemExit):
             collect("E1", "authorized", "P1", "enroll")
-        assert len(manifest.read_text().splitlines()) == 1
+        assert len(manifest.read_text(encoding="utf-8").splitlines()) == 1
         for x in (-8, -6):
             payload[0] = drawing(0, x)
             collect("T1", "authorized", "P1", "test")

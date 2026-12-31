@@ -39,7 +39,7 @@ def test_three_access_attempts_in_browser(tmp_path, request):
                 time.sleep(0.02)
             app.state.vision = Vision(data_directory() / "models")
             url = f"http://127.0.0.1:{listener.getsockname()[1]}"
-            client = Simulator(url, json.loads((tmp_path / "simulator.json").read_text()))
+            client = Simulator(url, json.loads((tmp_path / "simulator.json").read_text(encoding="utf-8")))
             empty = cv2.imencode(".jpg", np.full((320, 320, 3), 140, np.uint8))[1].tobytes()
 
             def scan(frame):
