@@ -47,14 +47,14 @@ if ($RelayBench) {
     if ($pins -contains 21 -or -not $header.Contains($expected)) {
         throw "GPIO21 bench mode requires the verified Hau camera pin map."
     }
-    $confirmation = Read-Host "Disconnect relay wiring and LY-03 power before flashing. Type BENCH to confirm"
+    $confirmation = Read-Host "Disconnect relay wiring, LY-03 power and buck 5V output from ESP32 (never USB + buck together) before flashing. Type BENCH to confirm"
     if ($confirmation -cne "BENCH") { throw "Bench upload cancelled." }
     $header = [regex]::Replace($header, $relayPinPattern, 'constexpr int RELAY_PIN = 21;')
     $header = [regex]::Replace($header, $relayPolarityPattern, 'constexpr bool RELAY_ACTIVE_HIGH = true;')
     $mode = "GPIO21 active-HIGH bench (relay and lock unplugged during flash)"
 } else {
     if ($header -notmatch '(?m)^constexpr int RELAY_PIN = -1;\r?$') {
-        $confirmation = Read-Host "Disconnect relay wiring and LY-03 power before returning to camera-only. Type CAMERA to confirm"
+        $confirmation = Read-Host "Disconnect relay wiring, LY-03 power and buck 5V output from ESP32 (never USB + buck together) before returning to camera-only. Type CAMERA to confirm"
         if ($confirmation -cne "CAMERA") { throw "Camera-only upload cancelled." }
     }
     $header = [regex]::Replace($header, $relayPinPattern, 'constexpr int RELAY_PIN = -1;')

@@ -73,6 +73,8 @@ Kiểm chứng sau Install: `Get-ScheduledTask SmartDoorRun` phải có trigger 
 .\scripts\door.ps1 -Mode Network
 ~~~
 
+Phần cứng đã lắp (HW-803/F1A/buck/còi/LY-03) nghiệm thu theo [checklist lạnh → không tải → LY-03 có giám sát](HARDWARE_ACCEPTANCE.md) trước khi nối khóa thật.
+
 ## Nghe và kiểm tra
 
 ~~~powershell
@@ -89,7 +91,7 @@ Nếu không có .venv tại repo, nạp hàm bằng lệnh «. .\scripts\door_r
 | Người mới, chưa biết mã âm | Một nốt êm báo xử lý. Hai nốt đi xuống nhẹ nhắc chỉnh tư thế, tối đa mỗi 4 giây. Hai nốt trầm đi xuống báo từ chối một lần. Hỏi người nghe họ sẽ làm gì tiếp theo. |
 | A đã có quyền | Đủ hai ảnh xác nhận tạo một lần xác thực. Ba nốt lên chỉ sau kích GPIO. Hai nốt cao gấp trước khi ngắt. A đứng yên qua 3 chu kỳ trên tải giả. Mỗi lần xác thực lại khi nghỉ phải có âm nhận lượt, đếm tăng dần từ giây còn lại (tối đa 5), sau đó mở lại. Thử thêm A quay lại khi còn 3 giây rồi rời khung sau âm nhận lượt. |
 | B được xác thực khi nghỉ | Hai nốt lên báo nhận lượt. Thử vào từ 5 giây và từ 3 giây. Kiểm tra lần lượt tick5 đến tick1 hoặc tick3 đến tick1, năm nốt ngắn đều nhịp và giai điệu mở khóa ngay sau giây 1, không khựng ở nốt cuối. Mất dấu B, đổi tư thế, ảnh trống vẫn giữ lượt. |
-| Gián đoạn | Thử riêng thu hồi quyền, khởi động lại, ngắt mạng và tắt backend. Không mở bằng lịch cũ. Mất liên lạc kéo dài báo ba nốt thấp. Xung đã kích vẫn phải tự ngắt. |
+| Gián đoạn | Thử riêng thu hồi quyền, khởi động lại, ngắt mạng và tắt backend. Không mở bằng lịch cũ. Mất liên lạc không bíp còi, chỉ web báo ngoại tuyến. Xung đã kích vẫn phải tự ngắt. |
 | Kiểm tra web và tốc độ | Chạy 15 phút liên tục, đánh dấu mọi lần dừng. Sau 3,5 giây ảnh cũ phải mờ và có nhãn. Sau 10 giây mất liên lạc báo ngoại tuyến. Kiểm tra tự phục hồi. |
 | Thử nhiều người | Ít nhất 5 người, 10 lượt độc lập mỗi người. Thử thêm người lạ, người bị thu hồi và nhiều mặt. Tách nghiêng đầu khỏi quay sang bên ở 15° và 30°. Chấm theo lượt, không theo ảnh. |
 

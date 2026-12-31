@@ -33,7 +33,7 @@ Dùng phiên mới với nhiều lượt cho từng điều kiện và cùng ti�
 | Tối thiểu 5 người, sáng tốt/yếu, thay đổi góc | Ít nhất 90% lượt hợp lệ cấp đúng người | Chờ đo |
 | Người lạ, đã thu hồi, nhóm không có ai đủ quyền | 0 lần kích mở trong các lượt không hợp lệ | Chờ đo |
 | Từ ảnh đầu của lượt tới lúc chốt mở | p95 ≤ 5000 ms | Chờ đo |
-| Khóa LY-03 | Xung khoảng 2 s, từng lần dưới 5 s theo mô tả nhà bán | Chờ đo |
+| Khóa LY-03 | Xung 4 s, nghỉ ≥ 6 s, từng lần dưới 5 s; dòng/nhiệt trong định mức biến thể ([checklist phần cứng](HARDWARE_ACCEPTANCE.md)) | Chờ đo |
 | Mất mạng, tắt backend, reset bo, mất ACK | Không phát sinh xung ngoài ý muốn | Chờ đo |
 | Tối thiểu 30 chu trình mở/ngắt | Ghi số xung, thời gian, số lỗi và quan sát chốt | Chờ đo |
 | Ảnh in và video phát lại | Báo cáo số lần nhận/từ chối riêng theo từng loại | Chờ đo |

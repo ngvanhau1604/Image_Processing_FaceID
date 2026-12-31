@@ -6,7 +6,7 @@
 
 Người dùng nhìn vào camera để yêu cầu mở cửa. Laptop xác định người trong ảnh rồi kiểm tra quyền tại **đúng thiết bị**. Quản trị viên dùng web để đăng ký mẫu khi có sự đồng ý, cấp hoặc thu hồi quyền, xem camera, mở thử và tra cứu từng lượt truy cập.
 
-Đây là mô hình trình diễn trên bàn. Hệ thống chưa có kiểm tra người sống hay cảm biến vị trí chốt. Không dùng để bảo vệ cửa thật.
+Đây là mô hình trình diễn trên bàn. Kiểm tra người sống (liveness) mặc định chỉ quan sát, chưa chặn mở khóa; hệ thống không có cảm biến vị trí chốt. Không dùng để bảo vệ cửa thật.
 
 **Đang dùng bản cũ?** Xem [cập nhật, đổi Wi-Fi và kiểm tra trước khi demo](docs/DEMO.md) và [cách thu số liệu theo từng lượt](docs/SMART_DOOR_EVALUATION.md). Giữ nguyên CSDL cũ. Cần nạp lại nếu muốn dùng các thay đổi bên ESP32.
 

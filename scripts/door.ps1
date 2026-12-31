@@ -123,7 +123,7 @@ if ($Port -and ($Port -notmatch '^COM[0-9]+$' -or $Port -notin $ports)) { throw 
 if (-not $Port -and ($upload -or ($usb.Count -gt 1 -and -not $NoMonitor))) { throw "Select the ESP32 with -Port COMxx." }
 if ($upload) {
     if ($Mode -eq "RelayBench") { Write-Warning "GPIO bench: 4 s ON, minimum 6 s OFF. Keep lock power disconnected." }
-    $answer = Read-Host "Confirm ESP32 on $Port, relay wiring and lock power disconnected. Type $Port"
+    $answer = Read-Host "Confirm ESP32 on $Port, relay wiring and lock power disconnected, and buck 5V output disconnected from ESP32 (never USB + buck together). Type $Port"
     if ($answer -ine $Port) { throw "Upload cancelled." }
 }
 $token = [guid]::NewGuid().ToString("N")
