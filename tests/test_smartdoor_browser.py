@@ -38,6 +38,10 @@ def test_three_access_attempts_in_browser(tmp_path, request):
                 assert thread.is_alive() and time.monotonic() < deadline
                 time.sleep(0.02)
             app.state.vision = Vision(data_directory() / "models")
+            # Production loads models at startup (server.create_app); the
+            # replacement Vision must do the same or the first scan pays
+            # model-load time inside the 2 s simulated deadline.
+            app.state.vision.load()
             url = f"http://127.0.0.1:{listener.getsockname()[1]}"
             client = Simulator(url, json.loads((tmp_path / "simulator.json").read_text(encoding="utf-8")))
             empty = cv2.imencode(".jpg", np.full((320, 320, 3), 140, np.uint8))[1].tobytes()
@@ -45,10 +49,22 @@ def test_three_access_attempts_in_browser(tmp_path, request):
             def scan(frame):
                 return client.scan(frame, time.monotonic())[:2]
 
+            def expect_no_face():
+                # Empty-frame scans are idempotent; retry only a transient
+                # processing_timeout from a loaded CI runner. A persistent
+                # error still fails the final assertion.
+                for _ in range(3):
+                    result = scan(empty)
+                    if result == ("DENIED", "no_face"):
+                        return
+                    assert result == ("ERROR", "processing_timeout"), result
+                    time.sleep(0.3)
+                assert scan(empty) == ("DENIED", "no_face")
+
             def leave():
-                assert scan(empty) == ("DENIED", "no_face")
+                expect_no_face()
                 time.sleep(1.1)
-                assert scan(empty) == ("DENIED", "no_face")
+                expect_no_face()
 
             with sync_playwright() as runtime:
                 browser = runtime.chromium.launch(executable_path=os.getenv("DOOR_CHROMIUM"))

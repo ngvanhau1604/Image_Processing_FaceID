@@ -1,4 +1,5 @@
 import pathlib
+import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -10,7 +11,10 @@ ACCESS = (ROOT / "smartdoor/access.py").read_text(encoding="utf-8")
 def test_live_panel_has_dedicated_liveness_line():
     assert 'id="liveLiveness"' in INDEX
     assert 'livenessText(result.liveness_status, result.liveness_score, result.liveness_mode)' in APP
-    assert "app.js?v=20270101-2" in INDEX  # bust cached script
+    # Cache-busting versions must exist and agree between CSS and JS;
+    # pinning one literal version breaks on every legitimate bump.
+    versions = re.findall(r"(?:style\.css|app\.js)\?v=([0-9A-Za-z-]+)", INDEX)
+    assert len(versions) == 2 and versions[0] == versions[1]
 
 
 def test_history_face_cell_shows_liveness():
