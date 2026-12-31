@@ -185,7 +185,8 @@ def backend(root, host, port=8443):
     tls = root/"tls"
     server = uvicorn.Server(uvicorn.Config(
         "smartdoor.server:app", host=host, port=port, proxy_headers=False,
-        ssl_certfile=str(tls/"server.pem"), ssl_keyfile=str(tls/"server.key"), access_log=False
+        ssl_certfile=str(tls/"server.pem"), ssl_keyfile=str(tls/"server.key"), access_log=False,
+        log_level="warning"
     ))
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()

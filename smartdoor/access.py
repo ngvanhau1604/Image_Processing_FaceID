@@ -143,9 +143,10 @@ async def bounded_body(request: Request):
         reason = "client_disconnect" if isinstance(exc, ClientDisconnect) else "body_timeout"
         counts = request.app.state.transport
         counts[reason] += 1
-        log.warning("%s count=%d path=%s received=%d elapsed_ms=%.1f request=%s",
-                    reason, counts[reason], request.url.path, len(data), 1000*(monotonic()-start),
-                    stats.get("request", "-"))
+        if counts[reason] == 1 or counts[reason] % 100 == 0:
+            log.warning("%s count=%d path=%s received=%d elapsed_ms=%.1f request=%s",
+                        reason, counts[reason], request.url.path, len(data), 1000*(monotonic()-start),
+                        stats.get("request", "-"))
         raise HTTPException(499 if isinstance(exc, ClientDisconnect) else 408, reason,
                             headers={"Connection": "close"}) from None
     finally:

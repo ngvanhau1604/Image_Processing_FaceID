@@ -25,9 +25,10 @@ class _DisconnectFilter(logging.Filter):
 def create_app(folder=None):
     @asynccontextmanager
     async def lifespan(app):
-        asyncio_log = logging.getLogger("asyncio")
-        if not any(isinstance(f, _DisconnectFilter) for f in asyncio_log.filters):
-            asyncio_log.addFilter(_DisconnectFilter())
+        for name in ("asyncio", "uvicorn.error"):
+            logger = logging.getLogger(name)
+            if not any(isinstance(f, _DisconnectFilter) for f in logger.filters):
+                logger.addFilter(_DisconnectFilter())
         app.state.store = Store(folder or data_directory())
         app.state.started_at = now_ms()
         with app.state.store.transaction() as db:
