@@ -4,6 +4,7 @@ from starlette.requests import ClientDisconnect
 import json
 import logging
 from collections import defaultdict
+from threading import Lock
 from time import monotonic
 from hashlib import sha256
 import sqlite3
@@ -711,10 +712,10 @@ def health(request: Request, actor=Depends(current_admin)):
 INTERMEDIATE_REASONS = {"confirm_face","pulse_active","awaiting_stop","cooldown","block_active","single_pulse","wait_until_clear","authorized_wait","duplicate_frame","context_changed","sample_collected","duplicate_sample","no_face"}
 def _norm(text):
     return "".join(c for c in unicodedata.normalize("NFD", text or "") if unicodedata.category(c) != "Mn").replace("đ","d").replace("Đ","D").lower()
-def _visit_event_rows(db, device=None, since=None, until=None):
+def _visit_event_rows(db, device=None, since=None, until=None, after_id=None):
     clauses=["e.reason NOT IN ('no_face','duplicate_frame','sample_collected','duplicate_sample','context_changed')"]
     args=[]
-    for pred,val in (("e.device=?",device),("e.time>=?",since),("e.time<?",until)):
+    for pred,val in (("e.device=?",device),("e.time>=?",since),("e.time<?",until),("e.id>?",after_id)):
         if val is not None:
             clauses.append(pred)
             args.append(val)
@@ -791,25 +792,102 @@ def _group_visits(rows, person=None):
         visits=[v for v in visits if any(p['id']==person for p in v['people'])]
     return visits
 
+def _history_visits(state, store, device, since, until, person):
+    """Return (event_row_count, visits), caching only the unbounded device poll.
+
+    The demo history poll repeatedly fetched every filtered event and face
+    (about 18k rows) even though events are append-only.  Keep those rows for
+    one device and fetch only ids after the cached tail; grouping still runs
+    through the exact legacy _group_visits path, so totals, search, sorting,
+    pagination, person drill-down and tailgating semantics do not change.
+
+    Two kinds of old-row mutation are handled explicitly:
+    * ACK updates execution/pulse_ms/stopped_at on an existing grant, so
+      grant execution fields are refreshed on every cached poll.
+    * Admin rename/delete changes people (delete also nulls event people);
+      the people snapshot plus audit head therefore force a full rebuild.
+    Time-window queries bypass the cache and keep their legacy semantics.
+    """
+    if device is None or since is not None or until is not None:
+        with store.transaction(False) as db:
+            rows = _visit_event_rows(db, device, since, until)
+        return len(rows), _group_visits(rows, person)
+
+    lock = getattr(state, "history_cache_lock", None)
+    if lock is None:
+        lock = state.history_cache_lock = Lock()
+    with lock:
+        with store.transaction(False) as db:
+            people = tuple(
+                (r["id"], r["name"], r["code"])
+                for r in db.execute("SELECT id,name,code FROM people ORDER BY id")
+            )
+            audit_head = db.execute(
+                "SELECT COALESCE(MAX(id),0) FROM audit"
+            ).fetchone()[0]
+            cache = getattr(state, "history_cache", None)
+            # Cursor is the newest scanned event id, including reasons the
+            # history query filters out; otherwise a long no_face tail would
+            # be rescanned on every poll.
+            scanned_id = db.execute(
+                "SELECT COALESCE(MAX(id),0) FROM events WHERE device=?", (device,)
+            ).fetchone()[0]
+            if (
+                not cache
+                or cache["device"] != device
+                or cache["people"] != people
+                or cache["audit_head"] != audit_head
+            ):
+                rows = _visit_event_rows(db, device)
+                cache = {
+                    "device": device,
+                    "people": people,
+                    "audit_head": audit_head,
+                    "rows": rows,
+                    "by_id": {r["id"]: r for r in rows},
+                    "last_id": scanned_id,
+                }
+                state.history_cache = cache
+            else:
+                fresh = _visit_event_rows(db, device, after_id=cache["last_id"])
+                for row in fresh:
+                    cache["rows"].append(row)
+                    cache["by_id"][row["id"]] = row
+                cache["last_id"] = scanned_id
+                # ACK is the only in-app update to an existing event row.
+                for grant in db.execute(
+                    "SELECT id,execution,pulse_ms,stopped_at FROM events "
+                    "WHERE device=? AND decision='GRANTED'",
+                    (device,),
+                ):
+                    cached = cache["by_id"].get(grant["id"])
+                    if cached is not None:
+                        cached["execution"] = grant["execution"]
+                        cached["pulse_ms"] = grant["pulse_ms"]
+                        cached["stopped_at"] = grant["stopped_at"]
+            rows = cache["rows"]
+        # Group while holding the cache lock: a concurrent poll must not
+        # append rows or refresh ACK fields underneath this grouping pass.
+        # The verify writer uses a different lock and WAL, so it is not held.
+        return len(rows), _group_visits(rows, person)
+
+
 @router.get("/access/visits")
 def visits(request: Request, actor=Depends(current_admin), device: str|None=None, category: str="all", q: str|None=None, sort: str="time_desc", offset: int=Query(0,ge=0), limit: int=Query(25,ge=1,le=100), since: int|None=None, until: int|None=None, person: int|None=None):
     if category not in ("all","failed","success"):
         raise HTTPException(422,"Danh mục lịch sử không hợp lệ")
     if sort not in ("time_desc","time_asc","name","result"):
         raise HTTPException(422,"Cách sắp xếp lịch sử không hợp lệ")
-    # Hold the read transaction only while fetching rows; grouping,
-    # filtering, counting and paging run after it closes so a history
-    # poll cannot block the verify writer.
+    # _history_visits holds its read transaction only while fetching;
+    # grouping/filtering/counting/paging cannot block the verify writer.
     history_started=monotonic()
-    with request.app.state.store.transaction(False) as db:
-        event_rows=_visit_event_rows(db,device,since,until)
-    fetch_ms=round(1000*(monotonic()-history_started),1)
-    allv=_group_visits(event_rows,person)
+    event_row_count, allv=_history_visits(
+        request.app.state, request.app.state.store, device, since, until, person)
     history_ms=round(1000*(monotonic()-history_started),1)
     if history_ms > 500:
         rate_limited_warning(request.app.state, "slow_history",
-                             "slow_history rows=%d visits=%d fetch_ms=%.1f total_ms=%.1f",
-                             len(event_rows), len(allv), fetch_ms, history_ms)
+                             "slow_history rows=%d visits=%d total_ms=%.1f",
+                             event_row_count, len(allv), history_ms)
     if q:
         nq=' '.join(_norm(q.strip()).split())
         aliases={'nguoi la':'unknown','stranger':'unknown','unknown':'unknown','chua co quyen':'permission','permission':'permission','loi ky thuat':'technical','technical':'technical','mo thu':'manual','manual':'manual','thanh cong':'success'}
@@ -843,7 +921,7 @@ def visits(request: Request, actor=Depends(current_admin), device: str|None=None
         rows.sort(key=lambda v:(_norm(v['people'][0]['name']) if v['people'] else 'zzz',-v['id']))
     else:
         rows.sort(key=lambda v:(v['outcome']!='success',-v['id']))
-    return {"rows":rows[offset:offset+limit],"total":len(rows),"counts":counts,"opens_by_person":sorted(opens.values(),key=lambda o:-o['count']),"manual_opens":manual_opens,"offset":offset,"limit":limit,"since":since,"until":until,"event_rows":len(event_rows),"history_ms":history_ms}
+    return {"rows":rows[offset:offset+limit],"total":len(rows),"counts":counts,"opens_by_person":sorted(opens.values(),key=lambda o:-o['count']),"manual_opens":manual_opens,"offset":offset,"limit":limit,"since":since,"until":until,"event_rows":event_row_count,"history_ms":history_ms}
 
 @router.get("/access/events")
 def events(
