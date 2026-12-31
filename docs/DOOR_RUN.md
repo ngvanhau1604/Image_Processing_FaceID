@@ -46,6 +46,27 @@ Có thể thêm -Trace để ghi chi tiết ở backend mới, -NoMonitor nếu 
 
 Stop thay cho Ctrl+C. Tiến trình nền kiểm tra PowerShell chủ còn chạy và nhận cờ dừng. Khi đóng cửa sổ đột ngột, nó tự dọn dịch vụ do mình tạo, hai luật riêng theo mã phiên và khởi động lại W32Time nếu đã tạm dừng. Nếu cả tiến trình bị dừng cưỡng bức, chạy Stop để xử lý bản ghi còn lại. Dịch vụ HTTPS hay NTP được tái sử dụng vẫn do chủ cũ quản lý. Nếu UDP 123 bị chiếm mà không trả lời hợp lệ, kiểm tra Get-NetUDPEndpoint -LocalPort 123. Không tự kết thúc tiến trình lạ.
 
+## Tự khởi động và vòng đời backend (SmartDoorRun)
+
+Backend chạy dưới Scheduled Task `SmartDoorRun` gọi `door.ps1 -Mode Run -NoMonitor`. Task tạo tay ngoài repo sẽ giữ mặc định Windows rất dễ chết âm thầm: không trigger nên reboot/đăng nhập lại không tự chạy, `RestartCount=0` nên crash một lần là dừng hẳn, `ExecutionTimeLimit=PT72H` nên Windows tự giết backend sau 3 ngày, và `DisallowStartIfOnBatteries`/`StopIfGoingOnBatteries=true` nên rút sạc là dừng cửa. Cài/cập nhật task bằng script trong repo (idempotent: đúng cấu hình thì không đổi gì, lệch thì sao lưu định nghĩa cũ dạng XML vào `%LOCALAPPDATA%\SmartDoorTaskBackup` trước khi thay; instance đang chạy không bị đụng tới, cấu hình mới áp dụng từ lần start kế tiếp):
+
+~~~powershell
+# Chỉ đọc, không cần Administrator: kiểm tra task, sleep/hibernate AC/DC,
+# pin, DHCP, MAC randomization từng profile, IP firmware so với IP Wi-Fi,
+# địa chỉ backend đang bind. Exit 0=OK, 2=có cảnh báo, 1=có lỗi.
+.\scripts\smartdoor_task.ps1 -Mode Preflight
+
+# Administrator: trigger AtLogOn+30s, RestartCount 999 mỗi 1 phút,
+# không giới hạn thời gian chạy, không dừng vì pin, IgnoreNew.
+.\scripts\smartdoor_task.ps1 -Mode Install -WhatIf   # xem trước
+.\scripts\smartdoor_task.ps1 -Mode Install           # áp dụng
+.\scripts\smartdoor_task.ps1 -Mode Install -StartNow # áp dụng + chạy ngay nếu chưa chạy
+~~~
+
+Mặc định không ghim `-Address`: `door.ps1` tự chọn IPv4 Wi-Fi vật lý duy nhất lúc start, restart mỗi phút tự lành khi Wi-Fi/DHCP lên chậm. Chỉ ghim `-Address <IPv4>` khi địa chỉ đó đã reservation/static; ghim IP DHCP cũ sẽ làm mọi lần restart đều fail. Script không đổi power plan, IP/DHCP, MAC randomization, profile Wi-Fi hay firmware. Preflight báo `[FAIL]` lệch IP firmware/backend thì xử lý thủ công có giám sát theo mục Đổi mạng bên dưới (Stop → Network → nạp CameraOnly, tắt nguồn khóa), không tự xoay CA/flash. Sleep DC ngắn (ví dụ 180 giây) và MAC randomization riêng profile vẫn là rủi ro vận hành: cắm AC khi demo, tắt randomization cho profile demo và/hoặc DHCP reservation theo MAC ổn định, hoặc dùng AP/hotspot riêng theo kế hoạch demo trường.
+
+Kiểm chứng sau Install: `Get-ScheduledTask SmartDoorRun` phải có trigger AtLogOn, `Settings.RestartCount=999`, `Settings.ExecutionTimeLimit=PT0S`, hai cờ battery đều `False`; rồi `.\scripts\door.ps1 -Mode Check` và web trả 200. Rollback: khôi phục XML đã sao lưu bằng `Register-ScheduledTask -TaskName SmartDoorRun -Xml (Get-Content -Raw <file.xml>) -Force`, hoặc gỡ hẳn bằng `.\scripts\smartdoor_task.ps1 -Mode Remove` (không dừng backend đang chạy; dừng bằng `door.ps1 -Mode Stop`). Lưu ý `door.ps1 -Mode Stop` kết thúc task với exit 0 nên restart-on-failure không tự dựng lại backend sau khi dừng chủ động; muốn chạy lại thì Start task hoặc chạy `door.ps1` thủ công.
+
 **Đổi mạng.** Dừng các phiên cũ. Khi IP thay đổi, chạy Network. Thêm -Wifi nếu đổi cả SSID hoặc mật khẩu, nhập trong máy. Chỉ chạy khi cần thay cấu hình mạng. Công cụ sao lưu TLS và private_config.h trong backups ngoài Git, tạo CA và chứng chỉ máy chủ mới vì khóa ký CA cũ không được lưu, đồng bộ IP và NTP. Kiểm tra đúng CA mới trên laptop trước khi tin cậy, giữ xác thực TLS. Nạp lại CameraOnly rồi mới thử RelayBench. Giữ bản sao lưu riêng, không gửi lên GitHub.
 
 ~~~powershell
