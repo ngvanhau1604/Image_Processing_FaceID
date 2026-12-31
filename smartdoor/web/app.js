@@ -478,7 +478,7 @@ async function refresh(background = false) {
   render();
 }
 let previewTag = "", previewVersion = 0, previewExpiry, staleExpiry;
-let heldUntil = 0, candidate = "", repeats = 0, waitingUntil = 0, queueNames = "";
+let heldUntil = 0, candidate = "", repeats = 0, waitingUntil = 0, queueNames = "", contradictoryAt = [];
 function banner(text, kind = "") {
   const panel = el("visit");
   if (panel.textContent !== text) panel.textContent = text;
@@ -503,6 +503,10 @@ function visit(result, age) {
   const key = result.reason + ":" + permitted;
   repeats = key === candidate ? repeats + 1 : 1;
   candidate = key;
+  const contradictory = !permitted && result.faces.some(f => f.reason === "unknown" || f.reason === "permission_denied");
+  contradictoryAt = contradictory ? [...contradictoryAt.filter(at => now - at <= 1500), now] :
+    result.decision === "GRANTED" || result.reason === "no_face" ? [] : contradictoryAt.filter(at => now - at <= 1500);
+  const contradictoryRepeated = contradictoryAt.length >= 2;
   if (result.enrolling) {
     heldUntil = 0;
     banner(result.reason === "enrollment_complete" ? (isSimple() ? "Đã thêm khuôn mặt xong. Dùng được ngay." : "Đã lưu bộ mẫu · Kiểm tra trạng thái hiệu chỉnh ở tab Thiết bị") : (isSimple() ? "Đang thêm khuôn mặt…" : "Đang đăng ký · Không cấp lệnh mở"));
@@ -519,7 +523,7 @@ function visit(result, age) {
   } else if (wasWaiting) {
     banner("Lượt đã gián đoạn · Vui lòng thử lại");
   } else if (now >= heldUntil ||
-      (!permitted && repeats >= 2 && result.faces.some(f => f.reason === "unknown" || f.reason === "permission_denied"))) {
+      contradictoryRepeated) {
     // A contradictory face in the live frame overrides the held grant
     // banner so the text never disagrees with the label on the image.
     if (result.reason === "permission_denied") {
@@ -556,7 +560,7 @@ function clearPreview() {
   ++previewVersion;
   clearTimeout(staleExpiry);
   heldUntil = waitingUntil = repeats = 0;
-  candidate = "";
+  candidate = ""; contradictoryAt = [];
   banner(isSimple() ? "Chờ người đến cửa" : "Chờ lượt truy cập");
   clearTimeout(previewExpiry);
   previewTag = "";

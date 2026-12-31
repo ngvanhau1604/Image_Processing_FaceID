@@ -708,7 +708,7 @@ def health(request: Request, actor=Depends(current_admin)):
         return result
 
 
-INTERMEDIATE_REASONS = {"confirm_face","pulse_active","cooldown","block_active","single_pulse","wait_until_clear","authorized_wait","duplicate_frame","context_changed","sample_collected","duplicate_sample","no_face"}
+INTERMEDIATE_REASONS = {"confirm_face","pulse_active","awaiting_stop","cooldown","block_active","single_pulse","wait_until_clear","authorized_wait","duplicate_frame","context_changed","sample_collected","duplicate_sample","no_face"}
 def _norm(text):
     return "".join(c for c in unicodedata.normalize("NFD", text or "") if unicodedata.category(c) != "Mn").replace("đ","d").replace("Đ","D").lower()
 def _visit_event_rows(db, device=None, since=None, until=None):
@@ -741,14 +741,16 @@ def _group_visits(rows, person=None):
         items=cur['items']
         grants=[e for e in items if e['decision']=='GRANTED']
         terminal=[e for e in items if e['reason'] not in INTERMEDIATE_REASONS and e['decision']!='GRANTED']
+        awaiting=[e for e in items if e['reason']=='awaiting_stop']
+        awaiting_fault=bool(awaiting and awaiting[-1]['time']-awaiting[0]['time']>15000)
         if grants:
             outcome='success'
-        elif terminal:
+        elif terminal or awaiting_fault:
             outcome='failed'
         else:
             cur=None
             return
-        rep=grants[0] if grants else terminal[-1]
+        rep=grants[0] if grants else terminal[-1] if terminal else awaiting[-1]
         people={}
         for e in items:
             if e['person']:
@@ -758,8 +760,9 @@ def _group_visits(rows, person=None):
                     people[f['person']]={'id':f['person'],'name':f.get('name'),'code':f.get('code')}
         reasons_all={e['reason'] for e in items}|{f['reason'] for e in items for f in e['faces']}
         cause=('manual' if rep['reason']=='manual' else 'success' if outcome=='success' else
+               'technical' if any(e['decision']=='ERROR' for e in items) or awaiting_fault or reasons_all & {'pulse_overrun','ai_unavailable','calibration_required','processing_timeout'} else
                'unknown' if 'unknown' in reasons_all else 'permission' if 'permission_denied' in reasons_all else
-               'liveness' if 'liveness_retry' in reasons_all else 'technical' if any(e['decision']=='ERROR' for e in items) or reasons_all & {'awaiting_stop','pulse_overrun','ai_unavailable','calibration_required','processing_timeout'} else
+               'liveness' if 'liveness_retry' in reasons_all else
                'quality' if reasons_all & {'small','blurry','edge','dark','overexposed','low_detail','ambiguous','multiple_faces'} else 'waiting')
         # Tailgating needs a second face in the same frame as an admitted
         # person. Unknown frames of the same person across the visit (pose
@@ -774,7 +777,8 @@ def _group_visits(rows, person=None):
     for e in rows:
         sig=signature(e)
         duplicate_grant=bool(cur and cur.get('closed') and e['decision']=='GRANTED' and sig==cur['sig'] and e['time']-cur['last']<=1000)
-        if cur and not duplicate_grant and (sig!=cur['sig'] or e['time']-cur['last']>4000 or cur.get('closed')):
+        awaiting_chain=bool(cur and sig==cur['sig'] and e['reason']=='awaiting_stop' and cur['items'][-1]['reason']=='awaiting_stop')
+        if cur and not duplicate_grant and not awaiting_chain and (sig!=cur['sig'] or e['time']-cur['last']>4000 or cur.get('closed')):
             finish()
         if not cur:
             cur={'sig':sig,'items':[],'last':e['time'],'closed':False}
