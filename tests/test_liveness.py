@@ -9,7 +9,7 @@ from smartdoor.liveness import Liveness, LivenessResult, minifasnet_tensor, mode
 from smartdoor.protocol import VERIFY, Pending, Ticket
 from smartdoor.server import create_app
 from smartdoor.setup import provision
-from smartdoor.vision import Observation
+from smartdoor.vision import Observation, Probe
 
 
 def test_crop_keeps_bgr_scale_and_clips_border_box():
@@ -72,6 +72,10 @@ class FixtureVision:
         if enrolling:
             vector[2 + sum(body) % 100] = 0.18
             return Observation("face", vector.tobytes(), count=1)
+        if body.startswith(b"multiple"):
+            probe = Probe("face", vector.tobytes())
+            return Observation("multiple_faces", boxes=((0, 0, 100, 100), (120, 0, 100, 100)),
+                               probes=(probe, probe), count=2)
         status = body.decode().split("-")[0]
         score = {"live": 0.99, "spoof": 0.01, "uncertain": 0.5}.get(status)
         return Observation("face", vector.tobytes(), count=1,
@@ -126,9 +130,10 @@ def test_enforce_blocks_spoof_but_retries_next_frame(lab):
     app.state.liveness.mode = "enforce"
     assert scan(b"spoof-1")[1].startswith("liveness_retry")
     assert scan(b"uncertain-1")[1].startswith("liveness_retry")
-    # A following live frame is re-evaluated, never locked out by one low
-    # reading; the permitted spoof frames already supplied identity evidence.
-    assert scan(b"live-1")[0] == "GRANTED"
+    # Spoof/uncertain frames are not identity-confirmation evidence in
+    # enforce mode: two permitted live frames are required.
+    assert scan(b"live-1")[1].startswith("confirm_face")
+    assert scan(b"live-2")[0] == "GRANTED"
 
 
 def test_enforce_unavailable_fails_open_and_is_recorded(lab):
@@ -139,3 +144,10 @@ def test_enforce_unavailable_fails_open_and_is_recorded(lab):
     with app.state.store.transaction(False) as db:
         row = db.execute("SELECT liveness_status FROM events ORDER BY id DESC LIMIT 1").fetchone()
     assert row[0] == "unavailable"
+
+
+def test_enforce_multiple_faces_without_liveness_does_not_bypass(lab):
+    app, scan = lab
+    app.state.liveness.mode = "enforce"
+    assert scan(b"multiple-1")[1].startswith("liveness_retry")
+    assert scan(b"multiple-2")[1].startswith("liveness_retry")

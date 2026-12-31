@@ -332,6 +332,10 @@ def evaluate(db, device, ticket, obs, body, session, faces, scores, started_at, 
     live = getattr(obs, "liveness", None)
     if live is not None:
         scores = dict(scores, liveness_status=live.status, liveness_score=live.score)
+    if allowed and liveness_mode == "enforce" and live is None:
+        # Multi-face frames do not run liveness in Vision.observe. Enforce
+        # must not become weaker merely because a second face is present.
+        return Decision("DENIED", "liveness_retry", min(allowed), **scores)
     if allowed and live is not None:
         # Enforce is opt-in after field measurement. A single low reading only
         # asks for the next frame (retry cue); it never locks a real person
@@ -354,6 +358,7 @@ def evaluate(db, device, ticket, obs, body, session, faces, scores, started_at, 
     confirmed = set()
     if (continuous and previous and previous["boot"] == ticket.boot and previous["time"] >= started_at
             and previous["reason"] in ("confirm_face", "pulse_active", "cooldown", "liveness_retry")
+            and (liveness_mode != "enforce" or previous["liveness_status"] in ("live", "unavailable"))
             and previous["frame_digest"] and previous["sent_at"] is not None
             and 0 <= ticket.sent - previous["sent_at"] <= CONFIRM_WINDOW_MS
             and 0 <= now - previous["time"] <= CONFIRM_WINDOW_MS):
