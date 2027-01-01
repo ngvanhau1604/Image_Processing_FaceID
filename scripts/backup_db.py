@@ -27,16 +27,24 @@ def backup(source, destination):
     src = sqlite3.connect(f"file:{source}?mode=ro", uri=True)
     dst = sqlite3.connect(destination)
     try:
+        # One read snapshot for both counts and the copy: the live door
+        # writes no-face frames about twice a second, so counting the
+        # source after the copy races those writes and flakes.
+        src.execute("BEGIN")
+        source_counts = counts(src)
         src.backup(dst)
+        src.rollback()
         result = {
-            "source_counts": counts(src),
+            "source_counts": source_counts,
             "backup_counts": counts(dst),
             "integrity": dst.execute("PRAGMA integrity_check").fetchone()[0],
+            "foreign_key_violations": len(dst.execute("PRAGMA foreign_key_check").fetchall()),
         }
     finally:
         dst.close()
         src.close()
-    if result["integrity"] != "ok" or result["source_counts"] != result["backup_counts"]:
+    if (result["integrity"] != "ok" or result["foreign_key_violations"]
+            or result["source_counts"] != result["backup_counts"]):
         raise SystemExit(f"Backup verification failed: {result}")
     result["path"] = str(destination)
     result["sha256"] = hashlib.sha256(destination.read_bytes()).hexdigest()
