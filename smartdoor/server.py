@@ -8,7 +8,7 @@ from fastapi import FastAPI
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.exceptions import RequestValidationError
 from fastapi.staticfiles import StaticFiles
-from . import access, admin, enrollment  # noqa: F401
+from . import access, admin, browser_enrollment, enrollment  # noqa: F401
 from .liveness import Liveness
 from .vision import MIN_FACE_SIZE, Vision
 from .storage import ROOT, Store, data_directory, now_ms
@@ -41,6 +41,7 @@ def create_app(folder=None):
                 logging.warning("Smart Door auto-calibration recovered: %s", recovered)
         # The shared OpenCV networks already serialize inference. ACK/admin never take this lock.
         app.state.verify_lock = Lock()
+        app.state.door_waiting = 0
         app.state.gallery = {}
         app.state.enrollment_epoch = {}
         app.state.feedback = {}
@@ -86,7 +87,7 @@ def create_app(folder=None):
 
     @app.get("/", include_in_schema=False)
     def home():
-        return FileResponse(assets / "index.html", headers={"Cache-Control": "no-store"})
+        return FileResponse(assets / "index.html", headers={"Cache-Control": "no-store", "Permissions-Policy": "camera=(self)"})
 
     return app
 

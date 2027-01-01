@@ -4,8 +4,8 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Smart Door IoT · Quản lý khóa cửa</title>
-    <link rel="stylesheet" href="/assets/style.css?v=20270101-6" />
-    <script src="/assets/app.js?v=20270101-6" defer></script>
+    <link rel="stylesheet" href="/assets/style.css?v=20270101-7" />
+    <script src="/assets/app.js?v=20270101-7" defer></script>
   </head>
   <body>
     <header>
@@ -121,7 +121,7 @@
             Chọn người, bấm <strong>Bắt đầu thu</strong>, làm theo hướng dẫn góc trên màn hình khoảng 10 giây. Thu xong dùng được ngay; hiệu chỉnh tự động, không cần terminal. Thu thêm phiên có kính/không kính khi cần; hệ thống dùng tối đa 3 phiên gần nhất (trọng số 1,00 / 0,98 / 0,96).
           </p>
           <form id="enrollForm">
-            <label>Người tham gia<select id="subject" required></select></label
+            <label>Người tham gia<select id="subject" required></select></label><label>Nguồn camera<select id="enrollSource"><option value="door">Camera ESP32 ở cửa</option><option value="browser">Camera laptop/điện thoại (chỉ thu mẫu)</option></select></label>
             ><label>Điều kiện<select id="enrollLabel">
                 <option value="thuong">Thường</option><option value="kinh">Có kính</option>
                 <option value="khong-kinh">Không kính</option><option value="sang-yeu">Ánh sáng yếu</option>
@@ -140,7 +140,7 @@
             <button class="btn-primary" id="startSession">Bắt đầu thu</button
             ><button class="btn-warning" id="cancelSession" type="button">Hủy phiên thu</button>
           </form>
-          <p id="progress" role="status"></p>
+          <video id="browserCamera" autoplay playsinline muted hidden style="width:100%;max-width:640px;border-radius:12px"></video><canvas id="browserCanvas" hidden></canvas><p id="progress" role="status"></p><div id="pendingList" aria-live="polite"></div>
           <progress id="samples" aria-label="Mẫu đã thu" hidden></progress>
           <p id="feedback" aria-live="polite"></p>
           <ul id="binChecklist" aria-label="Checklist góc thu mẫu"></ul>

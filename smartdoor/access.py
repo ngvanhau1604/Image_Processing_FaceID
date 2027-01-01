@@ -16,6 +16,7 @@ from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel
 from .admin import change, current_admin
 from .enrollment import collect, expire, progress as enrollment_progress
+from .browser_enrollment import shadow_score
 from .feedback import Feedback
 from .protocol import (
     BENCH_REST, SIM_REST, PULSE, VERIFY, DEVICE, HEX, WINDOW, Ticket, response_text,
@@ -418,9 +419,16 @@ def verify(request: Request, body: bytes = Depends(bounded_body)):
     state = request.app.state
     queued = monotonic()
     request.scope["timing"]["dispatch_ms"] = round(1000*(queued-request.scope["body_done"]), 1)
-    with state.verify_lock:
+    state.door_waiting = getattr(state, "door_waiting", 0) + 1
+    try:
+        state.verify_lock.acquire()
+    finally:
+        state.door_waiting -= 1
+    try:
         request.scope["timing"]["lock_ms"] = round(1000*(monotonic()-queued), 1)
         return verify_frame(request, body, state)
+    finally:
+        state.verify_lock.release()
 
 
 def verify_frame(request, body, state):
@@ -500,6 +508,8 @@ def verify_frame(request, body, state):
         start = monotonic()
         faces, scores = ([], {}) if session or (pause_info(device) or {}).get("mode") == "recognition" else recognize(db, device, obs, state.gallery, version)
         stats["recognize_ms"] = round(1000*(monotonic()-start), 1)
+        if not session:
+            shadow_score(db, device, obs)
         digest = sha256(body).hexdigest() if any(f.reason == "permitted" for f in faces) else None
         log.debug("stages_ms=%s match_ms=%.1f", timings, (monotonic()-start)*1000)
         # This optional hint can only invalidate evidence, never authorize a grant.
@@ -750,6 +760,9 @@ def set_pause(device: str, payload: PauseChoice, request: Request, actor=Depends
         request.app.state.visits.pop(device, None)
         request.app.state.continuity.pop(device, None)
         request.app.state.feedback.pop(device, None)
+        if payload.mode == "recognition":
+            db.execute("DELETE FROM browser_enrollments WHERE device=?", (device,))
+            db.execute("UPDATE pending_enrollments SET state='pending',test_expires=NULL,test_stats=NULL WHERE device=? AND state='testing'", (device,))
         audit(db, actor, "pause_set", f"{device}/{payload.mode}/{'until_reenabled' if until is None else until}")
         row = db.execute("SELECT * FROM devices WHERE id=?", (device,)).fetchone()
         return {"pause": pause_info(row, now)}

@@ -41,7 +41,7 @@ def start(payload: Enrollment, request: Request, actor=Depends(current_admin)):
             raise HTTPException(409, "Chưa có sự đồng ý thu mẫu")
         if db.execute(
             "SELECT 1 FROM enrollments WHERE device=? OR person=?", (payload.device, payload.person)
-        ).fetchone():
+        ).fetchone() or db.execute("SELECT 1 FROM browser_enrollments WHERE person=? OR device=?", (payload.person, payload.device)).fetchone():
             raise HTTPException(409, "Thiết bị hoặc người này đang có phiên thu mẫu")
         if payload.label not in LABELS or payload.mode not in ("guided","manual"):
             raise HTTPException(422, "Nhãn hoặc chế độ thu mẫu không hợp lệ")
@@ -342,7 +342,7 @@ def collect(db, session, observation, jpeg):
     transfer=calibrated
     label=session["label"] if "label" in session.keys() else "thuong"
     mode=session["mode"] if "mode" in session.keys() else "manual"
-    sid=db.execute("INSERT INTO enrollment_sessions(person,created_at,label,profile,sample_count,active,source,bins,mode) VALUES(?,?,?,?,?,1,'web',?,?)",
+    sid=db.execute("INSERT INTO enrollment_sessions(person,created_at,label,profile,sample_count,active,source,bins,mode) VALUES(?,?,?,?,?,1,'door_camera',?,?)",
         (session["person"],now_ms(),label,PROFILE,count,json.dumps(prog["bins"]),mode)).lastrowid
     db.execute("INSERT INTO templates(person,profile,vector,session) SELECT ?,profile,vector,? FROM drafts WHERE device=?",(session["person"],sid,device))
     archived=_archive_excess(db,session["person"])

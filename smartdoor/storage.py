@@ -70,6 +70,23 @@ CREATE INDEX IF NOT EXISTS faces_person ON event_faces(person,event);
 CREATE TABLE IF NOT EXISTS receipts (device TEXT NOT NULL, request TEXT NOT NULL, nonce TEXT NOT NULL, time INTEGER NOT NULL,
     PRIMARY KEY(device,request), UNIQUE(device,nonce));
 CREATE INDEX IF NOT EXISTS receipt_time ON receipts(time);
+CREATE TABLE IF NOT EXISTS browser_enrollments (
+ token_hash TEXT PRIMARY KEY, person INTEGER NOT NULL REFERENCES people, device TEXT NOT NULL REFERENCES devices,
+ admin_session TEXT NOT NULL, lease_hash TEXT NOT NULL, created_at INTEGER NOT NULL, expires INTEGER NOT NULL,
+ target INTEGER NOT NULL, label TEXT NOT NULL, mode TEXT NOT NULL, last_seq INTEGER NOT NULL DEFAULT 0,
+ last_frame_at INTEGER NOT NULL DEFAULT 0, last_idempotency TEXT, last_result TEXT, frame_count INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS browser_drafts (id INTEGER PRIMARY KEY,
+ session TEXT NOT NULL REFERENCES browser_enrollments(token_hash) ON DELETE CASCADE,
+ fingerprint TEXT NOT NULL, vector BLOB NOT NULL, bin TEXT, quality REAL NOT NULL DEFAULT 0,
+ UNIQUE(session,fingerprint));
+CREATE TABLE IF NOT EXISTS pending_enrollments (id INTEGER PRIMARY KEY,
+ person INTEGER NOT NULL REFERENCES people, device TEXT NOT NULL REFERENCES devices,
+ label TEXT NOT NULL, mode TEXT NOT NULL, bins TEXT NOT NULL, sample_count INTEGER NOT NULL,
+ state TEXT NOT NULL, created_at INTEGER NOT NULL, expires INTEGER NOT NULL,
+ test_expires INTEGER, approved_until INTEGER, gallery_revision INTEGER, test_stats TEXT);
+CREATE TABLE IF NOT EXISTS pending_templates (id INTEGER PRIMARY KEY,
+ pending INTEGER NOT NULL REFERENCES pending_enrollments(id) ON DELETE CASCADE,
+ vector BLOB NOT NULL, bin TEXT, quality REAL NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS audit (id INTEGER PRIMARY KEY, time INTEGER NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL, subject TEXT NOT NULL);
 """
 

@@ -805,16 +805,20 @@ el("device").onchange = () => {
   el("events").replaceChildren();
   firstPage().catch(e => msg(e.message));
 };
+let browserStream=null,browserTimer=null,browserSession=null,browserSeq=0;
+async function stopBrowserCamera(cancel=false){if(browserTimer)clearInterval(browserTimer);browserTimer=null;if(browserStream)browserStream.getTracks().forEach(t=>t.stop());browserStream=null;el("browserCamera").hidden=true;if(cancel&&browserSession){try{await fetch("/api/v1/browser-enrollments/"+browserSession.token,{method:"DELETE",headers:{"X-Lease":browserSession.lease}});}catch{}}browserSession=null;}
 el("enrollForm").onsubmit = action(async () => {
-  await api("enrollments", "POST", {
-    device: el("device").value,
-    person: Number(el("subject").value),
-    samples: Number(el("count").value),
-    label: el("enrollLabel").value,
-    mode: el("enrollMode").value,
-  });
-  msg(isSimple() ? "Nhìn vào camera và làm theo hướng dẫn." : "Đã mở phiên thu mẫu. Làm theo hướng dẫn góc trên màn hình.");
-  await refresh(); await loadSessions();
+  if(el("enrollSource").value==="browser"){
+    if(!navigator.mediaDevices?.getUserMedia)throw new Error("Trình duyệt không hỗ trợ camera hoặc trang chưa dùng HTTPS được tin cậy.");
+    browserSession=await api("browser-enrollments","POST",{device:el("device").value,person:Number(el("subject").value),samples:Number(el("count").value),label:el("enrollLabel").value,mode:el("enrollMode").value});
+    browserStream=await navigator.mediaDevices.getUserMedia({video:{facingMode:"user",width:{ideal:960},height:{ideal:720}},audio:false});
+    const video=el("browserCamera");video.srcObject=browserStream;video.hidden=false;await video.play();browserSeq=0;
+    msg("Camera web chỉ thu mẫu. Làm theo hướng dẫn góc; xác thực mở cửa vẫn bằng ESP32.");
+    browserTimer=setInterval(async()=>{if(!browserSession||video.readyState<2)return;const scale=Math.min(1,960/Math.max(video.videoWidth,video.videoHeight));const canvas=el("browserCanvas");canvas.width=Math.round(video.videoWidth*scale);canvas.height=Math.round(video.videoHeight*scale);canvas.getContext("2d").drawImage(video,0,0,canvas.width,canvas.height);const blob=await new Promise(r=>canvas.toBlob(r,"image/jpeg",0.85));if(!blob||!browserSession)return;try{const res=await fetch("/api/v1/browser-enrollments/"+browserSession.token+"/frame",{method:"POST",headers:{"Content-Type":"image/jpeg","X-Lease":browserSession.lease,"X-Frame-Seq":String(++browserSeq),"X-Idempotency-Key":crypto.randomUUID()},body:blob});const data=await res.json();if(!res.ok)throw new Error(data.detail||"Thu mẫu web lỗi");el("progress").textContent="Đã thu "+data.collected+"/"+data.target+" mẫu · "+data.progress.instruction;if(data.pending_id){await stopBrowserCamera(false);msg("Đã thu xong mẫu web, đang chờ thử tại cửa ESP32. Bật tạm tắt mở cửa rồi bấm Thử tại cửa.");await loadSessions();await refresh();}}catch(e){el("feedback").textContent=e.message;}},550);
+    return;
+  }
+  await api("enrollments", "POST", {device: el("device").value,person: Number(el("subject").value),samples: Number(el("count").value),label: el("enrollLabel").value,mode: el("enrollMode").value});
+  msg("Nhìn vào camera cửa và làm theo hướng dẫn."); await refresh(); await loadSessions();
 });
 const binNames={frontal:"Chính diện",turn_left:"Quay trái",turn_right:"Quay phải",tilt_left:"Nghiêng trái",tilt_right:"Nghiêng phải",up:"Ngửa nhẹ",down:"Cúi nhẹ"};
 const labelNames={thuong:"Thường",kinh:"Có kính","khong-kinh":"Không kính","sang-yeu":"Ánh sáng yếu",xa:"Khoảng cách xa",khac:"Khác"};
@@ -822,7 +826,7 @@ async function loadSessions(){
   const person=el("subject").value, box=el("sessionList");
   if(!person){box.textContent="Chưa chọn người.";return;}
   try{
-    const rows=await api("people/"+person+"/enrollment-sessions");
+    const rows=await api("people/"+person+"/enrollment-sessions"); await loadPending(person);
     box.replaceChildren();
     if(!rows.length){box.textContent="Chưa có phiên mẫu. Thu 1 phiên là dùng được.";return;}
     for(const s of rows){
@@ -835,8 +839,10 @@ async function loadSessions(){
     }
   }catch(e){box.textContent=e.message;}
 }
+async function loadPending(person){const box=el("pendingList");try{const rows=await api("browser-enrollments/pending?person="+person);box.replaceChildren();for(const r of rows){const line=document.createElement("p");line.textContent="Mẫu camera web: "+({pending:"Chờ thử tại cửa",testing:"Đang thử tại cửa",approved:"Đã đạt, chờ kích hoạt"}[r.state]||r.state)+" · "+r.sample_count+" mẫu";if(r.state!=="approved"){const b=document.createElement("button");b.className="btn-warning";b.textContent="Thử tại cửa";b.onclick=action(async()=>{await api("browser-enrollments/pending/"+r.id+"/test","POST");msg("Đã bật thử tại cửa. Bật tạm tắt mở cửa trước, rồi đứng giữa khung 45–50 cm, mặt thẳng.");await loadSessions();});line.append(" ",b);}if(r.state==="approved"){const b=document.createElement("button");b.className="btn-primary";b.textContent="Kích hoạt mẫu web";b.onclick=action(async()=>{if(!confirm("Kích hoạt mẫu camera web đã đạt thử tại cửa?"))return;await api("browser-enrollments/pending/"+r.id+"/activate","POST");msg("Đã kích hoạt mẫu camera web.");await loadSessions();await refresh();});line.append(" ",b);}const d=document.createElement("button");d.className="btn-danger";d.textContent="Xóa mẫu chờ";d.onclick=action(async()=>{if(!confirm("Xóa mẫu web đang chờ?"))return;await api("browser-enrollments/pending/"+r.id,"DELETE");await loadSessions();});line.append(" ",d);box.append(line);}}catch(e){box.textContent=e.message;}}
 el("subject").onchange=()=>loadSessions();
 el("cancelSession").onclick = action(async () => {
+  if(browserSession){await stopBrowserCamera(true);msg("Đã hủy phiên thu camera web.");return;}
   await api("enrollments/" + el("device").value, "DELETE");
   msg("Đã hủy phiên thu.");
   await refresh();

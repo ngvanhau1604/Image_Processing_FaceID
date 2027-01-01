@@ -113,6 +113,7 @@ def login(payload: Login, request: Request, response: Response):
 @router.post("/logout")
 def logout(request: Request, response: Response, actor=Depends(current_admin)):
     with change(request) as db:
+        db.execute("DELETE FROM browser_enrollments WHERE admin_session=?", (cookie_digest(request),))
         db.execute("DELETE FROM sessions WHERE digest=?", (cookie_digest(request),))
     response.delete_cookie(COOKIE)
     return {"ok": True}
@@ -121,7 +122,8 @@ def logout(request: Request, response: Response, actor=Depends(current_admin)):
 @router.get("/people")
 def people(request: Request, actor=Depends(current_admin)):
     with request.app.state.store.transaction(False) as db:
-        rows = db.execute("""SELECT p.*, (SELECT COUNT(*) FROM templates WHERE person=p.id) AS samples,
+        rows = db.execute("""SELECT p.*, (SELECT COUNT(*) FROM templates t LEFT JOIN enrollment_sessions s ON s.id=t.session WHERE t.person=p.id AND (t.session IS NULL OR s.active=1)) AS samples,
+                             (SELECT COUNT(*) FROM pending_enrollments WHERE person=p.id) AS pending_sessions,
                              (SELECT MAX(created_at) FROM enrollment_sessions WHERE person=p.id) AS last_session,
                              (SELECT COUNT(*) FROM enrollment_sessions WHERE person=p.id AND active=1) AS active_sessions
                              FROM people p ORDER BY name,id""")
@@ -168,7 +170,7 @@ def update_person(person: int, payload: Person, request: Request, actor=Depends(
             request.app.state.gallery.clear()
             request.app.state.continuity.clear()
             request.app.state.preview.clear()
-            for table in ("permissions", "templates", "enrollment_sessions", "enrollments"):
+            for table in ("permissions", "templates", "enrollment_sessions", "enrollments", "browser_enrollments", "pending_enrollments"):
                 db.execute(f"DELETE FROM {table} WHERE person=?", (person,))
             # Candidate is the calibration identity label derived from face
             # matching; consent withdrawal must not leave it reusable.
@@ -203,7 +205,7 @@ def delete_person(person: int, request: Request, actor=Depends(current_admin)):
         request.app.state.gallery.clear()
         request.app.state.continuity.clear()
         request.app.state.preview.clear()
-        for table in ("permissions", "templates", "enrollment_sessions", "enrollments", "served"):
+        for table in ("permissions", "templates", "enrollment_sessions", "enrollments", "browser_enrollments", "pending_enrollments", "served"):
             db.execute(f"DELETE FROM {table} WHERE person=?", (person,))
         db.execute("UPDATE events SET person=NULL WHERE person=?", (person,))
         db.execute("UPDATE events SET candidate=NULL WHERE candidate=?", (person,))
