@@ -96,6 +96,12 @@ CREATE TABLE IF NOT EXISTS phone_enrollment_cycles (
  awaiting_since INTEGER, must_use_esp32 INTEGER NOT NULL DEFAULT 0,
  failure_frames INTEGER NOT NULL DEFAULT 0, failure_scores TEXT NOT NULL DEFAULT '[]',
  last_failure_at INTEGER, last_failure TEXT, updated_at INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS ambiguous_visits (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, person INTEGER NOT NULL REFERENCES people,
+ device TEXT NOT NULL REFERENCES devices, awaiting_session INTEGER NOT NULL,
+ created_at INTEGER NOT NULL, frames INTEGER NOT NULL, scores TEXT NOT NULL,
+ candidate INTEGER, state TEXT NOT NULL DEFAULT 'pending',
+ decided_by TEXT, decided_at INTEGER);
 """
 
 
@@ -139,7 +145,8 @@ class Store:
                                 ("templates", (("session","INTEGER"),)),
                                 ("event_faces", (("person_name","TEXT"),("person_code","TEXT"),("person_history_id","INTEGER"))),
                                 ("enrollments", (("label","TEXT NOT NULL DEFAULT 'thuong'"),("mode","TEXT NOT NULL DEFAULT 'manual'"),("started_at","INTEGER"))),
-                                ("drafts", (("bin","TEXT"),("quality","REAL NOT NULL DEFAULT 0")))):
+                                ("drafts", (("bin","TEXT"),("quality","REAL NOT NULL DEFAULT 0"))),
+                                ("phone_enrollment_cycles", (("ambiguous_frames","INTEGER NOT NULL DEFAULT 0"),("ambiguous_scores","TEXT NOT NULL DEFAULT '[]'")))):
                 have={x[1] for x in db.execute(f"PRAGMA table_info({table})")}
                 for col,kind in cols:
                     if col not in have:
@@ -174,6 +181,8 @@ class Store:
             db.execute("CREATE INDEX IF NOT EXISTS template_owner ON templates(person,profile)")
             db.execute("CREATE INDEX IF NOT EXISTS frame_seen ON events(device,frame_digest,time) "
                        "WHERE frame_digest IS NOT NULL")
+            db.execute("CREATE UNIQUE INDEX IF NOT EXISTS ambiguous_pending "
+                       "ON ambiguous_visits(person,awaiting_session) WHERE state='pending'")
         self._ensure_people_autoincrement()
 
     def _ensure_people_autoincrement(self):

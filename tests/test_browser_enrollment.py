@@ -568,3 +568,63 @@ def test_people_ids_never_reused_after_delete(tmp_path):
             "INSERT INTO people(code,name,consent) VALUES('A','An',1)"
         ).lastrowid
         assert new_id != 1
+
+
+class StrangerVision:
+    """Unknown face far from every enrolled identity (ambiguous visit)."""
+    def observe(self, body, enrolling=False, stream=None):
+        v = np.zeros(128, dtype="<f4")
+        v[40] = 1
+        return Observation("face", v.tobytes(), count=1,
+                           pose={"roll": 0, "yaw": 0, "pitch": 0.45})
+
+
+def stranger_at_door(app, c, n=10):
+    good = app.state.vision
+    app.state.vision = StrangerVision()
+    try:
+        return [door_scan(c, f"stranger-{i}-{secrets.token_hex(4)}".encode())
+                for i in range(n)]
+    finally:
+        app.state.vision = good
+
+
+def test_ambiguous_visit_never_auto_counts_admin_decides(tmp_path):
+    for app, c in setup(tmp_path):
+        person = make_person(c)
+        collect(app, c, person)
+        assert cycle(app, person)["awaiting_session"] is not None
+        reasons = stranger_at_door(app, c)
+        assert all(r == ("DENIED", "unknown") for r in reasons), reasons
+        # Not counted: still awaiting, no failure recorded.
+        state = cycle(app, person)
+        assert state["awaiting_session"] is not None and state["last_failure"] is None
+        alerts = c.get("/api/v1/browser-enrollments/ambiguous",
+                       params={"person": person}).json()
+        assert len(alerts) == 1 and alerts[0]["frames"] == 10
+        # Dismiss: still nothing counted, and a later visit can alert again.
+        r = c.post(f"/api/v1/browser-enrollments/ambiguous/{alerts[0]['id']}/dismiss",
+                   headers={"Origin": "https://testserver"})
+        assert r.status_code == 200, r.text
+        assert cycle(app, person)["awaiting_session"] is not None
+        stranger_at_door(app, c)
+        alerts = c.get("/api/v1/browser-enrollments/ambiguous",
+                       params={"person": person}).json()
+        assert len(alerts) == 1
+        # Confirm: exactly one failed cycle, traceable in audit.
+        r = c.post(f"/api/v1/browser-enrollments/ambiguous/{alerts[0]['id']}/confirm",
+                   headers={"Origin": "https://testserver"})
+        assert r.status_code == 200, r.text
+        state = cycle(app, person)
+        assert state["awaiting_session"] is None
+        failure = json.loads(state["last_failure"])
+        assert failure["attempt"] == 1 and failure["source"] == "ambiguous_confirmed"
+        with app.state.store.transaction(False) as db:
+            actions = [r[0] for r in db.execute(
+                "SELECT action FROM audit WHERE action LIKE 'ambiguous%' ORDER BY id")]
+        assert actions == ["ambiguous_visit_alert", "ambiguous_visit_dismiss",
+                           "ambiguous_visit_alert", "ambiguous_visit_confirm"]
+        # Deciding twice is rejected.
+        r = c.post(f"/api/v1/browser-enrollments/ambiguous/{alerts[0]['id']}/confirm",
+                   headers={"Origin": "https://testserver"})
+        assert r.status_code == 404

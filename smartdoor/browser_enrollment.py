@@ -163,6 +163,7 @@ def cycle_dict(db, person):
     except (TypeError, ValueError):
         out["last_failure"] = None
     out.pop("failure_scores", None)
+    out.pop("ambiguous_scores", None)
     return out
 
 
@@ -265,6 +266,26 @@ def _self_check(db, row):
     return not reasons, stats
 
 
+def _fail_cycle(db, row, scores, threshold, actor="system", source="door"):
+    """Count one failed phone cycle; third failure locks phone enrollment."""
+    person = row["person"]
+    attempt = int(row["attempt_count"] or 1)
+    must = 1 if attempt >= PHONE_MAX_ATTEMPTS else 0
+    now = now_ms()
+    failure = {"attempt": attempt, "frames": len(scores),
+               "best": max(scores), "median": round(float(np.median(scores)), 4),
+               "threshold": threshold, "must_use_esp32": bool(must), "source": source}
+    db.execute(
+        "UPDATE phone_enrollment_cycles SET awaiting_session=NULL,awaiting_since=NULL,"
+        "must_use_esp32=?,failure_frames=0,failure_scores='[]',ambiguous_frames=0,"
+        "ambiguous_scores='[]',last_failure_at=?,last_failure=?,updated_at=? WHERE person=?",
+        (must, now, json.dumps(failure), now, person),
+    )
+    audit(db, actor, "phone_enrollment_door_failed",
+          f"{person}/attempt:{attempt}/best:{failure['best']}/must_esp32:{must}/{source}")
+    return failure
+
+
 def track_door_attempt(db, device, obs, result, faces, session, disabled=False):
     """Confirm or fail the awaiting phone cycle from one real door frame.
 
@@ -300,6 +321,7 @@ def track_door_attempt(db, device, obs, result, faces, session, disabled=False):
                 db.execute(
                     "UPDATE phone_enrollment_cycles SET attempt_count=0,awaiting_session=NULL,"
                     "awaiting_since=NULL,must_use_esp32=0,failure_frames=0,failure_scores='[]',"
+                    "ambiguous_frames=0,ambiguous_scores='[]',"
                     "last_failure=NULL,last_failure_at=NULL,updated_at=? WHERE person=?",
                     (now_ms(), person),
                 )
@@ -315,33 +337,56 @@ def track_door_attempt(db, device, obs, result, faces, session, disabled=False):
                 and result.reason in ("unknown", "no_authorized")
                 and len(faces) == 1 and faces[0].reason == "unknown"
             )
-            if not valid_failure:
-                continue
             now = now_ms()
-            scores = json.loads(row["failure_scores"] or "[]")
+            if valid_failure:
+                scores = json.loads(row["failure_scores"] or "[]")
+                if row["updated_at"] and now - row["updated_at"] > DOOR_FAILURE_GAP_MS and scores:
+                    scores = []  # a new visit, not one long stand
+                scores.append(round(float(score), 4))
+                if len(scores) < DOOR_FAILURE_FRAMES:
+                    db.execute(
+                        "UPDATE phone_enrollment_cycles SET failure_frames=?,failure_scores=?,updated_at=? WHERE person=?",
+                        (len(scores), json.dumps(scores), now, person),
+                    )
+                    continue
+                _fail_cycle(db, row, scores, threshold)
+                changed = True
+                continue
+            # Ambiguous visit: one unknown face that is not provably this
+            # person (nearest candidate is someone else, or the margin is
+            # too small). Never auto-counted; after enough frames an admin
+            # alert asks "was this person X?" and only confirmation counts.
+            ambiguous = (
+                score is not None
+                and result.reason in ("unknown", "no_authorized")
+                and len(faces) == 1 and faces[0].reason == "unknown"
+            )
+            if not ambiguous:
+                continue
+            scores = json.loads(row["ambiguous_scores"] or "[]")
             if row["updated_at"] and now - row["updated_at"] > DOOR_FAILURE_GAP_MS and scores:
-                scores = []  # a new visit, not one long stand
+                scores = []
             scores.append(round(float(score), 4))
             if len(scores) < DOOR_FAILURE_FRAMES:
                 db.execute(
-                    "UPDATE phone_enrollment_cycles SET failure_frames=?,failure_scores=?,updated_at=? WHERE person=?",
+                    "UPDATE phone_enrollment_cycles SET ambiguous_frames=?,ambiguous_scores=?,updated_at=? WHERE person=?",
                     (len(scores), json.dumps(scores), now, person),
                 )
                 continue
-            attempt = int(row["attempt_count"] or 1)
-            must = 1 if attempt >= PHONE_MAX_ATTEMPTS else 0
-            failure = {"attempt": attempt, "frames": len(scores),
-                       "best": max(scores), "median": round(float(np.median(scores)), 4),
-                       "threshold": threshold, "must_use_esp32": bool(must)}
-            db.execute(
-                "UPDATE phone_enrollment_cycles SET awaiting_session=NULL,awaiting_since=NULL,"
-                "must_use_esp32=?,failure_frames=0,failure_scores='[]',last_failure_at=?,"
-                "last_failure=?,updated_at=? WHERE person=?",
-                (must, now, json.dumps(failure), now, person),
+            cur = db.execute(
+                "INSERT OR IGNORE INTO ambiguous_visits(person,device,awaiting_session,created_at,frames,scores,candidate) "
+                "VALUES(?,?,?,?,?,?,?)",
+                (person, device["id"], row["awaiting_session"], now, len(scores),
+                 json.dumps(scores), candidate),
             )
-            audit(db, "system", "phone_enrollment_door_failed",
-                  f"{person}/attempt:{attempt}/best:{failure['best']}/must_esp32:{must}")
-            changed = True
+            db.execute(
+                "UPDATE phone_enrollment_cycles SET ambiguous_frames=0,ambiguous_scores='[]',updated_at=? WHERE person=?",
+                (now, person),
+            )
+            if cur.rowcount:
+                audit(db, "system", "ambiguous_visit_alert",
+                      f"{person}/session:{row['awaiting_session']}/best:{max(scores)}")
+                changed = True
         return changed
     except Exception:
         log.exception("phone enrollment cycle tracking failed for %s", device["id"])
@@ -353,9 +398,11 @@ def reset_phone_cycle(db, person, device=None):
     db.execute(
         "UPDATE phone_enrollment_cycles SET attempt_count=0,awaiting_session=NULL,"
         "awaiting_since=NULL,must_use_esp32=0,failure_frames=0,failure_scores='[]',"
+        "ambiguous_frames=0,ambiguous_scores='[]',"
         "last_failure=NULL,last_failure_at=NULL,updated_at=? WHERE person=?",
         (now_ms(), person),
     )
+    db.execute("DELETE FROM ambiguous_visits WHERE person=? AND state='pending'", (person,))
 
 
 def _arm_block(db, row):
@@ -1073,6 +1120,57 @@ def reset_cycle(payload: CycleReset, request: Request, actor=Depends(current_adm
         audit(db, actor, "reset_phone_enrollment_cycle",
               f"{payload.person}/{payload.reason.strip()}")
         return cycle_dict(db, payload.person)
+
+
+@router.get("/browser-enrollments/ambiguous")
+def list_ambiguous(request: Request, person: int | None = None,
+                   actor=Depends(current_admin)):
+    with request.app.state.store.transaction(False) as db:
+        q = ("SELECT a.*,p.name AS person_name FROM ambiguous_visits a "
+             "JOIN people p ON p.id=a.person WHERE a.state='pending'"
+             + (" AND a.person=?" if person else "") + " ORDER BY a.id")
+        rows = []
+        for r in db.execute(q, (person,) if person else ()):
+            item = dict(r)
+            scores = json.loads(item.pop("scores") or "[]")
+            item["best"] = max(scores) if scores else None
+            item["median"] = round(float(np.median(scores)), 4) if scores else None
+            rows.append(item)
+        return rows
+
+
+@router.post("/browser-enrollments/ambiguous/{visit_id}/{decision}")
+def decide_ambiguous(visit_id: int, decision: str, request: Request,
+                     actor=Depends(current_admin)):
+    """Admin confirms an ambiguous visit was this person (counts as one
+    failed phone cycle) or dismisses it as someone else (counts nothing)."""
+    _origin(request)
+    if decision not in ("confirm", "dismiss"):
+        raise HTTPException(404, "Quyết định không hợp lệ")
+    with change(request) as db:
+        row = db.execute(
+            "SELECT * FROM ambiguous_visits WHERE id=? AND state='pending'", (visit_id,)
+        ).fetchone()
+        if not row:
+            raise HTTPException(404, "Không còn lượt mơ hồ chờ xác nhận này")
+        cycle = _cycle(db, row["person"])
+        if decision == "confirm":
+            if not cycle or cycle["awaiting_session"] != row["awaiting_session"]:
+                raise HTTPException(409, "Chu kỳ mẫu đã thay đổi, không tính lượt này nữa")
+            device = db.execute(
+                "SELECT threshold FROM devices WHERE id=?", (row["device"],)
+            ).fetchone()
+            threshold = max(0.72, (device["threshold"] if device else None) or 0.72)
+            _fail_cycle(db, cycle, json.loads(row["scores"] or "[]"), threshold,
+                        actor=actor, source="ambiguous_confirmed")
+        db.execute(
+            "UPDATE ambiguous_visits SET state=?,decided_by=?,decided_at=? WHERE id=?",
+            ("confirmed" if decision == "confirm" else "dismissed", actor, now_ms(), visit_id),
+        )
+        audit(db, actor, f"ambiguous_visit_{decision}",
+              f"{row['person']}/visit:{visit_id}")
+        return {"ok": True, "decision": decision,
+                "phone_cycle": cycle_dict(db, row["person"])}
 
 
 @router.post("/browser-enrollments/pending/{pid}/test")
