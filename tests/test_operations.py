@@ -91,3 +91,32 @@ def test_command_constants_agree():
     text = path.read_text(encoding="utf8")
     for key, value in [("PULSE_MS", PULSE), ("MIN_OFF_MS", BENCH_REST), ("WINDOW_MS", WINDOW)]:
         assert int(re.search(rf"\b{key} = (\d+);", text)[1]) == value
+
+
+def test_visit_stats_distribution_and_old_csv_migration(tmp_path):
+    store = Store(tmp_path)
+    provision(store, "fixture", "testing-only-pass")
+    with store.transaction() as db:
+        db.execute("INSERT INTO people VALUES(1,'A','Sample',1)")
+        db.executemany(
+            """INSERT INTO events(device,request,boot,time,decision,reason,person,score,runner_up,liveness_status)
+               VALUES ('door-kit',?,'b',?,?,?,?,?,?,?)""",
+            [("1", 1000, "DENIED", "no_face", None, None, None, None),
+             ("2", 1500, "DENIED", "unknown", None, 0.70, 0.30, "live"),
+             ("3", 2000, "DENIED", "confirm_face", 1, 0.75, 0.31, "live"),
+             ("4", 2600, "GRANTED", "authorized", 1, 0.74, 0.29, "live")])
+    row, grants = visit(store, "door-kit", 0, "authorized", "A", "s1", "fixture")
+    assert row["frames_total"] == "4" and row["frames_valid"] == "3"
+    assert row["score_best"] == "0.7500" and row["score_median"] == "0.7400"
+    assert row["frames_ge_threshold_pct"] == "66.7"
+    assert row["margin_min"] == "0.4000" and row["liveness"] == "live"
+    assert row["time_to_grant_ms"] == "1100"
+    # A pre-measurement CSV is padded, not rejected or truncated.
+    path = tmp_path / "trials.csv"
+    path.write_text("request,scenario,session,condition,expected_code,recognized_code,result,pulse,pulse_ms,latency_ms,bolt_opened,open_ms,evidence_ref,auth_ms\n"
+                    "old,authorized,s0,fixture,A,A,GRANTED,unobserved,,,,,,\n", encoding="utf8")
+    append_visit(path, row, True)
+    with path.open(encoding="utf-8-sig") as source:
+        rows = list(csv.DictReader(source))
+    assert [r["request"] for r in rows] == ["old", "4"]
+    assert rows[0]["score_best"] == "" and rows[1]["score_best"] == "0.7500"
