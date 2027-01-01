@@ -200,11 +200,20 @@ def permission(person: int, payload: Right, request: Request, actor=Depends(curr
 @router.delete("/people/{person}")
 def delete_person(person: int, request: Request, actor=Depends(current_admin)):
     with change(request) as db:
-        if not db.execute("SELECT 1 FROM people WHERE id=?", (person,)).fetchone():
+        row = db.execute("SELECT name,code FROM people WHERE id=?", (person,)).fetchone()
+        if not row:
             raise HTTPException(404, "Không tìm thấy người dùng")
         request.app.state.gallery.clear()
         request.app.state.continuity.clear()
         request.app.state.preview.clear()
+        # Deleting a person removes identity data (samples, permission,
+        # pending enrollment) but keeps door history: snapshot name/code/id
+        # onto events first, then detach the foreign keys.
+        for table in ("events", "event_faces"):
+            db.execute(
+                f"UPDATE {table} SET person_name=?,person_code=?,person_history_id=? WHERE person=?",
+                (row["name"], row["code"], person, person),
+            )
         for table in ("permissions", "templates", "enrollment_sessions", "enrollments", "browser_enrollments", "pending_enrollments", "served"):
             db.execute(f"DELETE FROM {table} WHERE person=?", (person,))
         db.execute("UPDATE events SET person=NULL WHERE person=?", (person,))

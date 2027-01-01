@@ -32,7 +32,7 @@ def data_directory():
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS accounts (username TEXT PRIMARY KEY, password_hash TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS sessions (digest TEXT PRIMARY KEY, username TEXT NOT NULL REFERENCES accounts, expires INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS people (id INTEGER PRIMARY KEY, code TEXT NOT NULL UNIQUE, name TEXT NOT NULL, consent INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS people (id INTEGER PRIMARY KEY AUTOINCREMENT, code TEXT NOT NULL UNIQUE, name TEXT NOT NULL, consent INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, simulated INTEGER NOT NULL, secret TEXT NOT NULL,
     boot TEXT, last_seen INTEGER, held INTEGER NOT NULL DEFAULT 0, empty_since INTEGER,
     threshold REAL, margin REAL, profile TEXT, calibration TEXT, manual_until INTEGER, manual_actor TEXT);
@@ -58,13 +58,15 @@ CREATE TABLE IF NOT EXISTS drafts (id INTEGER PRIMARY KEY, device TEXT NOT NULL 
     fingerprint TEXT NOT NULL, profile TEXT NOT NULL, vector BLOB NOT NULL, UNIQUE(device,fingerprint));
 CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY, device TEXT NOT NULL REFERENCES devices, boot TEXT NOT NULL,
     request TEXT NOT NULL, time INTEGER NOT NULL, person INTEGER REFERENCES people, decision TEXT NOT NULL,
-    reason TEXT NOT NULL, actor TEXT, execution TEXT, pulse_ms INTEGER, score REAL, runner_up REAL, UNIQUE(device,request));
+    reason TEXT NOT NULL, actor TEXT, execution TEXT, pulse_ms INTEGER, score REAL, runner_up REAL,
+    person_name TEXT, person_code TEXT, person_history_id INTEGER, UNIQUE(device,request));
 CREATE INDEX IF NOT EXISTS events_device_id ON events(device,id);
 CREATE INDEX IF NOT EXISTS events_grants ON events(device,id) WHERE decision='GRANTED';
 CREATE INDEX IF NOT EXISTS events_device_reason ON events(device,reason,id);
 CREATE TABLE IF NOT EXISTS event_faces (
     event INTEGER NOT NULL REFERENCES events(id) ON DELETE CASCADE,
     position INTEGER NOT NULL, person INTEGER REFERENCES people, reason TEXT NOT NULL,
+    person_name TEXT, person_code TEXT, person_history_id INTEGER,
     PRIMARY KEY(event,position));
 CREATE INDEX IF NOT EXISTS faces_person ON event_faces(person,event);
 CREATE TABLE IF NOT EXISTS receipts (device TEXT NOT NULL, request TEXT NOT NULL, nonce TEXT NOT NULL, time INTEGER NOT NULL,
@@ -122,18 +124,28 @@ class Store:
             columns = {r[1] for r in db.execute("PRAGMA table_info(events)")}
             for column, kind in (("candidate", "INTEGER"), ("profile", "TEXT"), ("frame_digest", "TEXT"), ("face_count", "INTEGER"),
                                  ("stopped_at", "INTEGER"), ("sent_at", "INTEGER"), ("gallery_revision", "INTEGER"),
-                                 ("liveness_status", "TEXT"), ("liveness_score", "REAL"), ("liveness_mode", "TEXT")):
+                                 ("liveness_status", "TEXT"), ("liveness_score", "REAL"), ("liveness_mode", "TEXT"),
+                                 ("person_name", "TEXT"), ("person_code", "TEXT"), ("person_history_id", "INTEGER")):
                 if column not in columns:
                     db.execute(f"ALTER TABLE events ADD COLUMN {column} {kind}")
 
             for table, cols in (("devices", (("pause_mode","TEXT"),("pause_started_at","INTEGER"),("pause_until","INTEGER"),("pause_actor","TEXT"))),
                                 ("templates", (("session","INTEGER"),)),
+                                ("event_faces", (("person_name","TEXT"),("person_code","TEXT"),("person_history_id","INTEGER"))),
                                 ("enrollments", (("label","TEXT NOT NULL DEFAULT 'thuong'"),("mode","TEXT NOT NULL DEFAULT 'manual'"),("started_at","INTEGER"))),
                                 ("drafts", (("bin","TEXT"),("quality","REAL NOT NULL DEFAULT 0")))):
                 have={x[1] for x in db.execute(f"PRAGMA table_info({table})")}
                 for col,kind in cols:
                     if col not in have:
                         db.execute(f"ALTER TABLE {table} ADD COLUMN {col} {kind}")
+            # History snapshots: deleting a person removes samples/permission
+            # but must keep door history readable with the person's name/code.
+            for table in ("events", "event_faces"):
+                db.execute(f"""UPDATE {table} SET
+                    person_name=COALESCE(person_name,(SELECT name FROM people WHERE id={table}.person)),
+                    person_code=COALESCE(person_code,(SELECT code FROM people WHERE id={table}.person)),
+                    person_history_id=COALESCE(person_history_id,person)
+                    WHERE person IS NOT NULL AND (person_name IS NULL OR person_code IS NULL OR person_history_id IS NULL)""")
             # Migration: existing templates become one active session per person.
             _mig_rev=db.execute("SELECT revision FROM gallery_state WHERE id=1").fetchone()[0]
             _mig_devices=db.execute("SELECT id,calibration FROM devices WHERE calibration IS NOT NULL").fetchall()
@@ -156,6 +168,59 @@ class Store:
             db.execute("CREATE INDEX IF NOT EXISTS template_owner ON templates(person,profile)")
             db.execute("CREATE INDEX IF NOT EXISTS frame_seen ON events(device,frame_digest,time) "
                        "WHERE frame_digest IS NOT NULL")
+        self._ensure_people_autoincrement()
+
+    def _ensure_people_autoincrement(self):
+        """Person ids must never be reused: deleted people's door history
+        keeps the old id as its snapshot key, so a re-registered person
+        inheriting that id would merge two people's histories."""
+        connection = self.engine.raw_connection()
+        try:
+            db = connection.driver_connection
+            row = db.execute(
+                "SELECT sql FROM sqlite_master WHERE type='table' AND name='people'"
+            ).fetchone()
+            if row and "AUTOINCREMENT" in (row[0] or "").upper():
+                return
+            db.execute("PRAGMA foreign_keys=OFF")
+            try:
+                db.execute("BEGIN IMMEDIATE")
+                seq = db.execute(
+                    """SELECT MAX(x) FROM (
+                           SELECT COALESCE(MAX(id),0) x FROM people
+                           UNION ALL SELECT COALESCE(MAX(person_history_id),0) FROM events
+                           UNION ALL SELECT COALESCE(MAX(person_history_id),0) FROM event_faces)"""
+                ).fetchone()[0]
+                db.execute(
+                    "CREATE TABLE people_new (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                    "code TEXT NOT NULL UNIQUE, name TEXT NOT NULL, consent INTEGER NOT NULL)"
+                )
+                db.execute("INSERT INTO people_new(id,code,name,consent) SELECT id,code,name,consent FROM people")
+                db.execute("DROP TABLE people")
+                db.execute("ALTER TABLE people_new RENAME TO people")
+                db.execute("DELETE FROM sqlite_sequence WHERE name='people'")
+                db.execute(
+                    "INSERT INTO sqlite_sequence(name,seq) VALUES('people',?)", (seq,)
+                )
+                # Dropping the old table dropped its revision triggers.
+                db.execute("""CREATE TRIGGER IF NOT EXISTS revision_people_UPDATE
+                            AFTER UPDATE OF consent ON people
+                            WHEN OLD.consent != NEW.consent AND EXISTS (SELECT 1 FROM templates WHERE person=OLD.id)
+                            BEGIN UPDATE gallery_state SET revision=revision+1 WHERE id=1; END""")
+                db.execute("""CREATE TRIGGER IF NOT EXISTS revision_people_DELETE
+                            AFTER DELETE ON people
+                            BEGIN UPDATE gallery_state SET revision=revision+1 WHERE id=1; END""")
+                violations = db.execute("PRAGMA foreign_key_check").fetchall()
+                if violations:
+                    raise RuntimeError(f"people migration broke foreign keys: {violations}")
+                db.commit()
+            except BaseException:
+                connection.rollback()
+                raise
+            finally:
+                db.execute("PRAGMA foreign_keys=ON")
+        finally:
+            connection.close()
 
     @contextmanager
     def transaction(self, write=True):
