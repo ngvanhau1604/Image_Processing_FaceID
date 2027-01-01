@@ -1203,7 +1203,8 @@ def test_audit_search_consent_duplicate_delete_suspend(lab):
                           (person, person)).fetchone()[0] == 0
 
 def test_pause_unlock_recognition_validation_and_resume(lab):
-    person = lab.enroll(); lab.clear()
+    person = lab.enroll()
+    lab.clear()
     assert lab.admin(f"people/{person}/permission", "PUT", {"device": lab.device, "allowed": True}).is_success
     # Validation
     for body in ({"mode":"unlock","duration_value":0,"unit":"minute"},
@@ -1233,7 +1234,8 @@ def test_pause_unlock_recognition_validation_and_resume(lab):
     assert lab.scan(b"second")[:2] == ("GRANTED", "authorized")
 
 def test_pause_expires_without_auto_open(lab):
-    person = lab.enroll(); lab.clear()
+    person = lab.enroll()
+    lab.clear()
     lab.admin(f"people/{person}/permission", "PUT", {"device": lab.device, "allowed": True})
     assert lab.admin(f"devices/{lab.device}/pause", "POST", {"mode":"unlock","duration_value":1,"unit":"minute"}).is_success
     with lab.store.transaction() as db:
