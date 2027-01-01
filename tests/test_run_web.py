@@ -42,3 +42,18 @@ def test_launcher_serves_door_app(host, cert, key, monkeypatch):
     options = run.call_args.kwargs
     assert (options["host"], options["port"]) == (host, 8000)
     assert (options["ssl_certfile"], options["ssl_keyfile"]) == (cert, key)
+
+
+def test_pause_controls_are_prominent_on_door_page():
+    from pathlib import Path
+
+    html = Path("smartdoor/web/index.html").read_text(encoding="utf-8")
+    css = Path("smartdoor/web/style.css").read_text(encoding="utf-8")
+    assert html.index('id="pauseCard"') < html.index('id="visit"') < html.index('class="live"')
+    assert '<h2>Tạm tắt cửa</h2>' in html
+    assert 'class="btn-warning" id="pauseUnlock"' in html
+    assert 'class="btn-danger" id="pauseRecognition"' in html
+    assert 'class="btn-primary" id="resumePauseCard"' in html
+    assert 'id="pauseBanner"' in html and 'id="resumePause"' in html
+    assert "style.css?v=20270101-6" in html and "app.js?v=20270101-6" in html
+    assert "#pauseBanner[hidden],#pauseForm[hidden]{display:none!important}" in css

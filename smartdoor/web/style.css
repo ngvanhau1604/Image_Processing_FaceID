@@ -240,8 +240,10 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid 
 @media(max-width:640px){.ops{display:grid;grid-template-columns:1fr 1fr}.ops .btn-danger{margin-left:0}td button{width:100%}}
 @media(prefers-reduced-motion:reduce){button{transition:none}}
 
+#pauseBanner[hidden],#pauseForm[hidden]{display:none!important}
 #pauseBanner{display:flex;gap:14px;align-items:center;justify-content:space-between;background:#fff4d6;color:#5c3600;border:1px solid #c98a16;border-radius:14px;padding:14px 18px;margin-bottom:16px}
-#pauseCard{border:1px solid #d2dedd;border-radius:16px;padding:18px;margin:16px 0;background:#fbfdfc}
+#pauseCard{border:2px solid #17605b;border-radius:16px;padding:18px;margin:16px 0;background:#eef7f4;box-shadow:0 4px 16px #173c4014}
+#pauseCard h2{margin:0 0 6px}#pauseTitle{font-size:1.15rem;margin:0}.pause-actions button{min-height:52px;font-size:1.05rem;font-weight:800;flex:1}
 .pause-actions,.pause-presets{display:flex;gap:10px;flex-wrap:wrap;margin:12px 0}
 .pause-presets button[aria-pressed="true"]{background:#17605b;color:#fff;border-color:#17605b}
 #pauseForm{align-items:end}#pauseError{color:#9b2839;font-weight:700;flex-basis:100%}

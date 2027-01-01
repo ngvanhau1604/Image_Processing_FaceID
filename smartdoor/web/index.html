@@ -4,8 +4,8 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Smart Door IoT · Quản lý khóa cửa</title>
-    <link rel="stylesheet" href="/assets/style.css?v=20270101-5" />
-    <script src="/assets/app.js?v=20270101-5" defer></script>
+    <link rel="stylesheet" href="/assets/style.css?v=20270101-6" />
+    <script src="/assets/app.js?v=20270101-6" defer></script>
   </head>
   <body>
     <header>
@@ -80,9 +80,9 @@
         </section>
         <section id="faces" class="panel" hidden>
           <h1 id="facesTitle">Cửa nhà bạn</h1>
-          <div id="visit" role="status">Chờ lượt truy cập</div>
           <section id="pauseCard" aria-label="Tạm tắt cửa">
-            <h2 id="pauseTitle">Cửa đang hoạt động</h2>
+            <h2>Tạm tắt cửa</h2>
+            <p id="pauseTitle"><strong>Cửa đang hoạt động</strong></p>
             <p id="pauseState">Nhận diện và mở cửa đang hoạt động bình thường.</p>
             <div class="pause-actions">
               <button class="btn-warning" id="pauseUnlock" type="button">Tạm tắt mở cửa</button>
@@ -104,6 +104,7 @@
               <button class="btn-secondary" id="cancelPause" type="button">Hủy</button>
             </form>
           </section>
+          <div id="visit" role="status">Chờ lượt truy cập</div>
           <div class="live">
             <canvas id="preview" hidden aria-label="Ảnh mới nhất từ thiết bị"></canvas>
             <div>
