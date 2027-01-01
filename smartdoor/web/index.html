@@ -4,8 +4,8 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Smart Door IoT · Quản lý khóa cửa</title>
-    <link rel="stylesheet" href="/assets/style.css?v=20270101-9" />
-    <script src="/assets/app.js?v=20270101-9" defer></script>
+    <link rel="stylesheet" href="/assets/style.css?v=20270101-10" />
+    <script src="/assets/app.js?v=20270101-10" defer></script>
   </head>
   <body>
     <header>
@@ -118,7 +118,7 @@
           </div>
           <h1>Thêm khuôn mặt</h1><p id="faceSteps">Bước 2 trong 3: chọn người, bấm Bắt đầu thu, làm theo hướng dẫn. Xong dùng được ngay.</p>
           <p id="enrollHelp">
-            Chọn người, bấm <strong>Bắt đầu thu</strong>, làm theo hướng dẫn góc trên màn hình khoảng 10 giây. Thu xong dùng được ngay; hiệu chỉnh tự động, không cần terminal. Thu thêm phiên có kính/không kính khi cần; hệ thống dùng tối đa 3 phiên gần nhất (trọng số 1,00 / 0,98 / 0,96).
+            Chọn người, bấm <strong>Bắt đầu thu</strong>, làm theo hướng dẫn góc trên màn hình khoảng 10 giây. Thu bằng camera ESP32 xong dùng được ngay. Thu bằng camera laptop/điện thoại xong, đứng trước ESP32: hệ thống tự kiểm tra, đạt tự kích hoạt và mở cửa ngay nếu người đã có quyền vào; chưa có quyền thì mẫu vẫn kích hoạt nhưng cửa chưa mở. Hiệu chỉnh tự động, không cần terminal. Thu thêm phiên có kính/không kính khi cần; hệ thống dùng tối đa 3 phiên gần nhất (trọng số 1,00 / 0,98 / 0,96).
           </p>
           <form id="enrollForm">
             <label>Người tham gia<select id="subject" required></select></label><label>Nguồn camera<select id="enrollSource"><option value="door">Camera ESP32 ở cửa</option><option value="browser">Camera laptop/điện thoại (chỉ thu mẫu)</option></select></label><label>Điều kiện<select id="enrollLabel">

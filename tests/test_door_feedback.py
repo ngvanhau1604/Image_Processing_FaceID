@@ -105,3 +105,12 @@ def test_late_arrival_skips_elapsed_ticks():
     assert [emit(ms) for ms in (2150, 1800, 1650, 950, 100)] == ["wait", "tick2", "none", "tick1", "none"]
     assert f.frame(10000, Decision("DENIED", "no_face"), [])[0] == "none"
     assert not f.waiting
+
+
+def test_auto_enrollment_signals_are_not_denied_beeps():
+    f = Feedback("boot")
+    faces = [FaceResult("unknown")]
+    assert f.frame(100, Decision("DENIED", "shadow_testing", 1), faces) == ("none", 350)
+    assert f.frame(700, Decision("DENIED", "approved_blocked", 1), faces) == ("none", 350)
+    assert f.frame(1300, Decision("DENIED", "auto_activated", 1), faces) == ("saved", 250)
+    assert f.frame(1900, Decision("DENIED", "auto_activated_hold", 1), faces) == ("none", 350)

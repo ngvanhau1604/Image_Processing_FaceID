@@ -62,6 +62,15 @@ class Feedback:
 
         expired = self.enrollment is not None and now >= self.enrollment
         self.enrollment = None
+        if reason == "auto_activated":
+            self.bad_since = self.absent = None
+            self.arrived = True
+            return "saved", 250
+        if reason in ("shadow_testing", "approved_blocked", "auto_activated_hold"):
+            # Automatic check in progress / just applied without permission:
+            # stay silent instead of a misleading denied beep.
+            self.bad_since = None
+            return "none", 350
         if result.status == "GRANTED":
             self.bad_since = self.absent = None
             self.arrived = True

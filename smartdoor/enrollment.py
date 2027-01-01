@@ -43,6 +43,11 @@ def start(payload: Enrollment, request: Request, actor=Depends(current_admin)):
             "SELECT 1 FROM enrollments WHERE device=? OR person=?", (payload.device, payload.person)
         ).fetchone() or db.execute("SELECT 1 FROM browser_enrollments WHERE person=? OR device=?", (payload.person, payload.device)).fetchone():
             raise HTTPException(409, "Thiết bị hoặc người này đang có phiên thu mẫu")
+        if db.execute(
+            "SELECT 1 FROM pending_enrollments WHERE device=? AND state IN ('testing','approved')",
+            (payload.device,),
+        ).fetchone():
+            raise HTTPException(409, "Đang tự kiểm tra mẫu camera web tại cửa, đợi kết luận rồi thu tiếp")
         if payload.label not in LABELS or payload.mode not in ("guided","manual"):
             raise HTTPException(422, "Nhãn hoặc chế độ thu mẫu không hợp lệ")
         db.execute(

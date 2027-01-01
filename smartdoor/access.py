@@ -16,7 +16,7 @@ from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel
 from .admin import change, current_admin
 from .enrollment import collect, expire, progress as enrollment_progress
-from .browser_enrollment import shadow_score
+from .browser_enrollment import maybe_progress_auto, pause_testing, shadow_score
 from .feedback import Feedback
 from .protocol import (
     BENCH_REST, SIM_REST, PULSE, VERIFY, DEVICE, HEX, WINDOW, Ticket, response_text,
@@ -69,6 +69,48 @@ class Visit:
     people: frozenset[int]
     revision: int
     until: float
+
+
+def apply_gate(result, gate):
+    """Withhold/relabel a door result for an automatic shadow-test subject.
+
+    The gate can only deny or relabel; it never grants. Manual admin opens
+    and grants belonging to other people are untouched. After activation an
+    authorized subject is not gated, so the normal confirm/interlock
+    pipeline opens the door immediately.
+    """
+    if not gate or result.status == "ERROR" or result.reason == "manual":
+        return result
+    subjects = gate.get("persons") or {}
+    if not subjects:
+        return result
+    target = None
+    if result.waiting and result.waiting <= subjects.keys():
+        target = min(result.waiting)
+    elif (
+        result.status == "GRANTED"
+        and result.person in subjects
+        and not (result.admitted - subjects.keys())
+    ):
+        target = result.person
+    elif result.reason in (
+        "confirm_face", "cooldown", "liveness_retry", "permission_denied",
+    ) and result.person in subjects:
+        target = result.person
+    else:
+        # A counted shadow frame is presumed to be the subject even when the
+        # not-yet-applied sample makes the live result "unknown".
+        for person, (reason, presumed) in subjects.items():
+            if presumed and result.reason in ("unknown", "no_authorized") and result.person in (None, person):
+                target = person
+                break
+    if target is None:
+        return result
+    return Decision(
+        "DENIED", subjects[target][0], target,
+        score=result.score, runner_up=result.runner_up, candidate=result.candidate,
+        liveness_status=result.liveness_status, liveness_score=result.liveness_score,
+    )
 
 
 def keep_visit(state, db, device, ticket, result, continuous, session, disabled, version):
@@ -508,8 +550,7 @@ def verify_frame(request, body, state):
         start = monotonic()
         faces, scores = ([], {}) if session or (pause_info(device) or {}).get("mode") == "recognition" else recognize(db, device, obs, state.gallery, version)
         stats["recognize_ms"] = round(1000*(monotonic()-start), 1)
-        if not session:
-            shadow_score(db, device, obs)
+        gate = shadow_score(db, device, obs, door_enrolling=bool(session))
         digest = sha256(body).hexdigest() if any(f.reason == "permitted" for f in faces) else None
         log.debug("stages_ms=%s match_ms=%.1f", timings, (monotonic()-start)*1000)
         # This optional hint can only invalidate evidence, never authorize a grant.
@@ -522,6 +563,13 @@ def verify_frame(request, body, state):
         result = evaluate(db, device, ticket, obs, body, session, faces, scores, state.started_at, digest, continuous,
                           getattr(getattr(state, "liveness", None), "mode", "observe"))
         result = keep_visit(state, db, device, ticket, result, continuous, session, disabled, version)
+        if gate and gate.get("activated"):
+            state.gallery.clear()
+            state.continuity.pop(ticket.device, None)
+            state.preview.pop(ticket.device, None)
+            state.feedback.pop(ticket.device, None)
+            state.visits.pop(ticket.device, None)
+        result = apply_gate(result, gate)
         stats["evaluate_ms"] = round(1000*(monotonic()-start)-stats["recognize_ms"], 1)
         if result.reason == "enrollment_complete":
             state.gallery.clear()
@@ -536,9 +584,21 @@ def verify_frame(request, body, state):
         if now_ms() >= expires:
             result = Decision("ERROR", "processing_timeout")
         commit_started = monotonic()
+        # Snapshot identity onto history so deleting the person later keeps
+        # the door log readable (samples/permission are still removed).
+        snapshot_ids = {result.person} | {f.person for f in faces}
+        snapshots = {
+            r["id"]: (r["name"], r["code"])
+            for r in db.execute(
+                "SELECT id,name,code FROM people WHERE id IN (%s)"
+                % ",".join("?" for _ in snapshot_ids if _),
+                tuple(i for i in snapshot_ids if i),
+            )
+        } if any(snapshot_ids) else {}
+        person_name, person_code = snapshots.get(result.person, (None, None))
         event = db.execute(
-            """INSERT INTO events(device,boot,request,time,person,decision,reason,actor,score,runner_up,execution,candidate,profile,frame_digest,face_count,sent_at,gallery_revision,liveness_status,liveness_score,liveness_mode)
-                      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            """INSERT INTO events(device,boot,request,time,person,decision,reason,actor,score,runner_up,execution,candidate,profile,frame_digest,face_count,sent_at,gallery_revision,liveness_status,liveness_score,liveness_mode,person_name,person_code,person_history_id)
+                      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (
                 ticket.device,
                 ticket.boot,
@@ -560,12 +620,22 @@ def verify_frame(request, body, state):
                 result.liveness_status,
                 result.liveness_score,
                 getattr(getattr(state, "liveness", None), "mode", None),
+                person_name,
+                person_code,
+                result.person,
             ),
         ).lastrowid
         if faces:
             db.executemany(
-                "INSERT INTO event_faces(event,position,person,reason) VALUES(?,?,?,?)",
-                [(event, i, face.person, face.reason) for i, face in enumerate(faces)],
+                "INSERT INTO event_faces(event,position,person,reason,person_name,person_code,person_history_id) VALUES(?,?,?,?,?,?,?)",
+                [
+                    (
+                        event, i, face.person, face.reason,
+                        *snapshots.get(face.person, (None, None)),
+                        face.person,
+                    )
+                    for i, face in enumerate(faces)
+                ],
             )
         if session or result.status == "ERROR":
             state.visits.pop(ticket.device, None)
@@ -762,7 +832,7 @@ def set_pause(device: str, payload: PauseChoice, request: Request, actor=Depends
         request.app.state.feedback.pop(device, None)
         if payload.mode == "recognition":
             db.execute("DELETE FROM browser_enrollments WHERE device=?", (device,))
-            db.execute("UPDATE pending_enrollments SET state='pending',test_expires=NULL,test_stats=NULL WHERE device=? AND state='testing'", (device,))
+            pause_testing(db, device)
         audit(db, actor, "pause_set", f"{device}/{payload.mode}/{'until_reenabled' if until is None else until}")
         row = db.execute("SELECT * FROM devices WHERE id=?", (device,)).fetchone()
         return {"pause": pause_info(row, now)}
@@ -780,6 +850,12 @@ def clear_pause(device: str, request: Request, actor=Depends(current_admin)):
         request.app.state.feedback.pop(device, None)
         if old:
             audit(db, actor, "pause_cleared", f"{device}/{old['mode']}")
+        # Re-enabling recognition resumes an interrupted automatic test;
+        # re-enabling unlock lets a passing authorized subject open normally.
+        progress = maybe_progress_auto(db, device=device)
+        if progress["activated"]:
+            request.app.state.gallery.clear()
+            request.app.state.preview.pop(device, None)
     return {"pause": None}
 
 @router.get("/devices/health")
@@ -835,7 +911,7 @@ def health(request: Request, actor=Depends(current_admin)):
         return result
 
 
-INTERMEDIATE_REASONS = {"paused_recognition","confirm_face","pulse_active","awaiting_stop","cooldown","block_active","single_pulse","wait_until_clear","authorized_wait","duplicate_frame","context_changed","sample_collected","duplicate_sample","no_face"}
+INTERMEDIATE_REASONS = {"paused_recognition","shadow_testing","auto_activated","auto_activated_hold","approved_blocked","confirm_face","pulse_active","awaiting_stop","cooldown","block_active","single_pulse","wait_until_clear","authorized_wait","duplicate_frame","context_changed","sample_collected","duplicate_sample","no_face"}
 def _norm(text):
     return "".join(c for c in unicodedata.normalize("NFD", text or "") if unicodedata.category(c) != "Mn").replace("đ","d").replace("Đ","D").lower()
 def _visit_event_rows(db, device=None, since=None, until=None, after_id=None):
@@ -845,21 +921,23 @@ def _visit_event_rows(db, device=None, since=None, until=None, after_id=None):
         if val is not None:
             clauses.append(pred)
             args.append(val)
-    rows=[dict(r,faces=[]) for r in db.execute(f"SELECT e.*,p.name,p.code FROM events e LEFT JOIN people p ON p.id=e.person WHERE {' AND '.join(clauses)} ORDER BY e.id",args)]
+    rows=[dict(r,faces=[]) for r in db.execute(f"SELECT e.*,COALESCE(p.name,e.person_name) AS name,COALESCE(p.code,e.person_code) AS code FROM events e LEFT JOIN people p ON p.id=e.person WHERE {' AND '.join(clauses)} ORDER BY e.id",args)]
     by={r['id']:r for r in rows}
     if by:
         ids=list(by)
         for i in range(0,len(ids),500):
             chunk=ids[i:i+500]
             slots=','.join('?'*len(chunk))
-            for r in db.execute(f"SELECT f.event,f.position,f.person,f.reason,p.name,p.code FROM event_faces f LEFT JOIN people p ON p.id=f.person WHERE f.event IN ({slots}) ORDER BY f.event,f.position",chunk):
+            for r in db.execute(f"SELECT f.event,f.position,f.person,f.person_history_id,f.reason,COALESCE(p.name,f.person_name) AS name,COALESCE(p.code,f.person_code) AS code FROM event_faces f LEFT JOIN people p ON p.id=f.person WHERE f.event IN ({slots}) ORDER BY f.event,f.position",chunk):
                 by[r['event']]['faces'].append(dict(r))
     return rows
 def _group_visits(rows, person=None):
     visits=[]
     cur=None
+    def identity(row):
+        return row.get('person') or row.get('person_history_id')
     def signature(e):
-        people=tuple(sorted({f['person'] for f in e['faces'] if f['person']} | ({e['person']} if e['person'] else set())))
+        people=tuple(sorted({identity(f) for f in e['faces'] if identity(f)} | ({identity(e)} if identity(e) else set())))
         return (e['device'],e['boot'],people, 'manual' if e['reason']=='manual' else '')
     def finish():
         nonlocal cur
@@ -880,11 +958,11 @@ def _group_visits(rows, person=None):
         rep=grants[0] if grants else terminal[-1] if terminal else awaiting[-1]
         people={}
         for e in items:
-            if e['person']:
-                people[e['person']]={'id':e['person'],'name':e.get('name'),'code':e.get('code')}
+            if identity(e):
+                people[identity(e)]={'id':identity(e),'name':e.get('name'),'code':e.get('code'),'deleted':e.get('person') is None}
             for f in e['faces']:
-                if f['person']:
-                    people[f['person']]={'id':f['person'],'name':f.get('name'),'code':f.get('code')}
+                if identity(f):
+                    people[identity(f)]={'id':identity(f),'name':f.get('name'),'code':f.get('code'),'deleted':f.get('person') is None}
         reasons_all={e['reason'] for e in items}|{f['reason'] for e in items for f in e['faces']}
         cause=('manual' if rep['reason']=='manual' else 'success' if outcome=='success' else
                'technical' if any(e['decision']=='ERROR' for e in items) or awaiting_fault or reasons_all & {'pulse_overrun','ai_unavailable','calibration_required','processing_timeout'} else
@@ -897,7 +975,7 @@ def _group_visits(rows, person=None):
         tailgating=bool(outcome=='success' and rep['reason']!='manual' and any(
             len(e['faces'])>=2
             and any(f['reason'] in ('unknown','permission_denied') for f in e['faces'])
-            and any(f['reason']=='permitted' or (rep['person'] and f['person']==rep['person']) for f in e['faces'])
+            and any(f['reason']=='permitted' or (identity(rep) and identity(f)==identity(rep)) for f in e['faces'])
             for e in items))
         visits.append({**rep,'outcome':outcome,'cause':cause,'tailgating':tailgating,'visit_start':items[0]['time'],'visit_end':items[-1]['time'],'frame_count':len(items),'people':list(people.values()),'manual':rep['reason']=='manual'})
         cur=None
@@ -930,7 +1008,8 @@ def _history_visits(state, store, device, since, until, person):
     Two kinds of old-row mutation are handled explicitly:
     * ACK updates execution/pulse_ms/stopped_at on an existing grant, so
       grant execution fields are refreshed on every cached poll.
-    * Admin rename/delete changes people (delete also nulls event people);
+    * Admin rename/delete changes people (delete detaches event people,
+      keeping name/code snapshots);
       the people snapshot plus audit head therefore force a full rebuild.
     Time-window queries bypass the cache and keep their legacy semantics.
     """
@@ -1034,7 +1113,8 @@ def visits(request: Request, actor=Depends(current_admin), device: str|None=None
             continue
         for p in v['people']:
             # Only count admitted/grant person when known; fallback people in visit.
-            if v.get('person') and p['id']!=v['person']:
+            rep_person = v.get('person') or v.get('person_history_id')
+            if rep_person and p['id']!=rep_person:
                 continue
             o=opens.setdefault(p['id'],{**p,'person':p['id'],'count':0})
             o['count']+=1
@@ -1069,8 +1149,8 @@ def events(
             clauses.append(predicate)
             args.append(value)
     if person is not None:
-        clauses.append("(e.person=? OR EXISTS (SELECT 1 FROM event_faces f WHERE f.event=e.id AND f.person=?))")
-        args.extend([person, person])
+        clauses.append("(e.person=? OR e.person_history_id=? OR EXISTS (SELECT 1 FROM event_faces f WHERE f.event=e.id AND (f.person=? OR f.person_history_id=?)))")
+        args.extend([person, person, person, person])
     if reason:
         owner = " AND f.person=?" if person is not None else ""
         clauses.append(
@@ -1089,14 +1169,14 @@ def events(
         raise HTTPException(422, "Danh mục lịch sử không hợp lệ")
     if q:
         clauses.append(
-            "(p.name LIKE ? OR p.code LIKE ? OR e.reason LIKE ? OR EXISTS "
-            "(SELECT 1 FROM event_faces f JOIN people fp ON fp.id=f.person "
-            "WHERE f.event=e.id AND (fp.name LIKE ? OR fp.code LIKE ?)))")
-        args.extend([f"%{q}%"] * 5)
+            "(p.name LIKE ? OR p.code LIKE ? OR e.person_name LIKE ? OR e.person_code LIKE ? OR e.reason LIKE ? OR EXISTS "
+            "(SELECT 1 FROM event_faces f LEFT JOIN people fp ON fp.id=f.person "
+            "WHERE f.event=e.id AND (fp.name LIKE ? OR fp.code LIKE ? OR f.person_name LIKE ? OR f.person_code LIKE ?)))")
+        args.extend([f"%{q}%"] * 9)
     order = {
         "time_desc": "e.id DESC",
         "time_asc": "e.id ASC",
-        "name": "p.name IS NULL, p.name, e.id DESC",
+        "name": "COALESCE(p.name,e.person_name) IS NULL, COALESCE(p.name,e.person_name), e.id DESC",
         "result": "e.decision<>'GRANTED', e.id DESC",
     }.get(sort)
     if order is None:
@@ -1106,7 +1186,7 @@ def events(
         page = {
             r["id"]: dict(r, faces=[])
             for r in db.execute(
-                f"""SELECT e.*, p.name FROM events e LEFT JOIN people p ON p.id=e.person
+                f"""SELECT e.*, COALESCE(p.name,e.person_name) AS name, COALESCE(p.code,e.person_code) AS code FROM events e LEFT JOIN people p ON p.id=e.person
                     WHERE {where} ORDER BY {order} LIMIT ? OFFSET ?""",
                 (*args, limit, offset),
             )
@@ -1114,7 +1194,7 @@ def events(
         if page:
             slots = ",".join("?" for _ in page)
             for row in db.execute(
-                f"""SELECT f.event, f.position, f.person, f.reason, p.name, p.code FROM event_faces f
+                f"""SELECT f.event, f.position, f.person, f.person_history_id, f.reason, COALESCE(p.name,f.person_name) AS name, COALESCE(p.code,f.person_code) AS code FROM event_faces f
                     LEFT JOIN people p ON p.id=f.person WHERE f.event IN ({slots})
                     ORDER BY f.event, f.position""", tuple(page)
             ):
@@ -1139,14 +1219,15 @@ def events_summary(
             clauses.append(predicate)
             args.append(value)
     if person is not None:
-        clauses.append("(e.person=? OR EXISTS (SELECT 1 FROM event_faces f WHERE f.event=e.id AND f.person=?))")
-        args.extend([person, person])
+        clauses.append("(e.person=? OR e.person_history_id=? OR EXISTS (SELECT 1 FROM event_faces f WHERE f.event=e.id AND (f.person=? OR f.person_history_id=?)))")
+        args.extend([person, person, person, person])
     if q:
         clauses.append(
             "(EXISTS (SELECT 1 FROM people p WHERE p.id=e.person AND (p.name LIKE ? OR p.code LIKE ?)) "
-            "OR e.reason LIKE ? OR EXISTS (SELECT 1 FROM event_faces f JOIN people fp ON fp.id=f.person "
-            "WHERE f.event=e.id AND (fp.name LIKE ? OR fp.code LIKE ?)))")
-        args.extend([f"%{q}%"] * 5)
+            "OR e.person_name LIKE ? OR e.person_code LIKE ? "
+            "OR e.reason LIKE ? OR EXISTS (SELECT 1 FROM event_faces f LEFT JOIN people fp ON fp.id=f.person "
+            "WHERE f.event=e.id AND (fp.name LIKE ? OR fp.code LIKE ? OR f.person_name LIKE ? OR f.person_code LIKE ?)))")
+        args.extend([f"%{q}%"] * 9)
     where = " AND ".join(clauses) or "1"
     with request.app.state.store.transaction(False) as db:
         row = db.execute(
@@ -1155,9 +1236,13 @@ def events_summary(
                        SUM(e.decision<>'GRANTED') failed
                 FROM events e WHERE {where}""", args).fetchone()
         opens = [dict(r) for r in db.execute(
-            f"""SELECT e.person, p.name, p.code, COUNT(*) count
+            f"""SELECT COALESCE(e.person,e.person_history_id) AS person,
+                       COALESCE(p.name,e.person_name) AS name,
+                       COALESCE(p.code,e.person_code) AS code,
+                       MAX(e.person IS NULL AND e.person_history_id IS NOT NULL) AS deleted,
+                       COUNT(*) count
                 FROM events e LEFT JOIN people p ON p.id=e.person
                 WHERE {where} AND e.decision='GRANTED'
-                GROUP BY e.person ORDER BY count DESC, p.name""", args)]
+                GROUP BY COALESCE(e.person,e.person_history_id) ORDER BY count DESC, name""", args)]
     return {"all": row[0] or 0, "success": row[1] or 0, "failed": row[2] or 0,
             "opens_by_person": opens, "since": since, "until": until}

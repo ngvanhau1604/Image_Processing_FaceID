@@ -1,5 +1,9 @@
-"""Browser-camera enrollment: collect to pending, shadow-test at door, activate separately.
+"""Browser-camera enrollment with automatic door shadow test and activation.
 
+Collect on phone/laptop web camera, then the system shadow-tests the sample
+at the ESP32 door by itself. A passing sample is activated immediately; a
+person who already has door permission can then open the door through the
+normal confirm/interlock pipeline. Activation never grants permission.
 Web camera never authenticates/unlocks. ESP32 door remains sole verifier.
 Pending vectors live outside templates, so gallery revision/calibration/weights
 do not change before activation.
@@ -7,6 +11,7 @@ do not change before activation.
 
 import hashlib
 import json
+import logging
 import secrets
 from io import BytesIO
 import numpy as np
@@ -39,6 +44,10 @@ MAX_PIXELS = 1_000_000
 SHADOW_WARMUP = 5  # entry frames discarded: pose/distance not yet stable
 SHADOW_TARGET = 20  # scored frames before a fail conclusion
 SHADOW_MIN = 10
+ACTIVATED_MS = 600_000  # activated status row kept briefly for the web UI
+AUTO_CYCLES = 3  # back-to-back automatic test windows after collection
+MAX_CYCLES = 6  # presence-triggered retests after timeout are also bounded
+log = logging.getLogger(__name__)
 
 
 class BrowserEnrollment(BaseModel):
@@ -72,10 +81,8 @@ def cleanup(db, now=None):
             "UPDATE pending_enrollments SET state='pending',test_expires=NULL,test_stats=? WHERE id=?",
             (json.dumps(stats), r[0]),
         )
-    db.execute(
-        "UPDATE pending_enrollments SET state='pending',approved_until=NULL,test_stats=NULL WHERE state='approved' AND approved_until<=?",
-        (now,),
-    )
+    # Approved rows are retried by maybe_progress_auto/shadow_score until the
+    # pending row itself expires; do not silently drop a passing conclusion.
     db.execute("DELETE FROM pending_enrollments WHERE expires<=?", (now,))
 
 
@@ -86,6 +93,310 @@ def _pause(db, device):
     if r and r[0] and (r[1] is None or r[1] > now_ms()):
         return r[0]
     return None
+
+
+class _Blocked(Exception):
+    """Activation cannot be applied yet; sample stays out of the gallery."""
+
+    def __init__(self, code, message, transient=False):
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.transient = transient
+
+
+def _stats(row):
+    try:
+        stats = json.loads(row["test_stats"] or "{}")
+    except (TypeError, ValueError):
+        stats = {}
+    return stats if isinstance(stats, dict) else {}
+
+
+def _fresh_stats(cycle, auto=True):
+    return {
+        "scores": [],
+        "margins": [],
+        "passes": 0,
+        "consecutive": 0,
+        "max_consecutive": 0,
+        "skipped": 0,
+        "other_skipped": 0,
+        "warmup": SHADOW_WARMUP,
+        "target": SHADOW_TARGET,
+        "conclusion": None,
+        "auto": auto,
+        "cycle": cycle,
+    }
+
+
+def _allowed(db, person, device):
+    return bool(
+        db.execute(
+            "SELECT 1 FROM permissions WHERE person=? AND device=?",
+            (person, device),
+        ).fetchone()
+    )
+
+
+def _arm_block(db, row):
+    """Why an automatic shadow test cannot start now, or None."""
+    device = db.execute(
+        "SELECT simulated FROM devices WHERE id=?", (row["device"],)
+    ).fetchone()
+    if not device or device[0]:
+        return "device_unavailable"
+    person = db.execute(
+        "SELECT consent FROM people WHERE id=?", (row["person"],)
+    ).fetchone()
+    if not person or not person[0]:
+        return "consent_missing"
+    if _pause(db, row["device"]) == "recognition":
+        return "recognition_paused"
+    if db.execute(
+        "SELECT 1 FROM enrollments WHERE device=? AND expires>?",
+        (row["device"], now_ms()),
+    ).fetchone():
+        return "door_enrollment"
+    if db.execute(
+        "SELECT 1 FROM pending_enrollments WHERE device=? AND state='testing' AND id<>?",
+        (row["device"], row["id"]),
+    ).fetchone():
+        return "waiting_other_test"
+    return None
+
+
+def _arm(db, row, cycle, actor="system", auto=True, now=None):
+    now = now or now_ms()
+    db.execute(
+        "UPDATE pending_enrollments SET state='testing',test_expires=?,approved_until=NULL,"
+        "test_stats=?,gallery_revision=? WHERE id=?",
+        (now + TEST_MS, json.dumps(_fresh_stats(cycle, auto)), revision(db), row["id"]),
+    )
+    audit(
+        db,
+        actor,
+        "auto_shadow_test_started" if auto else "start_pending_shadow_test",
+        f"{row['person']}/pending:{row['id']}/cycle:{cycle}",
+    )
+    return now + TEST_MS
+
+
+def pause_testing(db, device):
+    """Recognition pause stops a shadow test without losing its conclusion."""
+    for row in db.execute(
+        "SELECT * FROM pending_enrollments WHERE device=? AND state='testing'",
+        (device,),
+    ).fetchall():
+        stats = _stats(row)
+        stats["conclusion"] = "recognition_paused"
+        db.execute(
+            "UPDATE pending_enrollments SET state='pending',test_expires=NULL,test_stats=? WHERE id=?",
+            (json.dumps(stats), row["id"]),
+        )
+
+
+def _try_activate(db, row, actor="system", auto=True):
+    """Apply a passing pending sample, or raise _Blocked with no partial write.
+
+    Runs inside a savepoint because shadow_score catches errors inside the
+    door-verify transaction: a separation/calibration failure must roll back
+    the inserted session/templates, never commit half an activation.
+    Permission rows are deliberately untouched.
+    """
+    db.execute("SAVEPOINT browser_activate")
+    try:
+        row = db.execute(
+            "SELECT * FROM pending_enrollments WHERE id=?", (row["id"],)
+        ).fetchone()
+        if not row or row["state"] not in ("approved", "testing"):
+            raise _Blocked("not_approved", "Mẫu chưa đạt kiểm tra tại cửa")
+        if row["gallery_revision"] != revision(db):
+            raise _Blocked(
+                "gallery_changed", "Thư viện mẫu đã đổi, hệ thống sẽ kiểm tra lại tại cửa"
+            )
+        if _pause(db, row["device"]) == "recognition":
+            raise _Blocked(
+                "recognition_paused",
+                "Đang tạm tắt nhận diện, mở lại để hệ thống tự áp dụng mẫu",
+                transient=True,
+            )
+        person = db.execute(
+            "SELECT consent FROM people WHERE id=?", (row["person"],)
+        ).fetchone()
+        device = db.execute(
+            "SELECT * FROM devices WHERE id=?", (row["device"],)
+        ).fetchone()
+        if not person or not person[0]:
+            raise _Blocked("consent_missing", "Chưa có sự đồng ý thu mẫu")
+        if not device or device["simulated"]:
+            raise _Blocked("device_unavailable", "Không tìm thấy cửa thật đích")
+        if device["manual_until"] and device["manual_until"] > now_ms():
+            raise _Blocked(
+                "manual_unlock", "Đang có lệnh mở thủ công, hệ thống sẽ tự áp dụng ngay sau đó",
+                transient=True,
+            )
+        before = {
+            d["id"]: calibration_state(d, revision(db))
+            for d in db.execute("SELECT * FROM devices WHERE simulated=0")
+        }
+        sid = db.execute(
+            "INSERT INTO enrollment_sessions(person,created_at,label,profile,sample_count,active,source,bins,mode) "
+            "VALUES(?,?,?,?,?,1,'browser_camera',?,?)",
+            (
+                row["person"],
+                now_ms(),
+                row["label"],
+                PROFILE,
+                row["sample_count"],
+                row["bins"],
+                row["mode"],
+            ),
+        ).lastrowid
+        db.execute(
+            "INSERT INTO templates(person,profile,vector,session) SELECT ?,?,vector,? FROM pending_templates WHERE pending=?",
+            (row["person"], PROFILE, sid, row["id"]),
+        )
+        archived = _archive_excess(db, row["person"])
+        _preserve_calibration(db, row["person"])
+        auto_recover_calibration(db)
+        for d in db.execute("SELECT * FROM devices WHERE simulated=0"):
+            if d["threshold"] and not _gallery_separation_ok(db, d["threshold"]):
+                raise _Blocked(
+                    "separation",
+                    "Mẫu web làm các người quá giống nhau, chưa áp dụng; hãy xóa mẫu chờ và thu lại",
+                )
+            if before.get(d["id"]) in ("current", "legacy") and calibration_state(
+                d, revision(db)
+            ) not in ("current", "legacy"):
+                raise _Blocked(
+                    "calibration",
+                    "Áp dụng mẫu sẽ làm hiệu chỉnh cửa bị chặn, chưa áp dụng; hãy xóa mẫu chờ và thu lại",
+                )
+        stats = _stats(row)
+        stats.update(
+            conclusion="passed",
+            activated_at=now_ms(),
+            session=sid,
+            allowed=_allowed(db, row["person"], row["device"]),
+            block_reason=None,
+            block_message=None,
+        )
+        # Keep only a short-lived status row for the UI; vectors now live in
+        # templates, so drop the pending copies.
+        db.execute("DELETE FROM pending_templates WHERE pending=?", (row["id"],))
+        db.execute(
+            "UPDATE pending_enrollments SET state='activated',test_expires=NULL,approved_until=NULL,"
+            "expires=?,test_stats=? WHERE id=?",
+            (now_ms() + ACTIVATED_MS, json.dumps(stats), row["id"]),
+        )
+        audit(
+            db,
+            actor,
+            "auto_activate_browser_enrollment" if auto else "activate_browser_enrollment",
+            f"{row['person']}/session:{sid}/archived:{archived}",
+        )
+        db.execute("RELEASE browser_activate")
+        return sid, archived
+    except BaseException:
+        db.execute("ROLLBACK TO browser_activate")
+        db.execute("RELEASE browser_activate")
+        raise
+
+
+def _handle_block(db, row, stats, blocked):
+    """Record why a passing sample is not applied; return gate reason or None."""
+    stats = dict(stats)
+    stats["block_reason"] = blocked.code
+    stats["block_message"] = blocked.message
+    if blocked.code == "gallery_changed":
+        stats["conclusion"] = "gallery_changed"
+        db.execute(
+            "UPDATE pending_enrollments SET state='pending',test_expires=NULL,approved_until=NULL,test_stats=? WHERE id=?",
+            (json.dumps(stats), row["id"]),
+        )
+        return None
+    if blocked.transient:
+        stats["conclusion"] = "passed"
+        db.execute(
+            "UPDATE pending_enrollments SET state='approved',test_expires=NULL,approved_until=?,test_stats=? WHERE id=?",
+            (now_ms() + APPROVED_MS, json.dumps(stats), row["id"]),
+        )
+        return "approved_blocked"
+    stats["conclusion"] = "blocked"
+    db.execute(
+        "UPDATE pending_enrollments SET state='pending',test_expires=NULL,approved_until=NULL,"
+        "gallery_revision=?,test_stats=? WHERE id=?",
+        (revision(db), json.dumps(stats), row["id"]),
+    )
+    return None
+
+
+def maybe_progress_auto(db, device=None, person=None):
+    """Advance automatic pending samples: activate passing, arm waiting.
+
+    Called after collection, from the pending-list poll, when a pause is
+    cleared, and on door frames. Failed samples are never retested
+    automatically; timeout samples rearm for a bounded number of windows
+    here and by subject presence at the door afterwards.
+    """
+    cleanup(db)
+    progress = {"armed": [], "activated": [], "blocked": []}
+    clauses, args = [], []
+    if device is not None:
+        clauses.append("device=?")
+        args.append(device)
+    if person is not None:
+        clauses.append("person=?")
+        args.append(person)
+    where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+    for row in db.execute(
+        f"SELECT * FROM pending_enrollments{where} AND state='approved' ORDER BY created_at,id"
+        if where
+        else "SELECT * FROM pending_enrollments WHERE state='approved' ORDER BY created_at,id",
+        args,
+    ).fetchall():
+        stats = _stats(row)
+        try:
+            _try_activate(db, row)
+            progress["activated"].append((row["id"], row["person"]))
+        except _Blocked as blocked:
+            if stats.get("block_reason") != blocked.code:
+                audit(
+                    db, "system", "auto_activate_blocked",
+                    f"{row['person']}/pending:{row['id']}/{blocked.code}",
+                )
+            _handle_block(db, row, stats, blocked)
+            progress["blocked"].append((row["id"], row["person"], blocked.code))
+    for row in db.execute(
+        f"SELECT * FROM pending_enrollments{where} AND state='pending' ORDER BY created_at,id"
+        if where
+        else "SELECT * FROM pending_enrollments WHERE state='pending' ORDER BY created_at,id",
+        args,
+    ).fetchall():
+        stats = _stats(row)
+        conclusion = stats.get("conclusion")
+        cycle = int(stats.get("cycle") or 0)
+        if conclusion == "failed":
+            continue
+        if conclusion == "blocked" and row["gallery_revision"] == revision(db):
+            continue  # retest only after the gallery actually changes
+        if conclusion == "timeout" and cycle >= AUTO_CYCLES:
+            continue  # subject presence at the door rearms from here
+        if cycle >= MAX_CYCLES and conclusion not in (None,):
+            continue
+        block = _arm_block(db, row)
+        if block:
+            if conclusion != block:
+                stats["conclusion"] = block
+                db.execute(
+                    "UPDATE pending_enrollments SET test_stats=? WHERE id=?",
+                    (json.dumps(stats), row["id"]),
+                )
+            continue
+        _arm(db, row, cycle + 1)
+        progress["armed"].append((row["id"], row["person"]))
+    return progress
 
 
 def _progress(db, token_hash):
@@ -138,10 +449,13 @@ def start_browser(
         if db.execute("SELECT 1 FROM browser_enrollments").fetchone():
             raise HTTPException(409, "Đang có phiên thu bằng camera web")
         if db.execute(
-            "SELECT 1 FROM pending_enrollments WHERE person=?", (payload.person,)
+            "SELECT 1 FROM pending_enrollments WHERE person=? AND state<>'activated'",
+            (payload.person,),
         ).fetchone():
-            raise HTTPException(409, "Người này đã có mẫu web chờ thử/kích hoạt")
-        if db.execute("SELECT COUNT(*) FROM pending_enrollments").fetchone()[0] >= 3:
+            raise HTTPException(409, "Người này đã có mẫu web đang tự kiểm tra/chờ áp dụng")
+        if db.execute(
+            "SELECT COUNT(*) FROM pending_enrollments WHERE state<>'activated'"
+        ).fetchone()[0] >= 3:
             raise HTTPException(409, "Đã đủ 3 mẫu chờ toàn hệ thống")
         db.execute(
             "INSERT INTO browser_enrollments VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -366,12 +680,46 @@ async def browser_frame(token: str, request: Request, actor=Depends(current_admi
                     f"{row['person']}/pending:{pending_id}",
                 )
                 reason = "pending_created"
+                # Automatic flow: enter the door shadow test right away.
+                # Passing there activates without any further button.
+                maybe_progress_auto(db, device=row["device"], person=row["person"])
+            auto_state = None
+            instruction = None
+            allowed = _allowed(db, row["person"], row["device"])
+            if pending_id:
+                prow = db.execute(
+                    "SELECT state,test_stats FROM pending_enrollments WHERE id=?",
+                    (pending_id,),
+                ).fetchone()
+                if prow:
+                    auto_state = prow["state"]
+                    conclusion = _stats(prow).get("conclusion")
+                    if auto_state == "testing":
+                        instruction = (
+                            "Đã thu xong. Hệ thống đang tự kiểm tra tại cửa: đứng giữa khung "
+                            "45–50 cm trước ESP32, mặt thẳng. Đạt sẽ tự kích hoạt"
+                            + (" và mở cửa ngay." if allowed else
+                               "; người này chưa có quyền vào nên cửa chưa mở.")
+                        )
+                    elif conclusion == "recognition_paused":
+                        instruction = (
+                            "Đã thu xong. Đang tạm tắt nhận diện; mở lại nhận diện rồi "
+                            "đứng trước ESP32, hệ thống sẽ tự kiểm tra và tự kích hoạt nếu đạt."
+                        )
+                    else:
+                        instruction = (
+                            "Đã thu xong. Đứng giữa khung 45–50 cm trước ESP32, mặt thẳng; "
+                            "hệ thống sẽ tự kiểm tra và tự kích hoạt nếu đạt."
+                        )
             result = {
                 "reason": reason,
                 "collected": count,
                 "target": row["target"],
                 "progress": prog,
                 "pending_id": pending_id,
+                "auto_state": auto_state,
+                "allowed": allowed,
+                "instruction": instruction,
             }
             if not pending_id:
                 db.execute(
@@ -388,58 +736,55 @@ def list_pending(
     request: Request, person: int | None = None, actor=Depends(current_admin)
 ):
     with change(request) as db:
-        cleanup(db)
+        # The poll itself advances the automatic flow, so a passing sample
+        # is applied even if the door camera is momentarily offline.
+        progress = maybe_progress_auto(db, person=person)
         q = (
             "SELECT * FROM pending_enrollments"
             + (" WHERE person=?" if person else "")
-            + " ORDER BY created_at DESC"
+            + " ORDER BY created_at DESC,id DESC"
         )
         rows = [dict(r) for r in db.execute(q, (person,) if person else ())]
         for r in rows:
             r["test_stats"] = (
                 json.loads(r["test_stats"]) if r.get("test_stats") else None
             )
-        return rows
+            r["allowed"] = _allowed(db, r["person"], r["device"])
+            r["pause"] = _pause(db, r["device"])
+    if progress["activated"]:
+        state = request.app.state
+        state.gallery.clear()
+        for _, person_id in progress["activated"]:
+            for r in rows:
+                if r["person"] == person_id:
+                    state.continuity.pop(r["device"], None)
+                    state.preview.pop(r["device"], None)
+                    state.feedback.pop(r["device"], None)
+                    state.visits.pop(r["device"], None)
+    return rows
 
 
 @router.post("/browser-enrollments/pending/{pid}/test")
 def start_test(pid: int, request: Request, actor=Depends(current_admin)):
+    """Legacy/manual retest endpoint; the web UI no longer needs it."""
     _origin(request)
-    now = now_ms()
     with change(request) as db:
-        cleanup(db, now)
+        cleanup(db)
         row = db.execute(
             "SELECT * FROM pending_enrollments WHERE id=?", (pid,)
         ).fetchone()
         if not row or row["state"] not in ("pending", "approved"):
             raise HTTPException(409, "Mẫu chờ không ở trạng thái thử được")
-        if _pause(db, row["device"]) != "unlock":
-            raise HTTPException(409, "Hãy tạm tắt mở cửa trước khi thử mẫu tại cửa")
-        db.execute(
-            "UPDATE pending_enrollments SET state='testing',test_expires=?,test_stats=?,gallery_revision=? WHERE id=?",
-            (
-                now + TEST_MS,
-                json.dumps(
-                    {
-                        "scores": [],
-                        "margins": [],
-                        "passes": 0,
-                        "consecutive": 0,
-                        "max_consecutive": 0,
-                        "skipped": 0,
-                        "warmup": SHADOW_WARMUP,
-                        "target": SHADOW_TARGET,
-                        "conclusion": None,
-                    }
-                ),
-                revision(db),
-                pid,
-            ),
-        )
-        audit(db, actor, "start_pending_shadow_test", pid)
+        block = _arm_block(db, row)
+        if block == "recognition_paused":
+            raise HTTPException(409, "Đang tạm tắt nhận diện")
+        if block:
+            raise HTTPException(409, "Chưa thử tại cửa được lúc này")
+        cycle = int(_stats(row).get("cycle") or 0)
+        expires = _arm(db, row, cycle + 1, actor=actor, auto=False)
     return {
         "ok": True,
-        "expires": now + TEST_MS,
+        "expires": expires,
         "instruction": f"Bỏ {SHADOW_WARMUP} khung đầu khi vào khung, rồi chấm {SHADOW_MIN}–{SHADOW_TARGET} khung. Đứng giữa khung 45–50 cm, mặt thẳng trước camera cửa",
         "warmup": SHADOW_WARMUP,
         "target": SHADOW_TARGET,
@@ -450,106 +795,199 @@ def start_test(pid: int, request: Request, actor=Depends(current_admin)):
 def delete_pending(pid: int, request: Request, actor=Depends(current_admin)):
     _origin(request)
     with change(request) as db:
-        if not db.execute(
-            "DELETE FROM pending_enrollments WHERE id=?", (pid,)
-        ).rowcount:
+        row = db.execute(
+            "SELECT state FROM pending_enrollments WHERE id=?", (pid,)
+        ).fetchone()
+        if not row:
             raise HTTPException(404, "Không tìm thấy mẫu chờ")
+        if row["state"] == "activated":
+            raise HTTPException(409, "Mẫu đã kích hoạt, không còn là mẫu chờ")
+        db.execute("DELETE FROM pending_enrollments WHERE id=?", (pid,))
         audit(db, actor, "delete_pending_enrollment", pid)
     return {"ok": True}
 
 
-def shadow_score(db, device, obs):
-    """Score hypothetical post-activation gallery; never affects door decision."""
+def _hypothetical_rank(db, row, obs):
+    """Rank the door face against the gallery as it would be after activation."""
+    device = db.execute(
+        "SELECT * FROM devices WHERE id=?", (row["device"],)
+    ).fetchone()
+    threshold = max(0.72, (device["threshold"] if device else None) or 0.72)
+    margin = (device["margin"] if device else None) or 0.06
+    # Victim if activation would archive excess: oldest active, prefer duplicate label.
+    active = db.execute(
+        "SELECT * FROM enrollment_sessions WHERE person=? AND active=1 ORDER BY created_at,id",
+        (row["person"],),
+    ).fetchall()
+    victim = None
+    if len(active) >= 3:
+        counts = {}
+        for x in active:
+            counts[x["label"]] = counts.get(x["label"], 0) + 1
+        victim = next(
+            (x["id"] for x in active if counts[x["label"]] > 1), active[0]["id"]
+        )
+    weights = session_weights(db)
+    gallery = {}
+    # Existing active weights shift down one rank for this person.
+    person_sessions = [
+        x["id"]
+        for x in sorted(
+            active, key=lambda x: (x["created_at"], x["id"]), reverse=True
+        )
+        if x["id"] != victim
+    ]
+    shifted = {
+        sid: (1.00, 0.98, 0.96)[min(i + 1, 2)]
+        for i, sid in enumerate(person_sessions)
+    }
+    for person, vector, session in db.execute(
+        "SELECT t.person,t.vector,t.session FROM templates t JOIN people p ON t.person=p.id "
+        "LEFT JOIN enrollment_sessions s ON s.id=t.session "
+        "WHERE p.consent=1 AND t.profile=? AND (t.session IS NULL OR s.active=1)",
+        (PROFILE,),
+    ):
+        if session == victim:
+            continue
+        w = (
+            shifted.get(session, weights.get(session, 1.0))
+            if person == row["person"]
+            else weights.get(session, 1.0)
+        )
+        gallery.setdefault(person, []).append(
+            (np.frombuffer(vector, dtype="<f4"), w)
+        )
+    for (vector,) in db.execute(
+        "SELECT vector FROM pending_templates WHERE pending=?", (row["id"],)
+    ):
+        gallery.setdefault(row["person"], []).append(
+            (np.frombuffer(vector, dtype="<f4"), 1.0)
+        )
+    rank = CompiledGallery(gallery, 128, metric="cosine").match_many(
+        [np.frombuffer(obs.vector, dtype="<f4")], threshold=-1, margin=0
+    )[0]
+    return rank, threshold, margin
+
+
+def shadow_score(db, device, obs, door_enrolling=False):
+    """Advance the automatic shadow test for one door frame.
+
+    Returns a gate dict {"persons": {person: (reason, presumed)}, "activated": bool}
+    or None. The gate only ever withholds a grant for the test subject while
+    testing/blocked, and relabels an unauthorized just-activated subject;
+    it never grants anything and never changes permission. Once activated,
+    an authorized subject opens through the normal pipeline immediately.
+    """
+    gate = {}
+    activated = False
     try:
         cleanup(db)
+        # Just-activated but still unauthorized: keep the door result clear
+        # (and silent) instead of a generic denied beep. Granting permission
+        # lifts this on the very next frame.
+        for row in db.execute(
+            "SELECT * FROM pending_enrollments WHERE device=? AND state='activated'",
+            (device["id"],),
+        ).fetchall():
+            if not _allowed(db, row["person"], row["device"]):
+                gate[row["person"]] = ("auto_activated_hold", False)
+        if door_enrolling:
+            return {"persons": gate, "activated": False} if gate else None
+        if _pause(db, device["id"]) == "recognition":
+            return None  # history keeps paused_recognition; nothing advances
+        progress = maybe_progress_auto(db, device=device["id"])
+        for _, person_id in progress["activated"]:
+            gate[person_id] = ("auto_activated", True)
+            activated = True
+        for _, person_id, _code in progress["blocked"]:
+            gate.setdefault(person_id, ("approved_blocked", False))
         row = db.execute(
-            "SELECT * FROM pending_enrollments WHERE device=? AND state='testing' AND test_expires>? ORDER BY id DESC LIMIT 1",
+            "SELECT * FROM pending_enrollments WHERE device=? AND state='testing' AND test_expires>? "
+            "ORDER BY id DESC LIMIT 1",
             (device["id"], now_ms()),
         ).fetchone()
-        if not row or obs.count != 1 or obs.vector is None:
-            return
+        if not row:
+            # Presence-triggered retest after the automatic windows timed
+            # out: only a face that already matches the pending sample
+            # reasonably can rearm, so passers-by cannot fail the sample.
+            if obs.count == 1 and obs.vector is not None:
+                waiting = db.execute(
+                    "SELECT * FROM pending_enrollments WHERE device=? AND state='pending' "
+                    "ORDER BY created_at,id",
+                    (device["id"],),
+                ).fetchall()
+                for cand in waiting:
+                    stats = _stats(cand)
+                    if stats.get("conclusion") != "timeout":
+                        continue
+                    if int(stats.get("cycle") or 0) >= MAX_CYCLES:
+                        continue
+                    if _arm_block(db, cand):
+                        continue
+                    rank, threshold, _margin = _hypothetical_rank(db, cand, obs)
+                    if (
+                        rank.person_id == cand["person"]
+                        and rank.score >= max(0.60, threshold - 0.12)
+                        and rank.score - rank.second_score >= 0.03
+                    ):
+                        _arm(db, cand, int(stats.get("cycle") or 0) + 1)
+                        gate[cand["person"]] = ("shadow_testing", True)
+                        break
+            return {"persons": gate, "activated": activated} if gate else None
+        gate[row["person"]] = ("shadow_testing", False)
+        if obs.count != 1 or obs.vector is None:
+            return {"persons": gate, "activated": activated}
         if row["gallery_revision"] != revision(db):
+            stats = _stats(row)
+            stats["conclusion"] = "gallery_changed"
             db.execute(
-                "UPDATE pending_enrollments SET state='pending',test_expires=NULL,test_stats=NULL WHERE id=?",
-                (row["id"],),
+                "UPDATE pending_enrollments SET state='pending',test_expires=NULL,test_stats=? WHERE id=?",
+                (json.dumps(stats), row["id"]),
             )
-            return
-        stats0 = json.loads(row["test_stats"] or "{}")
-        if stats0.get("skipped", 0) < SHADOW_WARMUP:
-            stats0["skipped"] = stats0.get("skipped", 0) + 1
-            stats0.setdefault("warmup", SHADOW_WARMUP)
-            stats0.setdefault("target", SHADOW_TARGET)
+            maybe_progress_auto(db, device=device["id"])
+            return {"persons": gate, "activated": activated}
+        rank, threshold, margin = _hypothetical_rank(db, row, obs)
+        stats = _stats(row)
+        # A confidently recognized other person is not the test subject:
+        # do not consume warmup or scored frames for them.
+        if (
+            rank.person_id not in (None, row["person"])
+            and rank.score >= threshold
+            and rank.score - rank.second_score >= margin
+        ):
+            stats["other_skipped"] = int(stats.get("other_skipped") or 0) + 1
             db.execute(
                 "UPDATE pending_enrollments SET test_stats=? WHERE id=?",
-                (json.dumps(stats0), row["id"]),
+                (json.dumps(stats), row["id"]),
             )
-            return
-        # Victim if activation would archive excess: oldest active, prefer duplicate label.
-        active = db.execute(
-            "SELECT * FROM enrollment_sessions WHERE person=? AND active=1 ORDER BY created_at,id",
-            (row["person"],),
-        ).fetchall()
-        victim = None
-        if len(active) >= 3:
-            counts = {}
-            for x in active:
-                counts[x["label"]] = counts.get(x["label"], 0) + 1
-            victim = next(
-                (x["id"] for x in active if counts[x["label"]] > 1), active[0]["id"]
+            gate.pop(row["person"], None)
+            return {"persons": gate, "activated": activated} if gate else None
+        gate[row["person"]] = ("shadow_testing", True)
+        if int(stats.get("skipped") or 0) < SHADOW_WARMUP:
+            stats["skipped"] = int(stats.get("skipped") or 0) + 1
+            stats.setdefault("warmup", SHADOW_WARMUP)
+            stats.setdefault("target", SHADOW_TARGET)
+            db.execute(
+                "UPDATE pending_enrollments SET test_stats=? WHERE id=?",
+                (json.dumps(stats), row["id"]),
             )
-        weights = session_weights(db)
-        gallery = {}
-        # Existing active weights shift down one rank for this person.
-        person_sessions = [
-            x["id"]
-            for x in sorted(
-                active, key=lambda x: (x["created_at"], x["id"]), reverse=True
-            )
-            if x["id"] != victim
-        ]
-        shifted = {
-            sid: (1.00, 0.98, 0.96)[min(i + 1, 2)]
-            for i, sid in enumerate(person_sessions)
-        }
-        for person, vector, session in db.execute(
-            "SELECT t.person,t.vector,t.session FROM templates t JOIN people p ON t.person=p.id LEFT JOIN enrollment_sessions s ON s.id=t.session WHERE p.consent=1 AND t.profile=? AND (t.session IS NULL OR s.active=1)",
-            (PROFILE,),
-        ):
-            if session == victim:
-                continue
-            w = (
-                shifted.get(session, weights.get(session, 1.0))
-                if person == row["person"]
-                else weights.get(session, 1.0)
-            )
-            gallery.setdefault(person, []).append(
-                (np.frombuffer(vector, dtype="<f4"), w)
-            )
-        for (vector,) in db.execute(
-            "SELECT vector FROM pending_templates WHERE pending=?", (row["id"],)
-        ):
-            gallery.setdefault(row["person"], []).append(
-                (np.frombuffer(vector, dtype="<f4"), 1.0)
-            )
-        rank = CompiledGallery(gallery, 128, metric="cosine").match_many(
-            [np.frombuffer(obs.vector, dtype="<f4")], threshold=-1, margin=0
-        )[0]
-        threshold = max(0.72, device["threshold"] or 0.72)
-        margin = device["margin"] or 0.06
-        passed = (
+            return {"persons": gate, "activated": activated}
+        passed_frame = (
             rank.person_id == row["person"]
             and rank.score >= threshold
             and rank.score - rank.second_score >= margin
         )
-        stats = json.loads(
-            row["test_stats"]
-            or '{"scores":[],"margins":[],"passes":0,"consecutive":0,"max_consecutive":0}'
+        stats.setdefault("scores", []).append(round(float(rank.score), 4))
+        stats.setdefault("margins", []).append(
+            round(float(rank.score - rank.second_score), 4)
         )
-        stats["scores"].append(round(float(rank.score), 4))
-        stats["margins"].append(round(float(rank.score - rank.second_score), 4))
-        stats["passes"] += int(passed)
-        stats["consecutive"] = stats["consecutive"] + 1 if passed else 0
-        stats["max_consecutive"] = max(stats["max_consecutive"], stats["consecutive"])
+        stats["passes"] = int(stats.get("passes") or 0) + int(passed_frame)
+        stats["consecutive"] = (
+            int(stats.get("consecutive") or 0) + 1 if passed_frame else 0
+        )
+        stats["max_consecutive"] = max(
+            int(stats.get("max_consecutive") or 0), stats["consecutive"]
+        )
         stats["threshold"] = threshold
         stats["margin"] = margin
         scores = sorted(stats["scores"])
@@ -563,23 +1001,57 @@ def shadow_score(db, device, obs):
         )
         failed = not approved and n >= SHADOW_TARGET
         stats["median"] = round(float(np.median(scores)), 4) if scores else None
-        stats["conclusion"] = "passed" if approved else "failed" if failed else None
+        if approved:
+            stats["conclusion"] = "passed"
+            db.execute(
+                "UPDATE pending_enrollments SET state='approved',approved_until=?,test_expires=NULL,test_stats=? WHERE id=?",
+                (now_ms() + APPROVED_MS, json.dumps(stats), row["id"]),
+            )
+            try:
+                _try_activate(db, row)
+                gate[row["person"]] = ("auto_activated", True)
+                activated = True
+            except _Blocked as blocked:
+                audit(
+                    db, "system", "auto_activate_blocked",
+                    f"{row['person']}/pending:{row['id']}/{blocked.code}",
+                )
+                reason = _handle_block(db, row, stats, blocked)
+                if reason:
+                    gate[row["person"]] = (reason, True)
+                else:
+                    gate.pop(row["person"], None)
+                    if blocked.code == "gallery_changed":
+                        maybe_progress_auto(db, device=device["id"])
+                        gate[row["person"]] = ("shadow_testing", True)
+            return {"persons": gate, "activated": activated} if gate else None
+        stats["conclusion"] = "failed" if failed else None
         db.execute(
-            "UPDATE pending_enrollments SET state=?,approved_until=?,test_expires=?,test_stats=? WHERE id=?",
+            "UPDATE pending_enrollments SET state=?,test_expires=?,test_stats=? WHERE id=?",
             (
-                "approved" if approved else "pending" if failed else "testing",
-                now_ms() + APPROVED_MS if approved else None,
-                None if approved or failed else row["test_expires"],
+                "pending" if failed else "testing",
+                None if failed else row["test_expires"],
                 json.dumps(stats),
                 row["id"],
             ),
         )
+        if failed:
+            audit(
+                db, "system", "auto_shadow_test_failed",
+                f"{row['person']}/pending:{row['id']}",
+            )
+            gate.pop(row["person"], None)
+            return {"persons": gate, "activated": activated} if gate else None
+        return {"persons": gate, "activated": activated}
     except Exception:
-        pass
+        # The door decision must never depend on the shadow test succeeding.
+        log.exception("automatic shadow test failed for device %s", device["id"])
+        return {"persons": gate, "activated": activated} if gate else None
 
 
 @router.post("/browser-enrollments/pending/{pid}/activate")
 def activate(pid: int, request: Request, actor=Depends(current_admin)):
+    """Legacy/manual activation; the automatic flow normally beats it."""
     _origin(request)
     state = request.app.state
     if not state.verify_lock.acquire(timeout=2):
@@ -590,74 +1062,21 @@ def activate(pid: int, request: Request, actor=Depends(current_admin)):
             row = db.execute(
                 "SELECT * FROM pending_enrollments WHERE id=?", (pid,)
             ).fetchone()
-            if (
-                not row
-                or row["state"] != "approved"
-                or (row["approved_until"] or 0) <= now_ms()
-            ):
+            if not row or row["state"] != "approved":
                 raise HTTPException(
-                    409, "Mẫu chưa đạt thử tại cửa hoặc đã hết hạn duyệt"
+                    409, "Mẫu chưa đạt kiểm tra tại cửa"
                 )
-            if row["gallery_revision"] != revision(db):
-                raise HTTPException(409, "Thư viện mẫu đã đổi, hãy thử lại tại cửa")
-            if _pause(db, row["device"]) != "unlock":
-                raise HTTPException(409, "Hãy tạm tắt mở cửa khi kích hoạt")
-            person = db.execute(
-                "SELECT consent FROM people WHERE id=?", (row["person"],)
-            ).fetchone()
-            device = db.execute(
-                "SELECT * FROM devices WHERE id=?", (row["device"],)
-            ).fetchone()
-            if not person or not person[0] or not device:
-                raise HTTPException(409, "Người/thiết bị không còn hợp lệ")
-            if device["manual_until"] and device["manual_until"] > now_ms():
-                raise HTTPException(409, "Đang có lệnh mở thủ công")
-            before = {
-                d["id"]: calibration_state(d, revision(db))
-                for d in db.execute("SELECT * FROM devices WHERE simulated=0")
-            }
-            sid = db.execute(
-                "INSERT INTO enrollment_sessions(person,created_at,label,profile,sample_count,active,source,bins,mode) VALUES(?,?,?,?,?,1,'browser_camera',?,?)",
-                (
-                    row["person"],
-                    now_ms(),
-                    row["label"],
-                    PROFILE,
-                    row["sample_count"],
-                    row["bins"],
-                    row["mode"],
-                ),
-            ).lastrowid
-            db.execute(
-                "INSERT INTO templates(person,profile,vector,session) SELECT ?,?,vector,? FROM pending_templates WHERE pending=?",
-                (row["person"], PROFILE, sid, pid),
-            )
-            archived = _archive_excess(db, row["person"])
-            _preserve_calibration(db, row["person"])
-            auto_recover_calibration(db)
-            for d in db.execute("SELECT * FROM devices WHERE simulated=0"):
-                if d["threshold"] and not _gallery_separation_ok(db, d["threshold"]):
-                    raise HTTPException(409, "Mẫu web làm tách biệt người không đạt")
-                if before.get(d["id"]) in ("current", "legacy") and calibration_state(
-                    d, revision(db)
-                ) not in ("current", "legacy"):
-                    raise HTTPException(409, "Kích hoạt sẽ làm hiệu chỉnh cửa bị chặn")
-            db.execute(
-                "UPDATE devices SET manual_until=NULL,manual_actor=NULL WHERE id=?",
-                (row["device"],),
-            )
-            db.execute("DELETE FROM pending_enrollments WHERE id=?", (pid,))
-            audit(
-                db,
-                actor,
-                "activate_browser_enrollment",
-                f"{row['person']}/session:{sid}/archived:{archived}",
-            )
+            try:
+                sid, archived = _try_activate(db, row, actor=actor, auto=False)
+            except _Blocked as blocked:
+                raise HTTPException(409, blocked.message)
+            allowed = _allowed(db, row["person"], row["device"])
+            device_id = row["device"]
         state.gallery.clear()
-        state.continuity.pop(row["device"], None)
-        state.preview.pop(row["device"], None)
-        state.feedback.pop(row["device"], None)
-        state.visits.pop(row["device"], None)
-        return {"ok": True, "session": sid, "archived": archived}
+        state.continuity.pop(device_id, None)
+        state.preview.pop(device_id, None)
+        state.feedback.pop(device_id, None)
+        state.visits.pop(device_id, None)
+        return {"ok": True, "session": sid, "archived": archived, "allowed": allowed}
     finally:
         state.verify_lock.release()
