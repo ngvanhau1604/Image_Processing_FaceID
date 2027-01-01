@@ -649,3 +649,29 @@ def test_rename_does_not_rewrite_history_snapshot(tmp_path):
         assert grant["faces"][0]["name"] == "An Nguyen"
         visits = c.get("/api/v1/access/visits", params={"device": "door-kit"}).json()
         assert visits["opens_by_person"][0]["name"] == "An Nguyen"
+
+
+def test_admin_audit_login_logout_and_identity_changes(tmp_path):
+    for app, c in setup(tmp_path):
+        assert c.post("/api/v1/login", json={
+            "username": "admin", "password": "wrong"}).status_code == 401
+        person = make_person(c, "A01", "An Nguyen")
+        collect(app, c, person)
+        assert c.put(f"/api/v1/people/{person}", json={
+            "code": "A02", "name": "An Renamed", "consent": True}).status_code == 200
+        assert c.post("/api/v1/logout").status_code == 200
+        with app.state.store.transaction(False) as db:
+            rows = [(r[0], r[1], r[2]) for r in db.execute(
+                "SELECT actor,action,subject FROM audit ORDER BY id")]
+        actions = [r[1] for r in rows]
+        assert "login" in actions and "login_failed" in actions and "logout" in actions
+        assert any(a == "create_person" and "A01/An Nguyen" in subject
+                   for _, a, subject in rows)
+        assert any(a == "update_person" and "A01/An Nguyen->A02/An Renamed" in subject
+                   for _, a, subject in rows)
+        assert any(a == "start_browser_enrollment" and "source:browser_camera" in subject
+                   for _, a, subject in rows)
+        assert any(a == "auto_activate_browser_enrollment"
+                   and "permission:granted" in subject and "quality:" in subject
+                   for _, a, subject in rows)
+        assert all("testing-only-pass" not in subject for _, _, subject in rows)

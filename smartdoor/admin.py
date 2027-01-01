@@ -94,6 +94,8 @@ def login(payload: Login, request: Request, response: Response):
     if not row or not verify_password(payload.password, row[0]):
         with failures_lock:
             failures.setdefault(key, []).append(monotonic())
+        with change(request) as db:
+            audit(db, payload.username, "login_failed", client)
         raise HTTPException(401, "Sai thông tin đăng nhập")
     with failures_lock:
         failures.pop(key, None)
@@ -104,6 +106,7 @@ def login(payload: Login, request: Request, response: Response):
             "INSERT INTO sessions VALUES(?,?,?)",
             (hashlib.sha256(token.encode()).hexdigest(), payload.username, now_ms() + 28_800_000),
         )
+        audit(db, payload.username, "login", client)
     response.set_cookie(
         COOKIE, token, httponly=True, samesite="strict", secure=request.url.scheme == "https", max_age=28800
     )
@@ -115,6 +118,7 @@ def logout(request: Request, response: Response, actor=Depends(current_admin)):
     with change(request) as db:
         db.execute("DELETE FROM browser_enrollments WHERE admin_session=?", (cookie_digest(request),))
         db.execute("DELETE FROM sessions WHERE digest=?", (cookie_digest(request),))
+        audit(db, actor, "logout", request.client.host if request.client else "unknown")
     response.delete_cookie(COOKIE)
     return {"ok": True}
 
@@ -152,7 +156,7 @@ def create_person(payload: Person, request: Request, actor=Depends(current_admin
             "INSERT INTO people(code,name,consent) VALUES(?,?,?)",
             (payload.code, payload.name, payload.consent),
         ).lastrowid
-        audit(db, actor, "create_person", person)
+        audit(db, actor, "create_person", f"{person}/{payload.code}/{payload.name}")
     return {"id": person}
 
 
@@ -161,11 +165,13 @@ def update_person(person: int, payload: Person, request: Request, actor=Depends(
     with change(request) as db:
         if any(_norm_name(r[0])==_norm_name(payload.name) or r[1]==payload.code for r in db.execute("SELECT name,code FROM people WHERE id<>?",(person,))):
             raise HTTPException(409, "Đã có người trùng tên hoặc mã.")
-        if not db.execute(
+        old = db.execute("SELECT code,name,consent FROM people WHERE id=?", (person,)).fetchone()
+        if not old:
+            raise HTTPException(404, "Không tìm thấy người dùng")
+        db.execute(
             "UPDATE people SET code=?,name=?,consent=? WHERE id=?",
             (payload.code, payload.name, payload.consent, person),
-        ).rowcount:
-            raise HTTPException(404, "Không tìm thấy người dùng")
+        )
         if not payload.consent:
             request.app.state.gallery.clear()
             request.app.state.continuity.clear()
@@ -175,7 +181,7 @@ def update_person(person: int, payload: Person, request: Request, actor=Depends(
             # Candidate is the calibration identity label derived from face
             # matching; consent withdrawal must not leave it reusable.
             db.execute("UPDATE events SET candidate=NULL WHERE candidate=?", (person,))
-        audit(db, actor, "update_person" if payload.consent else "withdraw_consent", person)
+        audit(db, actor, "update_person" if payload.consent else "withdraw_consent", f"{person}/{old['code']}/{old['name']}->{payload.code}/{payload.name}/consent:{old['consent']}->{int(payload.consent)}")
     return {"id": person}
 
 
@@ -220,16 +226,17 @@ def delete_person(person: int, request: Request, actor=Depends(current_admin)):
         db.execute("UPDATE events SET candidate=NULL WHERE candidate=?", (person,))
         db.execute("UPDATE event_faces SET person=NULL WHERE person=?", (person,))
         db.execute("DELETE FROM people WHERE id=?", (person,))
-        audit(db, actor, "delete_person", person)
+        audit(db, actor, "delete_person", f"{person}/{row['code']}/{row['name']}")
     return {"ok": True}
 
 @router.post("/people/{person}/suspend")
 def suspend_person(person: int, request: Request, actor=Depends(current_admin)):
     with change(request) as db:
-        if not db.execute("SELECT 1 FROM people WHERE id=?", (person,)).fetchone():
+        row = db.execute("SELECT code,name FROM people WHERE id=?", (person,)).fetchone()
+        if not row:
             raise HTTPException(404, "Không tìm thấy người dùng")
         db.execute("DELETE FROM permissions WHERE person=?", (person,))
         request.app.state.continuity.clear()
         request.app.state.preview.clear()
-        audit(db, actor, "suspend_person", person)
+        audit(db, actor, "suspend_person", f"{person}/{row['code']}/{row['name']}")
     return {"ok": True}

@@ -583,7 +583,10 @@ def _try_activate(db, row, actor="system", auto=True):
             db,
             actor,
             "auto_activate_browser_enrollment" if auto else "activate_browser_enrollment",
-            f"{row['person']}/session:{sid}/archived:{archived}",
+            f"{row['person']}/session:{sid}/archived:{archived}/device:{row['device']}"
+            f"/source:browser_camera/attempt:{attempt}/permission:granted"
+            f"/quality:{(stats.get('quality') or {}).get('quality_median')}"
+            f"/consistency:{(stats.get('quality') or {}).get('consistency_median')}",
         )
         db.execute("RELEASE browser_activate")
         return sid, archived
@@ -796,7 +799,8 @@ def start_browser(
             ),
         )
         audit(
-            db, actor, "start_browser_enrollment", f"{payload.person}/{payload.device}"
+            db, actor, "start_browser_enrollment",
+            f"{payload.person}/{payload.device}/source:browser_camera/label:{payload.label}/mode:{payload.mode}",
         )
     return {
         "token": token,
