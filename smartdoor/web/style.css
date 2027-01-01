@@ -224,3 +224,18 @@ body.simple #historySearch{min-width:min(320px,100%)}
 #opensCards .personCard:hover,#opensCards .personCard:focus-visible{outline:3px solid #ffb020;outline-offset:2px}
 #personError{color:#9b2839;font-weight:700}.paging{border-top:1px solid #dce4e3;padding-top:16px}
 body.simple #opensCards{display:flex} #opensCards{display:flex}
+
+/* Button hierarchy: primary / secondary / warning / danger. */
+button{min-height:44px;font-weight:650;transition:background-color .15s,border-color .15s,box-shadow .15s}
+button:hover:not(:disabled){box-shadow:0 2px 8px #173c4026}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid #ffb020;outline-offset:2px}
+.btn-primary{background:#17605b;color:#fff;border-color:#17605b}
+.btn-secondary{background:#fff;color:#224e4b;border-color:#7d9b9d}
+.btn-warning{background:#fff4d6;color:#6b3d00;border-color:#c98a16}
+.btn-danger{background:#fff0f1;color:#8a1f2d;border-color:#c65b6b}
+.btn-danger-solid{background:#a61e32;color:#fff;border-color:#a61e32}
+.ops{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.ops .btn-danger{margin-left:12px}
+.status-pill{display:inline-block;padding:4px 10px;border-radius:999px;background:#edf3f6;font-weight:700}
+@media(max-width:640px){.ops{display:grid;grid-template-columns:1fr 1fr}.ops .btn-danger{margin-left:0}td button{width:100%}}
+@media(prefers-reduced-motion:reduce){button{transition:none}}

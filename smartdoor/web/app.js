@@ -157,8 +157,9 @@ function cells(parent, values) {
   for (const v of values) row.insertCell().textContent = v;
   return row;
 }
-function button(cell, label, fn) {
+function button(cell, label, fn, kind = "secondary", ariaLabel = label) {
   const b = document.createElement("button");
+  b.type = "button"; b.className = "btn-" + kind; b.setAttribute("aria-label", ariaLabel);
   b.textContent = label;
   b.onclick = action(fn);
   cell.append(b);
@@ -278,7 +279,7 @@ function render() {
       !p.consent ? "Cần đồng ý trước khi cấp quyền" :
         (allowed ? "Được phép" : "Chưa cấp") + (p.samples ? "" : " · chưa có mẫu"),
     ]);
-    const ops = row.insertCell();
+    const ops = row.insertCell(); ops.className = "ops";
     button(ops, isSimple() ? "Đổi tên" : "Sửa", () => {
       editing = p.id;
       el("code").value = p.code;
@@ -287,8 +288,8 @@ function render() {
       el("save").textContent = "Lưu";
       el("cancelEdit").hidden = false;
       el("name").focus();
-    });
-    if (p.consent) button(ops, "Thêm khuôn mặt", async () => { el("subject").value=p.id; document.querySelector('[data-page="faces"]').click(); msg("Bấm Bắt đầu thu để thêm khuôn mặt cho " + p.name + "."); await loadSessions(); el("startSession").focus(); });
+    }, "secondary", "Đổi tên " + p.name);
+    if (p.consent) button(ops, "Thêm khuôn mặt", async () => { el("subject").value=p.id; document.querySelector('[data-page="faces"]').click(); msg("Bấm Bắt đầu thu để thêm khuôn mặt cho " + p.name + "."); await loadSessions(); el("startSession").focus(); }, "primary", "Thêm khuôn mặt cho " + p.name);
     if (p.consent)
       button(ops, isSimple() ? (allowed ? "Không cho vào" : "Cho vào") : (allowed ? "Thu hồi" : "Cấp quyền"), async () => {
         await api("people/" + p.id + "/permission", "PUT", {
@@ -297,9 +298,9 @@ function render() {
         });
         msg(isSimple() ? (allowed ? p.name + " sẽ không vào được nữa." : p.name + " đã được vào cửa.") : (allowed ? "Đã thu hồi quyền của " : "Đã cấp quyền cho ") + p.name + " trên " + deviceName(device) + ".");
         await refresh();
-      });
-    if (allowed) button(ops, "Tạm khóa", async () => { if (!confirm("Tạm khóa quyền vào của " + p.name + "? Mẫu khuôn mặt vẫn được giữ.")) return; await api("people/" + p.id + "/suspend", "POST"); msg("Đã tạm khóa quyền vào của " + p.name + "."); await refresh(); });
-    button(ops, "Xóa người", async () => { if (!confirm("Xóa hẳn " + p.name + ", mẫu khuôn mặt và quyền vào? Lịch sử cũ sẽ không còn tên người này.")) return; await api("people/" + p.id, "DELETE"); msg("Đã xóa " + p.name + "."); await refresh(); });
+      }, allowed ? "warning" : "primary", (allowed ? "Không cho " : "Cho ") + p.name + " vào cửa");
+    if (allowed) button(ops, "Tạm khóa", async () => { if (!confirm("Tạm khóa quyền vào của " + p.name + "? Mẫu khuôn mặt vẫn được giữ. Tạm khóa gỡ quyền trên mọi cửa; Không cho vào chỉ gỡ quyền cửa hiện tại.")) return; await api("people/" + p.id + "/suspend", "POST"); msg("Đã tạm khóa quyền vào của " + p.name + "."); await refresh(); }, "secondary", "Tạm khóa " + p.name);
+    button(ops, "Xóa người", async () => { if (!confirm("Xóa hẳn " + p.name + ", mẫu khuôn mặt và quyền vào? Lịch sử cũ sẽ không còn tên người này.")) return; await api("people/" + p.id, "DELETE"); msg("Đã xóa " + p.name + "."); await refresh(); }, "danger", "Xóa người " + p.name);
   }
 }
 
@@ -757,8 +758,8 @@ async function loadSessions(){
       const line=document.createElement("p");
       let bins=[]; try{bins=JSON.parse(s.bins||"[]")}catch{}
       line.textContent=new Date(s.created_at).toLocaleString("vi-VN")+" · "+(labelNames[s.label]||s.label)+" · "+s.sample_count+" mẫu · "+(s.active?"Đang dùng · trọng số "+String(s.weight??1).replace(".",","):"Lưu trữ")+(bins.length?" · góc: "+bins.map(b=>binNames[b]||b).join(", "):"");
-      if(!s.active){const b=document.createElement("button");b.textContent="Kích hoạt lại";b.onclick=action(async()=>{await api("enrollment-sessions/"+s.id+"/reactivate","POST");msg("Đã kích hoạt lại phiên mẫu.");await loadSessions();await refresh();});line.append(" ",b);}
-      const d=document.createElement("button");d.textContent="Xóa phiên";d.onclick=action(async()=>{if(!confirm("Xóa hẳn phiên mẫu này?"))return;await api("enrollment-sessions/"+s.id,"DELETE");msg("Đã xóa phiên mẫu.");await loadSessions();await refresh();});line.append(" ",d);
+      if(!s.active){const b=document.createElement("button");b.className="btn-secondary";b.textContent="Kích hoạt lại";b.onclick=action(async()=>{await api("enrollment-sessions/"+s.id+"/reactivate","POST");msg("Đã kích hoạt lại phiên mẫu.");await loadSessions();await refresh();});line.append(" ",b);}
+      const d=document.createElement("button");d.className="btn-danger";d.textContent="Xóa phiên";d.onclick=action(async()=>{if(!confirm("Xóa hẳn phiên mẫu này?"))return;await api("enrollment-sessions/"+s.id,"DELETE");msg("Đã xóa phiên mẫu.");await loadSessions();await refresh();});line.append(" ",d);
       box.append(line);
     }
   }catch(e){box.textContent=e.message;}
