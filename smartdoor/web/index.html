@@ -4,8 +4,8 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Smart Door IoT · Quản lý khóa cửa</title>
-    <link rel="stylesheet" href="/assets/style.css?v=20270101-7" />
-    <script src="/assets/app.js?v=20270101-7" defer></script>
+    <link rel="stylesheet" href="/assets/style.css?v=20270101-8" />
+    <script src="/assets/app.js?v=20270101-8" defer></script>
   </head>
   <body>
     <header>
@@ -121,8 +121,7 @@
             Chọn người, bấm <strong>Bắt đầu thu</strong>, làm theo hướng dẫn góc trên màn hình khoảng 10 giây. Thu xong dùng được ngay; hiệu chỉnh tự động, không cần terminal. Thu thêm phiên có kính/không kính khi cần; hệ thống dùng tối đa 3 phiên gần nhất (trọng số 1,00 / 0,98 / 0,96).
           </p>
           <form id="enrollForm">
-            <label>Người tham gia<select id="subject" required></select></label><label>Nguồn camera<select id="enrollSource"><option value="door">Camera ESP32 ở cửa</option><option value="browser">Camera laptop/điện thoại (chỉ thu mẫu)</option></select></label>
-            ><label>Điều kiện<select id="enrollLabel">
+            <label>Người tham gia<select id="subject" required></select></label><label>Nguồn camera<select id="enrollSource"><option value="door">Camera ESP32 ở cửa</option><option value="browser">Camera laptop/điện thoại (chỉ thu mẫu)</option></select></label><label>Điều kiện<select id="enrollLabel">
                 <option value="thuong">Thường</option><option value="kinh">Có kính</option>
                 <option value="khong-kinh">Không kính</option><option value="sang-yeu">Ánh sáng yếu</option>
                 <option value="xa">Khoảng cách xa</option><option value="khac">Khác</option></select></label

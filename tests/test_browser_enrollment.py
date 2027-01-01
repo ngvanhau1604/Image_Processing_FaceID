@@ -133,7 +133,7 @@ def test_browser_pending_shadow_activate(tmp_path):
 
         with app.state.store.transaction() as db:
             device = db.execute("SELECT * FROM devices WHERE id='door-kit'").fetchone()
-            for _ in range(10):
+            for _ in range(15):  # 5 warmup entry frames discarded + 10 scored
                 shadow_score(db, device, app.state.vision.observe(jpeg()))
             assert (
                 db.execute(
@@ -189,3 +189,61 @@ def test_browser_origin_and_door_priority(tmp_path):
             },
         )
         assert r.status_code == 409 and "ưu tiên camera cửa" in r.text
+
+
+def test_shadow_skips_entry_frames_and_concludes_failed(tmp_path):
+    for app, c in setup(tmp_path):
+        person = c.post(
+            "/api/v1/people", json={"code": "B", "name": "Binh", "consent": True}
+        ).json()["id"]
+        s = c.post(
+            "/api/v1/browser-enrollments",
+            json={"person": person, "device": "door-kit", "samples": 5},
+            headers={"Origin": "https://testserver"},
+        ).json()
+        pending = None
+        for i in range(5):
+            with app.state.store.transaction() as db:
+                db.execute("UPDATE browser_enrollments SET last_frame_at=0")
+            r = c.post(
+                f"/api/v1/browser-enrollments/{s['token']}/frame",
+                content=jpeg(i),
+                headers={
+                    "Origin": "https://testserver",
+                    "X-Lease": s["lease"],
+                    "X-Frame-Seq": str(i + 1),
+                    "X-Idempotency-Key": secrets.token_hex(8),
+                    "Content-Type": "image/jpeg",
+                },
+            )
+            pending = r.json()["pending_id"] or pending
+        c.post(
+            "/api/v1/devices/door-kit/pause",
+            json={"mode": "unlock", "until_reenabled": True},
+        )
+        c.post(
+            f"/api/v1/browser-enrollments/pending/{pending}/test",
+            headers={"Origin": "https://testserver"},
+        )
+        from smartdoor.browser_enrollment import shadow_score
+        import json as _json
+
+        bad = np.zeros(128, dtype="<f4")
+        bad[1] = 1
+        with app.state.store.transaction() as db:
+            device = db.execute("SELECT * FROM devices WHERE id='door-kit'").fetchone()
+            for _ in range(5):  # warmup entry frames: discarded, not scored
+                shadow_score(db, device, Observation("face", bad.tobytes(), count=1))
+            row = db.execute(
+                "SELECT state,test_stats FROM pending_enrollments WHERE id=?", (pending,)
+            ).fetchone()
+            stats = _json.loads(row[1])
+            assert row[0] == "testing" and stats["skipped"] == 5 and not stats["scores"]
+            for _ in range(20):
+                shadow_score(db, device, Observation("face", bad.tobytes(), count=1))
+            row = db.execute(
+                "SELECT state,test_stats FROM pending_enrollments WHERE id=?", (pending,)
+            ).fetchone()
+            stats = _json.loads(row[1])
+            assert row[0] == "pending" and stats["conclusion"] == "failed"
+            assert len(stats["scores"]) == 20

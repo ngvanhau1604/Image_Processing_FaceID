@@ -36,6 +36,9 @@ APPROVED_MS = 600_000
 MAX_BODY = 512_000
 MAX_SIDE = 960
 MAX_PIXELS = 1_000_000
+SHADOW_WARMUP = 5  # entry frames discarded: pose/distance not yet stable
+SHADOW_TARGET = 20  # scored frames before a fail conclusion
+SHADOW_MIN = 10
 
 
 class BrowserEnrollment(BaseModel):
@@ -59,10 +62,16 @@ def _origin(request):
 def cleanup(db, now=None):
     now = now or now_ms()
     db.execute("DELETE FROM browser_enrollments WHERE expires<=?", (now,))
-    db.execute(
-        "UPDATE pending_enrollments SET state='pending',test_expires=NULL WHERE state='testing' AND test_expires<=?",
+    for r in db.execute(
+        "SELECT id,test_stats FROM pending_enrollments WHERE state='testing' AND test_expires<=?",
         (now,),
-    )
+    ).fetchall():
+        stats = json.loads(r[1] or "{}")
+        stats["conclusion"] = "timeout"
+        db.execute(
+            "UPDATE pending_enrollments SET state='pending',test_expires=NULL,test_stats=? WHERE id=?",
+            (json.dumps(stats), r[0]),
+        )
     db.execute(
         "UPDATE pending_enrollments SET state='pending',approved_until=NULL,test_stats=NULL WHERE state='approved' AND approved_until<=?",
         (now,),
@@ -417,6 +426,10 @@ def start_test(pid: int, request: Request, actor=Depends(current_admin)):
                         "passes": 0,
                         "consecutive": 0,
                         "max_consecutive": 0,
+                        "skipped": 0,
+                        "warmup": SHADOW_WARMUP,
+                        "target": SHADOW_TARGET,
+                        "conclusion": None,
                     }
                 ),
                 revision(db),
@@ -427,7 +440,9 @@ def start_test(pid: int, request: Request, actor=Depends(current_admin)):
     return {
         "ok": True,
         "expires": now + TEST_MS,
-        "instruction": "Đứng giữa khung 45–50 cm, mặt thẳng trước camera cửa",
+        "instruction": f"Bỏ {SHADOW_WARMUP} khung đầu khi vào khung, rồi chấm {SHADOW_MIN}–{SHADOW_TARGET} khung. Đứng giữa khung 45–50 cm, mặt thẳng trước camera cửa",
+        "warmup": SHADOW_WARMUP,
+        "target": SHADOW_TARGET,
     }
 
 
@@ -457,6 +472,16 @@ def shadow_score(db, device, obs):
             db.execute(
                 "UPDATE pending_enrollments SET state='pending',test_expires=NULL,test_stats=NULL WHERE id=?",
                 (row["id"],),
+            )
+            return
+        stats0 = json.loads(row["test_stats"] or "{}")
+        if stats0.get("skipped", 0) < SHADOW_WARMUP:
+            stats0["skipped"] = stats0.get("skipped", 0) + 1
+            stats0.setdefault("warmup", SHADOW_WARMUP)
+            stats0.setdefault("target", SHADOW_TARGET)
+            db.execute(
+                "UPDATE pending_enrollments SET test_stats=? WHERE id=?",
+                (json.dumps(stats0), row["id"]),
             )
             return
         # Victim if activation would archive excess: oldest active, prefer duplicate label.
@@ -530,18 +555,21 @@ def shadow_score(db, device, obs):
         scores = sorted(stats["scores"])
         n = len(scores)
         approved = (
-            n >= 10
+            n >= SHADOW_MIN
             and float(np.median(scores)) >= threshold + 0.03
             and scores[max(0, int(n * 0.1) - 1)] >= threshold
             and stats["passes"] / n >= 0.7
             and stats["max_consecutive"] >= 2
         )
+        failed = not approved and n >= SHADOW_TARGET
+        stats["median"] = round(float(np.median(scores)), 4) if scores else None
+        stats["conclusion"] = "passed" if approved else "failed" if failed else None
         db.execute(
             "UPDATE pending_enrollments SET state=?,approved_until=?,test_expires=?,test_stats=? WHERE id=?",
             (
-                "approved" if approved else "testing",
+                "approved" if approved else "pending" if failed else "testing",
                 now_ms() + APPROVED_MS if approved else None,
-                None if approved else row["test_expires"],
+                None if approved or failed else row["test_expires"],
                 json.dumps(stats),
                 row["id"],
             ),
