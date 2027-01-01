@@ -354,7 +354,7 @@ document.querySelectorAll("[data-pause-preset]").forEach(b => b.onclick = () => 
   const [v,u] = b.dataset.pausePreset.split(":");
   el("pauseUntilReenabled").checked = false; el("pauseValue").value = v; el("pauseUnit").value = u; updatePauseForm();
 });
-["pauseValue","pauseUnit","pauseUntilReenabled"].forEach(id => el(id).addEventListener("input", updatePauseForm));
+["pauseValue","pauseUnit","pauseUntilReenabled"].forEach(id => { el(id).oninput = updatePauseForm; el(id).onchange = updatePauseForm; });
 el("pauseForm").onsubmit = action(async () => {
   const until = el("pauseUntilReenabled").checked;
   const value = Number(el("pauseValue").value), unit = el("pauseUnit").value;
