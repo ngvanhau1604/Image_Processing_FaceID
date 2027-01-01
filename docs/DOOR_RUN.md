@@ -201,3 +201,10 @@ Bản đơn giản bỏ chọn thiết bị, mã người dùng, số mẫu, đi
 - Nielsen Norman Group, 10 Usability Heuristics: https://www.nngroup.com/articles/ten-usability-heuristics/ — trạng thái hệ thống rõ, ngôn ngữ đời thường, phòng lỗi, nhận diện thay vì nhớ, tối giản.
 - WCAG 2.2: https://www.w3.org/TR/WCAG22/ — nhãn/lỗi rõ, focus nhìn thấy, mục tiêu bấm đủ lớn, không truyền đạt chỉ bằng màu.
 - Mẫu quản trị dữ liệu: lọc/tìm/sắp xếp/phân trang giữ ngữ cảnh, phân trang cuối danh sách, bấm tổng hợp theo người để xem chi tiết (drill-down), thao tác chính hiện rõ, lỗi có thử lại và không trắng trang.
+
+## Tạm tắt mở cửa / nhận diện
+
+- Thẻ **Cửa** có **Tạm tắt mở cửa** (vẫn nhận diện/ghi lịch sử/thu mẫu, không cấp mở) và **Tạm tắt nhận diện** (không nhận diện, không cấp mở, không thu mẫu).
+- Thời gian: mốc nhanh 5 phút, 30 phút, 2 giờ; nhập số + phút/giờ tối đa 7 ngày; hoặc đến khi mở lại.
+- Trạng thái lưu bền theo thiết bị, còn sau khởi động lại backend. Hết hạn/mở lại không tự mở bù.
+- Trước khi rollback về code cũ không hiểu tạm tắt: bấm **Mở lại ngay** hoặc giữ backend dừng trong lúc rollback, vì code cũ có thể bỏ qua trạng thái tạm tắt.
