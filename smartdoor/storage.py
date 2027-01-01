@@ -137,7 +137,9 @@ class Store:
             for column, kind in (("candidate", "INTEGER"), ("profile", "TEXT"), ("frame_digest", "TEXT"), ("face_count", "INTEGER"),
                                  ("stopped_at", "INTEGER"), ("sent_at", "INTEGER"), ("gallery_revision", "INTEGER"),
                                  ("liveness_status", "TEXT"), ("liveness_score", "REAL"), ("liveness_mode", "TEXT"),
-                                 ("person_name", "TEXT"), ("person_code", "TEXT"), ("person_history_id", "INTEGER")):
+                                 ("person_name", "TEXT"), ("person_code", "TEXT"), ("person_history_id", "INTEGER"),
+                                 ("session_scores", "TEXT"), ("winning_session", "INTEGER"),
+                                 ("winning_label", "TEXT")):
                 if column not in columns:
                     db.execute(f"ALTER TABLE events ADD COLUMN {column} {kind}")
 

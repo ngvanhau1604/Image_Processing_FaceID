@@ -23,7 +23,7 @@ from .protocol import (
     COMMAND_TTL, CONFIRM_WINDOW_MS,
 )
 from .storage import audit, now_ms
-from .vision import MAX_BYTES, PROFILE, Vision, rank_many, revision, calibration_state
+from .vision import MAX_BYTES, PROFILE, Vision, rank_many, revision, calibration_state, session_scores
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1")
@@ -61,6 +61,9 @@ class Decision:
     admitted: frozenset[int] = frozenset()
     liveness_status: str | None = None
     liveness_score: float | None = None
+    session_scores: list | None = None
+    winning_session: int | None = None
+    winning_label: str | None = None
 
 
 @dataclass(frozen=True)
@@ -110,6 +113,8 @@ def apply_gate(result, gate):
         "DENIED", subjects[target][0], target,
         score=result.score, runner_up=result.runner_up, candidate=result.candidate,
         liveness_status=result.liveness_status, liveness_score=result.liveness_score,
+        session_scores=result.session_scores, winning_session=result.winning_session,
+        winning_label=result.winning_label,
     )
 
 
@@ -346,7 +351,11 @@ def recognize(db, device, obs, cache, version):
     scores = {}
     if len(probes) == 1 and ranks:
         rank = ranks[0]
-        scores = dict(score=rank.score, runner_up=rank.second_score, candidate=rank.person_id)
+        per_session = session_scores(db, rank.person_id, probes[0].vector)
+        scores = dict(score=rank.score, runner_up=rank.second_score, candidate=rank.person_id,
+                      session_scores=per_session or None,
+                      winning_session=per_session[0]["session"] if per_session else None,
+                      winning_label=per_session[0]["label"] if per_session else None)
     return results, scores
 
 
@@ -580,7 +589,12 @@ def verify_frame(request, body, state):
         track_door_attempt(db, device, obs, result, faces, session, disabled)
         if disabled and (result.status == "GRANTED" or result.waiting):
             result = Decision("DENIED", "camera_only", result.person,
-                                  liveness_status=result.liveness_status, liveness_score=result.liveness_score)
+                                  score=result.score, runner_up=result.runner_up,
+                                  candidate=result.candidate,
+                                  liveness_status=result.liveness_status, liveness_score=result.liveness_score,
+                                  session_scores=result.session_scores,
+                                  winning_session=result.winning_session,
+                                  winning_label=result.winning_label)
         expires = min(ticket.sent + WINDOW, now_ms() + COMMAND_TTL)
         if result.status == "GRANTED":
             expires = min(expires, ticket.sent + (2000 if device["simulated"] else CONFIRM_WINDOW_MS))
@@ -600,8 +614,8 @@ def verify_frame(request, body, state):
         } if any(snapshot_ids) else {}
         person_name, person_code = snapshots.get(result.person, (None, None))
         event = db.execute(
-            """INSERT INTO events(device,boot,request,time,person,decision,reason,actor,score,runner_up,execution,candidate,profile,frame_digest,face_count,sent_at,gallery_revision,liveness_status,liveness_score,liveness_mode,person_name,person_code,person_history_id)
-                      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            """INSERT INTO events(device,boot,request,time,person,decision,reason,actor,score,runner_up,execution,candidate,profile,frame_digest,face_count,sent_at,gallery_revision,liveness_status,liveness_score,liveness_mode,person_name,person_code,person_history_id,session_scores,winning_session,winning_label)
+                      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (
                 ticket.device,
                 ticket.boot,
@@ -626,6 +640,9 @@ def verify_frame(request, body, state):
                 person_name,
                 person_code,
                 result.person,
+                json.dumps(result.session_scores) if result.session_scores else None,
+                result.winning_session,
+                result.winning_label,
             ),
         ).lastrowid
         if faces:
@@ -682,7 +699,8 @@ def verify_frame(request, body, state):
             summary = dict(
                 faces=[vars(f) for f in faces], count=obs.count, reason=result.reason,
                 score=result.score, runner_up=result.runner_up,
-                candidate=result.candidate,
+                candidate=result.candidate, session_scores=result.session_scores,
+                winning_session=result.winning_session, winning_label=result.winning_label,
                 threshold=max(0.72, device["threshold"] or 0.72),
                 margin=device["margin"] or 0.06, frame_at=now_ms(),
                 liveness_status=result.liveness_status, liveness_score=result.liveness_score,

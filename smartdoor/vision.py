@@ -328,3 +328,37 @@ def rank_many(db, vectors, cache=None):
     return compiled_gallery(db, cache).match_many(
         [np.frombuffer(vector, dtype="<f4") for vector in vectors], threshold=-1, margin=0
     )
+
+
+def session_scores(db, person, vector):
+    """Best raw cosine per active session of one person, for diagnostics.
+
+    Alternating appearance states (glasses / no glasses) form separate
+    clusters; the door log must show which session won and how the other
+    state scored, instead of one blended number. Raw scores: active
+    sessions all carry weight 1.00, so these equal the gallery scores.
+    """
+    if person is None or vector is None:
+        return []
+    probe = np.frombuffer(vector, dtype="<f4").astype(np.float64)
+    norm = np.linalg.norm(probe)
+    if probe.shape != (128,) or not np.isfinite(probe).all() or norm < 1e-8:
+        return []
+    probe = probe / norm
+    best = {}
+    for sid, label, blob in db.execute(
+        """SELECT t.session,s.label,t.vector FROM templates t
+           LEFT JOIN enrollment_sessions s ON s.id=t.session
+           WHERE t.person=? AND t.profile=? AND (t.session IS NULL OR s.active=1)""",
+        (person, PROFILE),
+    ):
+        item = np.frombuffer(blob, dtype="<f4").astype(np.float64)
+        size = np.linalg.norm(item)
+        if item.shape != (128,) or not np.isfinite(item).all() or size < 1e-8:
+            continue
+        score = float(probe @ item / size)
+        key = sid
+        if key not in best or score > best[key]["score"]:
+            best[key] = {"session": sid, "label": label or "thuong",
+                         "score": round(score, 4)}
+    return sorted(best.values(), key=lambda row: -row["score"])

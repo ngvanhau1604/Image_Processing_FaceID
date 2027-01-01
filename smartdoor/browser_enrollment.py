@@ -257,7 +257,24 @@ def _self_check(db, row):
         "old_samples": {"exists": bool(own), "sources": sorted(own_sources),
                         "own_median": own_median, "other_max": other_max,
                         "margin_median": margin_median,
-                        "cross_camera": "door_camera" in own_sources},
+                        "cross_camera": "door_camera" in own_sources,
+                        # Same person, but the new samples sit in a different
+                        # appearance cluster (e.g. glasses vs no glasses):
+                        # identity is proven (>=0.45, clear margin) yet the
+                        # cross-state match is below the door threshold.
+                        # Both sessions must stay active; neither state may
+                        # be treated as replacing the other.
+                        "supplementary_cluster": bool(
+                            own and own_median is not None
+                            and 0.45 <= own_median < 0.72),
+                        "supplementary_warning": (
+                            "Mẫu mới là trạng thái ngoại hình bổ sung (ví dụ "
+                            "đeo/tháo kính): khớp mẫu cũ dưới ngưỡng mở cửa "
+                            "nhưng vẫn đủ chứng minh cùng người. Giữ cả hai "
+                            "phiên đang dùng và kiểm tra lại trạng thái cũ "
+                            "tại cửa sau khi áp dụng."
+                            if own and own_median is not None
+                            and 0.45 <= own_median < 0.72 else None)},
         "history": {"grants": len(grants),
                     "grant_score_median": round(float(np.median(grant_scores)), 4) if grant_scores else None,
                     "last_grant_at": grants[0][1] if grants else None},

@@ -1,4 +1,5 @@
 "use strict";
+const labelNames={thuong:"Thường",kinh:"Có kính","khong-kinh":"Không kính","sang-yeu":"Ánh sáng yếu",xa:"Khoảng cách xa",khac:"Khác"};
 const el = (id) => document.getElementById(id);
 let people = [],
   devices = [],
@@ -438,6 +439,12 @@ function scoreText(e) {
   let text = "Điểm gần nhất " + fmt(e.score) + " · cần " + fmt(e.threshold ?? 0.72);
   if (e.runner_up != null) text += " · người thứ hai " + fmt(e.runner_up) +
     " · cách " + fmt(e.score - e.runner_up) + " (cần cách " + fmt(e.margin ?? 0.06) + ")";
+  let perSession = e.session_scores;
+  if (typeof perSession === "string") { try { perSession = JSON.parse(perSession); } catch { perSession = null; } }
+  if (Array.isArray(perSession) && perSession.length)
+    text += "\nĐiểm theo phiên mẫu: " + perSession.map((row, i) =>
+      (labelNames[row.label] || row.label || "Thường") + " " + fmt(row.score) +
+      (i === 0 ? " (phiên thắng)" : "")).join(" · ");
   return text;
 }
 function historyText(e) {
@@ -892,7 +899,6 @@ el("enrollForm").onsubmit = action(async () => {
   msg("Nhìn vào camera cửa và làm theo hướng dẫn."); await refresh(); await loadSessions();
 });
 const binNames={frontal:"Chính diện",turn_left:"Quay trái",turn_right:"Quay phải",tilt_left:"Nghiêng trái",tilt_right:"Nghiêng phải",up:"Ngửa nhẹ",down:"Cúi nhẹ"};
-const labelNames={thuong:"Thường",kinh:"Có kính","khong-kinh":"Không kính","sang-yeu":"Ánh sáng yếu",xa:"Khoảng cách xa",khac:"Khác"};
 async function loadSessions(){
   const person=el("subject").value, box=el("sessionList");
   if(!person){box.textContent="Chưa chọn người.";return;}
@@ -918,7 +924,7 @@ for(const a of ambiguous){const warn=document.createElement("p");warn.textConten
 for(const r of rows){const st=r.test_stats||{};let title="",detail="";
 if(r.state==="testing"){poll=true;title="Đang chẩn đoán tại cửa (tùy chọn)";detail=" · Đứng giữa khung 45–50 cm trước ESP32, mặt thẳng.";}
 else if(r.state==="approved"){poll=true;title="Đã đạt kiểm tra · đang tự áp dụng";detail=" · "+(st.block_message||"Hệ thống sẽ tự áp dụng và cấp quyền vào ngay, không cần bấm thêm, không cần ra cửa.");}
-else if(r.state==="activated"){title="Đã áp dụng và cấp quyền vào";detail=" · Không cần ra cửa xác nhận; lần tới ra cửa hệ thống mở theo luồng thường"+(r.pause==="unlock"?" (đang tạm tắt mở cửa nên chưa mở).":".");}
+else if(r.state==="activated"){title="Đã áp dụng và cấp quyền vào";detail=" · Không cần ra cửa xác nhận; lần tới ra cửa hệ thống mở theo luồng thường"+(r.pause==="unlock"?" (đang tạm tắt mở cửa nên chưa mở).":".")+(st.old_samples?.supplementary_warning?" ⚠ "+st.old_samples.supplementary_warning:"");}
 else if(st.conclusion==="self_check_failed"){title="Chưa đạt kiểm tra bằng camera thu mẫu";detail=" · "+((st.reasons||[]).join("; ")||"Hãy thu lại")+". Mẫu chưa được áp dụng; xóa mẫu chờ rồi thu lại.";}
 else if(st.conclusion==="failed"){title="Chưa đạt chẩn đoán tại cửa";detail=" · Mẫu chưa được áp dụng. Xóa mẫu chờ rồi thu lại.";}
 else if(st.conclusion==="blocked"||st.conclusion==="must_use_esp32"){title="Chưa áp dụng được";detail=" · "+(st.block_message||"Hãy xóa mẫu chờ và thu lại.");}

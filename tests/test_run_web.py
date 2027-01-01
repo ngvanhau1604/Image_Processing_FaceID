@@ -55,7 +55,7 @@ def test_pause_controls_are_prominent_on_door_page():
     assert 'class="btn-danger" id="pauseRecognition"' in html
     assert 'class="btn-primary" id="resumePauseCard"' in html
     assert 'id="pauseBanner"' in html and 'id="resumePause"' in html
-    assert "style.css?v=20270102-1" in html and "app.js?v=20270102-1" in html
+    assert "style.css?v=20270102-2" in html and "app.js?v=20270102-2" in html
     assert "#pauseBanner[hidden],#pauseForm[hidden]{display:none!important}" in css
 
 
