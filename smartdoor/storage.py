@@ -218,6 +218,16 @@ class Store:
             db.execute("PRAGMA foreign_keys=OFF")
             try:
                 db.execute("BEGIN IMMEDIATE")
+                # Triggers on other tables may reference a table being
+                # rebuilt (revision_people_* reads templates); SQLite
+                # validates them during RENAME and blocks the migration.
+                dependent = db.execute(
+                    "SELECT name,sql FROM sqlite_master WHERE type='trigger' "
+                    "AND sql IS NOT NULL").fetchall()
+                dependent = [(n, q) for n, q in dependent
+                             if any(t in q for t, _ in legacy)]
+                for name, _q in dependent:
+                    db.execute(f'DROP TRIGGER IF EXISTS "{name}"')
                 for table, sql in legacy:
                     objects = db.execute(
                         "SELECT type,name,sql FROM sqlite_master WHERE tbl_name=? "
@@ -241,11 +251,16 @@ class Store:
                     db.execute(f"DROP TABLE {table}")
                     db.execute(f"ALTER TABLE {table}_new RENAME TO {table}")
                     for _type, _name, obj_sql in objects:
+                        if _type == "trigger" and any(
+                                _name == n for n, _q in dependent):
+                            continue
                         db.execute(obj_sql)
                     db.execute("DELETE FROM sqlite_sequence WHERE name=?", (table,))
                     db.execute(
                         "INSERT INTO sqlite_sequence(name,seq) VALUES(?,?)",
                         (table, seq))
+                for _name, trigger_sql in dependent:
+                    db.execute(trigger_sql)
                 violations = db.execute("PRAGMA foreign_key_check").fetchall()
                 if violations:
                     raise RuntimeError(f"id migration broke foreign keys: {violations}")
