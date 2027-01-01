@@ -628,3 +628,24 @@ def test_ambiguous_visit_never_auto_counts_admin_decides(tmp_path):
         r = c.post(f"/api/v1/browser-enrollments/ambiguous/{alerts[0]['id']}/confirm",
                    headers={"Origin": "https://testserver"})
         assert r.status_code == 404
+
+
+def test_rename_does_not_rewrite_history_snapshot(tmp_path):
+    for app, c in setup(tmp_path):
+        person = make_person(c, "A01", "An Nguyen")
+        collect(app, c, person)
+        assert door_scan(c, b"rename-confirm") == ("DENIED", "confirm_face")
+        assert door_scan(c, b"rename-open") == ("GRANTED", "authorized")
+        preview = c.get("/api/v1/devices/door-kit/preview")
+        summary = json.loads(preview.headers["X-Face-Results"])
+        assert summary["score"] >= summary["threshold"] >= 0.72
+        assert summary["runner_up"] is not None
+        assert summary["margin"] >= 0.06 and summary["frame_at"] > 0
+        assert c.put(f"/api/v1/people/{person}", json={
+            "code": "A02", "name": "An Renamed", "consent": True}).status_code == 200
+        events = c.get("/api/v1/access/events", params={"person": person}).json()
+        grant = next(e for e in events if e["decision"] == "GRANTED")
+        assert (grant["name"], grant["code"]) == ("An Nguyen", "A01")
+        assert grant["faces"][0]["name"] == "An Nguyen"
+        visits = c.get("/api/v1/access/visits", params={"device": "door-kit"}).json()
+        assert visits["opens_by_person"][0]["name"] == "An Nguyen"

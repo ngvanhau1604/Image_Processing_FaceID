@@ -432,10 +432,20 @@ function faceText(face) {
   const identity = p ? p.name + " (" + p.code + ") · " : "";
   return identity + (reasons[face.reason] || face.reason);
 }
+function scoreText(e) {
+  if (e.score == null) return "";
+  const fmt = v => Number(v).toFixed(3).replace(".", ",");
+  let text = "Điểm gần nhất " + fmt(e.score) + " · cần " + fmt(e.threshold ?? 0.72);
+  if (e.runner_up != null) text += " · người thứ hai " + fmt(e.runner_up) +
+    " · cách " + fmt(e.score - e.runner_up) + " (cần cách " + fmt(e.margin ?? 0.06) + ")";
+  return text;
+}
 function historyText(e) {
   const wait = e.reason === "authorized_wait" ? "Lượt đã xác thực · " + (e.name || "—") : "";
   if (!e.faces.length) return wait || (e.name ? "Hồ sơ · " + e.name : "—");
   const lines = e.faces.map((f, i) => (i + 1) + ". " + faceText(f));
+  const score = scoreText(e);
+  if (score) lines.push(score);
   const live = livenessText(e.liveness_status, e.liveness_score, e.liveness_mode);
   if (live) lines.push(live);
   if (e.face_count > e.faces.length)
@@ -694,8 +704,11 @@ function drawFaces(ctx, boxes, result) {
   const stopped = !result.enrolling && result.decision !== "GRANTED" &&
     !result.faces.some(f => f.reason === "permitted");
   const state = stopped ? "Dừng cấp block" : states[result.decision];
+  const ageMs = result.frame_at ? Math.max(0, Date.now() - result.frame_at) : null;
   el("frameStatus").textContent = result.count + " mặt · Backend · " + state +
-    " · " + (reasons[result.reason] || result.reason);
+    " · " + (reasons[result.reason] || result.reason) +
+    (scoreText(result) ? " · " + scoreText(result) : "") +
+    (ageMs == null ? "" : " · ảnh cách đây " + (ageMs / 1000).toFixed(1).replace(".", ",") + " giây");
   el("liveLiveness").textContent =
     livenessText(result.liveness_status, result.liveness_score, result.liveness_mode) ||
     (result.enrolling ? "Liveness: không chấm khi thu mẫu" : "Liveness: chưa chấm khung này");

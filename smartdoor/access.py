@@ -681,6 +681,10 @@ def verify_frame(request, body, state):
                          result.status, result.reason)
             summary = dict(
                 faces=[vars(f) for f in faces], count=obs.count, reason=result.reason,
+                score=result.score, runner_up=result.runner_up,
+                candidate=result.candidate,
+                threshold=max(0.72, device["threshold"] or 0.72),
+                margin=device["margin"] or 0.06, frame_at=now_ms(),
                 liveness_status=result.liveness_status, liveness_score=result.liveness_score,
                 liveness_mode=getattr(getattr(state, "liveness", None), "mode", None),
                 wait_ms=result.remaining_ms, waiting=sorted(result.waiting), admitted=sorted(result.admitted), camera_only=disabled,
@@ -924,14 +928,14 @@ def _visit_event_rows(db, device=None, since=None, until=None, after_id=None):
         if val is not None:
             clauses.append(pred)
             args.append(val)
-    rows=[dict(r,faces=[]) for r in db.execute(f"SELECT e.*,COALESCE(p.name,e.person_name) AS name,COALESCE(p.code,e.person_code) AS code FROM events e LEFT JOIN people p ON p.id=e.person WHERE {' AND '.join(clauses)} ORDER BY e.id",args)]
+    rows=[dict(r,faces=[]) for r in db.execute(f"SELECT e.*,COALESCE(e.person_name,p.name) AS name,COALESCE(e.person_code,p.code) AS code FROM events e LEFT JOIN people p ON p.id=e.person WHERE {' AND '.join(clauses)} ORDER BY e.id",args)]
     by={r['id']:r for r in rows}
     if by:
         ids=list(by)
         for i in range(0,len(ids),500):
             chunk=ids[i:i+500]
             slots=','.join('?'*len(chunk))
-            for r in db.execute(f"SELECT f.event,f.position,f.person,f.person_history_id,f.reason,COALESCE(p.name,f.person_name) AS name,COALESCE(p.code,f.person_code) AS code FROM event_faces f LEFT JOIN people p ON p.id=f.person WHERE f.event IN ({slots}) ORDER BY f.event,f.position",chunk):
+            for r in db.execute(f"SELECT f.event,f.position,f.person,f.person_history_id,f.reason,COALESCE(f.person_name,p.name) AS name,COALESCE(f.person_code,p.code) AS code FROM event_faces f LEFT JOIN people p ON p.id=f.person WHERE f.event IN ({slots}) ORDER BY f.event,f.position",chunk):
                 by[r['event']]['faces'].append(dict(r))
     return rows
 def _group_visits(rows, person=None):
@@ -1179,7 +1183,7 @@ def events(
     order = {
         "time_desc": "e.id DESC",
         "time_asc": "e.id ASC",
-        "name": "COALESCE(p.name,e.person_name) IS NULL, COALESCE(p.name,e.person_name), e.id DESC",
+        "name": "COALESCE(e.person_name,p.name) IS NULL, COALESCE(e.person_name,p.name), e.id DESC",
         "result": "e.decision<>'GRANTED', e.id DESC",
     }.get(sort)
     if order is None:
@@ -1189,7 +1193,7 @@ def events(
         page = {
             r["id"]: dict(r, faces=[])
             for r in db.execute(
-                f"""SELECT e.*, COALESCE(p.name,e.person_name) AS name, COALESCE(p.code,e.person_code) AS code FROM events e LEFT JOIN people p ON p.id=e.person
+                f"""SELECT e.*, COALESCE(e.person_name,p.name) AS name, COALESCE(e.person_code,p.code) AS code FROM events e LEFT JOIN people p ON p.id=e.person
                     WHERE {where} ORDER BY {order} LIMIT ? OFFSET ?""",
                 (*args, limit, offset),
             )
@@ -1197,7 +1201,7 @@ def events(
         if page:
             slots = ",".join("?" for _ in page)
             for row in db.execute(
-                f"""SELECT f.event, f.position, f.person, f.person_history_id, f.reason, COALESCE(p.name,f.person_name) AS name, COALESCE(p.code,f.person_code) AS code FROM event_faces f
+                f"""SELECT f.event, f.position, f.person, f.person_history_id, f.reason, COALESCE(f.person_name,p.name) AS name, COALESCE(f.person_code,p.code) AS code FROM event_faces f
                     LEFT JOIN people p ON p.id=f.person WHERE f.event IN ({slots})
                     ORDER BY f.event, f.position""", tuple(page)
             ):
@@ -1240,8 +1244,8 @@ def events_summary(
                 FROM events e WHERE {where}""", args).fetchone()
         opens = [dict(r) for r in db.execute(
             f"""SELECT COALESCE(e.person,e.person_history_id) AS person,
-                       COALESCE(p.name,e.person_name) AS name,
-                       COALESCE(p.code,e.person_code) AS code,
+                       COALESCE(e.person_name,p.name) AS name,
+                       COALESCE(e.person_code,p.code) AS code,
                        MAX(e.person IS NULL AND e.person_history_id IS NOT NULL) AS deleted,
                        COUNT(*) count
                 FROM events e LEFT JOIN people p ON p.id=e.person
