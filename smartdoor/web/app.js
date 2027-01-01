@@ -145,26 +145,62 @@ let submitting = false;
 function action(fn) {
   return async (event) => {
     event.preventDefault();
-    if (submitting) return;
+    if (submitting) { msg("Đang xử lý thao tác trước, chờ một chút rồi bấm lại."); return; }
     submitting = true;
+    const control = event.currentTarget || event.target || {};
+    const wasDisabled = control.disabled;
+    if (control.tagName === "BUTTON") { control.disabled = true; control.setAttribute("aria-busy", "true"); }
     try {
-      await fn();
+      await fn(event);
     } catch (e) {
       msg(e.message);
-    } finally { submitting = false; }
+    } finally {
+      submitting = false;
+      if (control.isConnected && control.tagName === "BUTTON") { control.disabled = wasDisabled; control.removeAttribute("aria-busy"); }
+    }
   };
 }
+// Two-step in-page confirmation. Native confirm() dialogs are invisible to
+// some automation/embedded views and made danger buttons look dead; arming
+// the button itself works for mouse, keyboard and automation alike.
+const armedUntil = new Map();
+function armable(key, armedText, explain, fn) {
+  return async (event) => {
+    const btn = event.currentTarget;
+    if ((armedUntil.get(key) || 0) < Date.now()) {
+      armedUntil.set(key, Date.now() + 8000);
+      btn.dataset.armed = "1";
+      const old = btn.textContent;
+      btn.textContent = armedText;
+      msg(explain);
+      setTimeout(() => {
+        if ((armedUntil.get(key) || 0) < Date.now() && btn.isConnected) {
+          btn.dataset.armed = ""; btn.textContent = old;
+        }
+      }, 8200);
+      return;
+    }
+    armedUntil.delete(key);
+    btn.dataset.armed = "";
+    await fn(event);
+  };
+}
+const isArmed = (key) => (armedUntil.get(key) || 0) >= Date.now();
 function cells(parent, values) {
   const row = parent.insertRow();
   for (const v of values) row.insertCell().textContent = v;
   return row;
 }
-function button(cell, label, fn, kind = "secondary", ariaLabel = label) {
+function button(cell, label, fn, kind = "secondary", ariaLabel = label, confirmStep = null) {
   const b = document.createElement("button");
   b.type = "button"; b.className = "btn-" + kind; b.setAttribute("aria-label", ariaLabel);
-  b.textContent = label;
-  b.onclick = action(fn);
+  b.textContent = confirmStep && isArmed(confirmStep.key) ? confirmStep.armedText : label;
+  if (confirmStep && isArmed(confirmStep.key)) b.dataset.armed = "1";
+  b.onclick = action(confirmStep
+    ? armable(confirmStep.key, confirmStep.armedText, confirmStep.explain, fn)
+    : fn);
   cell.append(b);
+  return b;
 }
 function selectOptions(select, pairs) {
   const old = select.value;
@@ -245,10 +281,10 @@ function render() {
     if (device.rest_ms > 0) el("lastPulse").textContent += " · Còn khoảng " + Math.ceil(device.rest_ms/1000) + " giây";
     el("relayStatus").textContent = el("lastPulse").textContent;
   }
-  el("startSession").disabled = Boolean(device.person) || !el("subject").value || device.pause?.mode === "recognition";
-  el("cancelSession").disabled = !device.person;
+  el("startSession").disabled = Boolean(device.person) || Boolean(browserSession) || !el("subject").value || device.pause?.mode === "recognition";
+  el("cancelSession").disabled = !device.person && !browserSession;
   el("recoverCalibration").hidden = device.simulated || device.calibration_state !== "stale";
-  el("manual").textContent = "Mở thử 4 giây"; el("manual").disabled = !device.online || Boolean(device.pause || device.person || device.guard || device.manual_pending || device.camera_only); el("manual").title = el("manual").disabled ? "Chưa mở thử được: kiểm tra camera, phiên thu, chu kỳ nghỉ hoặc chế độ relay." : "Mở khóa 4 giây, sau đó nghỉ ít nhất 6 giây.";
+  if (!isArmed("manual-unlock")) el("manual").textContent = "Mở thử 4 giây"; el("manual").disabled = !device.online || Boolean(device.pause || device.person || device.guard || device.manual_pending || device.camera_only); el("manual").title = el("manual").disabled ? "Chưa mở thử được: kiểm tra camera, phiên thu, chu kỳ nghỉ hoặc chế độ relay." : "Mở khóa 4 giây, sau đó nghỉ ít nhất 6 giây.";
   el("samples").hidden = !device.person;
   el("samples").max = device.target || 5;
   el("samples").value = device.collected;
@@ -302,8 +338,10 @@ function render() {
         msg(isSimple() ? (allowed ? p.name + " sẽ không vào được nữa." : p.name + " đã được vào cửa.") : (allowed ? "Đã thu hồi quyền của " : "Đã cấp quyền cho ") + p.name + " trên " + deviceName(device) + ".");
         await refresh();
       }, allowed ? "warning" : "primary", (allowed ? "Không cho " : "Cho ") + p.name + " vào cửa");
-    if (allowed) button(ops, "Tạm khóa", async () => { if (!confirm("Tạm khóa quyền vào của " + p.name + "? Mẫu khuôn mặt vẫn được giữ. Tạm khóa gỡ quyền trên mọi cửa; Không cho vào chỉ gỡ quyền cửa hiện tại.")) return; await api("people/" + p.id + "/suspend", "POST"); msg("Đã tạm khóa quyền vào của " + p.name + "."); await refresh(); }, "secondary", "Tạm khóa " + p.name);
-    button(ops, "Xóa người", async () => { if (!confirm("Xóa hẳn " + p.name + ", mẫu khuôn mặt và quyền vào? Lịch sử cũ sẽ không còn tên người này.")) return; await api("people/" + p.id, "DELETE"); msg("Đã xóa " + p.name + "."); await refresh(); }, "danger", "Xóa người " + p.name);
+    if (allowed) button(ops, "Tạm khóa", async () => { await api("people/" + p.id + "/suspend", "POST"); msg("Đã tạm khóa quyền vào của " + p.name + "."); await refresh(); }, "secondary", "Tạm khóa " + p.name,
+      {key: "suspend:" + p.id, armedText: "Bấm lại để tạm khóa", explain: "Tạm khóa gỡ quyền của " + p.name + " trên mọi cửa, mẫu khuôn mặt vẫn được giữ. Bấm lại nút để xác nhận."});
+    button(ops, "Xóa người", async () => { await api("people/" + p.id, "DELETE"); msg("Đã xóa " + p.name + "."); await refresh(); }, "danger", "Xóa người " + p.name,
+      {key: "delete-person:" + p.id, armedText: "Bấm lại để xóa hẳn", explain: "Xóa hẳn " + p.name + ", mẫu khuôn mặt và quyền vào; lịch sử cũ sẽ không còn tên người này. Bấm lại nút để xác nhận."});
   }
 }
 
@@ -430,11 +468,13 @@ function historyGroups(rows) {
   return groups;
 }
 el("detail").onchange = action(loadHistory);
-let historyBusy = false;
+let historyBusy = false, historyRerun = false;
 async function loadHistory() {
-  if (historyBusy) return;
+  if (historyBusy) { historyRerun = true; return; }
   historyBusy = true;
-  try { return await loadHistoryOnce(); } finally { historyBusy = false; }
+  try {
+    do { historyRerun = false; await loadHistoryOnce(); } while (historyRerun);
+  } finally { historyBusy = false; }
 }
 async function loadHistoryOnce() {
   const seq = ++historyVersion;
@@ -476,11 +516,13 @@ async function loadHistoryOnce() {
   }
   const opens=(data.opens_by_person||[]).map(o=>o.name+": "+o.count+" lượt").join(" · ");
   el("opensSummary").textContent="Tổng lượt mở cửa: "+(opens||"chưa có")+(data.manual_opens?" · Mở thử thủ công: "+data.manual_opens+" lượt":"")+".";
+  const cardsKey=JSON.stringify([data.opens_by_person,data.manual_opens,personFilter]);
+  if(el("opensCards").dataset.key!==cardsKey){el("opensCards").dataset.key=cardsKey;
   const cards=(data.opens_by_person||[]).map(o=>{const c=document.createElement("button");c.type="button";c.className="personCard";c.setAttribute("aria-label","Xem lịch sử của "+o.name);const n=document.createElement("strong");n.textContent=o.name;const s=document.createElement("span");s.textContent=o.count+" lần mở cửa · bấm để xem lịch sử";c.append(n,s);c.onclick=action(async()=>{personFilter=o.person||o.id;personFilterName=o.name;historyCategory="all";await firstPage();});return c;});
   if(data.manual_opens){const c=document.createElement("article");const n=document.createElement("strong");n.textContent="Mở thử thủ công";const s=document.createElement("span");s.textContent=data.manual_opens+" lần";c.append(n,s);cards.push(c);}
-  el("opensCards").replaceChildren(...cards);
+  el("opensCards").replaceChildren(...cards);}
   el("activeFilter").hidden=!personFilter;
-  if(personFilter){el("activeFilter").textContent="Đang xem lịch sử của "+personFilterName+". ";const b=document.createElement("button");b.type="button";b.textContent="Bỏ lọc người";b.onclick=action(async()=>{personFilter=null;personFilterName="";await firstPage();});el("activeFilter").append(b);}
+  if(personFilter && el("activeFilter").dataset.key!==String(personFilter)){el("activeFilter").dataset.key=String(personFilter);el("activeFilter").textContent="Đang xem lịch sử của "+personFilterName+". ";const b=document.createElement("button");b.type="button";b.textContent="Bỏ lọc người";b.onclick=action(async()=>{personFilter=null;personFilterName="";el("activeFilter").dataset.key="";await firstPage();});el("activeFilter").append(b);}
   el("events").replaceChildren();
   if(!rows.length){const r=cells(el("events"),["","",query||personFilter?"Không có lượt nào khớp bộ lọc này":"Chưa có lượt nào trong mục này","","",""]);r.cells[2].colSpan=4;}
   for(const e of rows){
@@ -747,6 +789,7 @@ setInterval(async () => {
   finally { previewBusy = false; }
 }, 400);
 function resetForm() {
+  if (editing) armedUntil.delete("withdraw:" + editing);
   editing = null;
   el("personForm").reset();
   el("save").textContent = isSimple() ? "Thêm người" : "Thêm người dùng";
@@ -781,9 +824,14 @@ el("personForm").onsubmit = action(async () => {
     editing &&
     people.find((p) => p.id === editing)?.consent &&
     !person.consent &&
-    !confirm("Rút đồng ý sẽ xóa mẫu khuôn mặt và thu hồi mọi quyền. Tiếp tục?")
-  )
+    !isArmed("withdraw:" + editing)
+  ) {
+    armedUntil.set("withdraw:" + editing, Date.now() + 8000);
+    el("save").textContent = "Bấm lại để rút đồng ý và lưu";
+    msg("Rút đồng ý sẽ xóa mẫu khuôn mặt và thu hồi mọi quyền. Bấm lại nút để xác nhận.");
     return;
+  }
+  armedUntil.delete("withdraw:" + editing);
   const saved = await api(
     editing ? "people/" + editing : "people",
     editing ? "PUT" : "POST",
@@ -811,7 +859,12 @@ el("enrollForm").onsubmit = action(async () => {
   if(el("enrollSource").value==="browser"){
     if(!navigator.mediaDevices?.getUserMedia)throw new Error("Trình duyệt không hỗ trợ camera hoặc trang chưa dùng HTTPS được tin cậy.");
     browserSession=await api("browser-enrollments","POST",{device:el("device").value,person:Number(el("subject").value),samples:Number(el("count").value),label:el("enrollLabel").value,mode:el("enrollMode").value});
-    browserStream=await navigator.mediaDevices.getUserMedia({video:{facingMode:"user",width:{ideal:960},height:{ideal:720}},audio:false});
+    try {
+      browserStream=await navigator.mediaDevices.getUserMedia({video:{facingMode:"user",width:{ideal:960},height:{ideal:720}},audio:false});
+    } catch (e) {
+      await stopBrowserCamera(true);
+      throw new Error("Không mở được camera laptop/điện thoại: " + e.message + ". Phiên thu đã hủy, bấm Bắt đầu thu để thử lại.");
+    }
     const video=el("browserCamera");video.srcObject=browserStream;video.hidden=false;await video.play();browserSeq=0;
     msg("Camera web chỉ thu mẫu. Làm theo hướng dẫn góc; xác thực mở cửa vẫn bằng ESP32.");
     video.scrollIntoView({behavior:"smooth",block:"center"});
@@ -834,13 +887,13 @@ async function loadSessions(){
       const line=document.createElement("p");
       let bins=[]; try{bins=JSON.parse(s.bins||"[]")}catch{}
       line.textContent=new Date(s.created_at).toLocaleString("vi-VN")+" · "+(labelNames[s.label]||s.label)+" · "+s.sample_count+" mẫu · "+(s.active?"Đang dùng · trọng số "+String(s.weight??1).replace(".",","):"Lưu trữ")+(bins.length?" · góc: "+bins.map(b=>binNames[b]||b).join(", "):"");
-      if(!s.active){const b=document.createElement("button");b.className="btn-secondary";b.textContent="Kích hoạt lại";b.onclick=action(async()=>{await api("enrollment-sessions/"+s.id+"/reactivate","POST");msg("Đã kích hoạt lại phiên mẫu.");await loadSessions();await refresh();});line.append(" ",b);}
-      const d=document.createElement("button");d.className="btn-danger";d.textContent="Xóa phiên";d.onclick=action(async()=>{if(!confirm("Xóa hẳn phiên mẫu này?"))return;await api("enrollment-sessions/"+s.id,"DELETE");msg("Đã xóa phiên mẫu.");await loadSessions();await refresh();});line.append(" ",d);
+      if(!s.active){const b=document.createElement("button");b.type="button";b.className="btn-secondary";b.textContent="Kích hoạt lại";b.onclick=action(async()=>{await api("enrollment-sessions/"+s.id+"/reactivate","POST");msg("Đã kích hoạt lại phiên mẫu.");await loadSessions();await refresh();});line.append(" ",b);}
+      const d=document.createElement("button");d.type="button";d.className="btn-danger";d.textContent=isArmed("delete-session:"+s.id)?"Bấm lại để xóa phiên":"Xóa phiên";d.onclick=action(armable("delete-session:"+s.id,"Bấm lại để xóa phiên","Xóa hẳn phiên mẫu này. Bấm lại nút để xác nhận.",async()=>{await api("enrollment-sessions/"+s.id,"DELETE");msg("Đã xóa phiên mẫu.");await loadSessions();await refresh();}));line.append(" ",d);
       box.append(line);
     }
   }catch(e){box.textContent=e.message;}
 }
-async function loadPending(person){const box=el("pendingList");try{const rows=await api("browser-enrollments/pending?person="+person);box.replaceChildren();let testing=false;for(const r of rows){const st=r.test_stats||{};const scored=(st.scores||[]).length;let detail="";if(r.state==="testing"){testing=true;detail=(st.skipped||0)<(st.warmup||5)?" · đang vào khung, bỏ "+(st.skipped||0)+"/"+(st.warmup||5)+" khung đầu":" · đã chấm "+scored+"/"+(st.target||20)+" khung · đạt "+(st.passes||0)+(st.median!=null?" · điểm giữa "+String(st.median).replace(".",","):"");}else if(st.conclusion==="failed")detail=" · kết luận: chưa đạt sau "+scored+" khung"+(st.median!=null?" · điểm giữa "+String(st.median).replace(".",",")+" (cần trên "+String(st.threshold||0.72).replace(".",",")+")":"")+" · thử lại hoặc xóa thu lại";else if(st.conclusion==="timeout")detail=" · kết luận: hết hạn thử, chưa đủ khung chấm · thử lại";else if(st.conclusion==="passed")detail=" · kết luận: đạt "+scored+" khung";const line=document.createElement("p");line.textContent="Mẫu camera web: "+({pending:"Chờ thử tại cửa",testing:"Đang thử tại cửa",approved:"Đã đạt, chờ kích hoạt"}[r.state]||r.state)+" · "+r.sample_count+" mẫu"+detail;if(r.state!=="approved"&&r.state!=="testing"){const b=document.createElement("button");b.className="btn-warning";b.textContent="Thử tại cửa";b.onclick=action(async()=>{await api("browser-enrollments/pending/"+r.id+"/test","POST");msg("Đang thử tại cửa: bỏ 5 khung đầu khi vào khung. Đứng giữa khung 45–50 cm, mặt thẳng trước ESP32.");await loadSessions();});line.append(" ",b);}if(r.state==="approved"){const b=document.createElement("button");b.className="btn-primary";b.textContent="Kích hoạt mẫu web";b.onclick=action(async()=>{if(!confirm("Kích hoạt mẫu camera web đã đạt thử tại cửa?"))return;await api("browser-enrollments/pending/"+r.id+"/activate","POST");msg("Đã kích hoạt mẫu camera web.");await loadSessions();await refresh();});line.append(" ",b);}const d=document.createElement("button");d.className="btn-danger";d.textContent="Xóa mẫu chờ";d.onclick=action(async()=>{if(d.dataset.armed!=="1"){d.dataset.armed="1";d.textContent="Bấm lại để xóa mẫu chờ";return;}await api("browser-enrollments/pending/"+r.id,"DELETE");msg("Đã xóa mẫu chờ.");await loadSessions();});line.append(" ",d);box.append(line);}if(pendingTimer)clearTimeout(pendingTimer);pendingTimer=testing?setTimeout(()=>{if(el("subject").value==String(person))loadPending(person).catch(()=>{});},2000):null;}catch(e){box.textContent=e.message;}}
+async function loadPending(person){const box=el("pendingList");try{const rows=await api("browser-enrollments/pending?person="+person);box.replaceChildren();let testing=false;for(const r of rows){const st=r.test_stats||{};const scored=(st.scores||[]).length;let detail="";if(r.state==="testing"){testing=true;detail=(st.skipped||0)<(st.warmup||5)?" · đang vào khung, bỏ "+(st.skipped||0)+"/"+(st.warmup||5)+" khung đầu":" · đã chấm "+scored+"/"+(st.target||20)+" khung · đạt "+(st.passes||0)+(st.median!=null?" · điểm giữa "+String(st.median).replace(".",","):"");}else if(st.conclusion==="failed")detail=" · kết luận: chưa đạt sau "+scored+" khung"+(st.median!=null?" · điểm giữa "+String(st.median).replace(".",",")+" (cần trên "+String(st.threshold||0.72).replace(".",",")+")":"")+" · thử lại hoặc xóa thu lại";else if(st.conclusion==="timeout")detail=" · kết luận: hết hạn thử, chưa đủ khung chấm · thử lại";else if(st.conclusion==="passed")detail=" · kết luận: đạt "+scored+" khung";const line=document.createElement("p");line.textContent="Mẫu camera web: "+({pending:"Chờ thử tại cửa",testing:"Đang thử tại cửa",approved:"Đã đạt, chờ kích hoạt"}[r.state]||r.state)+" · "+r.sample_count+" mẫu"+detail;if(r.state!=="approved"&&r.state!=="testing"){const b=document.createElement("button");b.type="button";b.className="btn-warning";b.textContent="Thử tại cửa";b.onclick=action(async()=>{await api("browser-enrollments/pending/"+r.id+"/test","POST");msg("Đang thử tại cửa: bỏ 5 khung đầu khi vào khung. Đứng giữa khung 45–50 cm, mặt thẳng trước ESP32.");await loadSessions();});line.append(" ",b);}if(r.state==="approved"){const b=document.createElement("button");b.type="button";b.className="btn-primary";b.textContent=isArmed("activate-pending:"+r.id)?"Bấm lại để kích hoạt":"Kích hoạt mẫu web";b.onclick=action(armable("activate-pending:"+r.id,"Bấm lại để kích hoạt","Kích hoạt mẫu camera web đã đạt thử tại cửa. Bấm lại nút để xác nhận.",async()=>{await api("browser-enrollments/pending/"+r.id+"/activate","POST");msg("Đã kích hoạt mẫu camera web.");await loadSessions();await refresh();}));line.append(" ",b);}const d=document.createElement("button");d.type="button";d.className="btn-danger";d.textContent=isArmed("delete-pending:"+r.id)?"Bấm lại để xóa mẫu chờ":"Xóa mẫu chờ";d.onclick=action(armable("delete-pending:"+r.id,"Bấm lại để xóa mẫu chờ","Xóa mẫu camera web đang chờ này. Bấm lại nút để xác nhận.",async()=>{await api("browser-enrollments/pending/"+r.id,"DELETE");msg("Đã xóa mẫu chờ.");await loadSessions();}));line.append(" ",d);box.append(line);}if(pendingTimer)clearTimeout(pendingTimer);pendingTimer=testing?setTimeout(()=>{if(el("subject").value==String(person))loadPending(person).catch(()=>{});},2000):null;}catch(e){box.textContent=e.message;}}
 el("subject").onchange=()=>loadSessions();
 el("cancelSession").onclick = action(async () => {
   if(browserSession){await stopBrowserCamera(true);msg("Đã hủy phiên thu camera web.");return;}
@@ -848,19 +901,20 @@ el("cancelSession").onclick = action(async () => {
   msg("Đã hủy phiên thu.");
   await refresh();
 });
-el("recoverCalibration").onclick = action(async () => {
-  if (!confirm("Dùng lại ngưỡng hiệu chỉnh đã đo trước đây cho bộ mẫu hiện tại? Hệ thống sẽ kiểm tra mẫu các người không quá giống nhau trước khi áp dụng.")) return;
+el("recoverCalibration").onclick = action(armable("recover-calibration", "Bấm lại để khôi phục hiệu chỉnh",
+  "Dùng lại ngưỡng hiệu chỉnh đã đo trước đây; hệ thống kiểm tra mẫu các người không quá giống nhau trước khi áp dụng. Bấm lại nút để xác nhận.", async () => {
   const r = await api("devices/" + encodeURIComponent(el("device").value) + "/calibration/reuse-previous", "POST");
   msg("Đã khôi phục hiệu chỉnh cũ · ngưỡng " + r.threshold + " · biên " + r.margin + ". Nhận diện dùng được ngay.");
   await refresh();
-});
-el("manual").onclick = action(async () => {
+}));
+el("manual").onclick = action(armable("manual-unlock", "Bấm lại để mở thử 4 giây",
+  "Mở thử sẽ cấp lệnh mở 4 giây. Chỉ tiếp tục khi đã kiểm tra tải trên bàn. Bấm lại nút để xác nhận.", async () => {
   const d = devices.find(item => item.id === el("device").value);
-  if (!d || !confirm("Mở thử 4 giây trên " + deviceName(d) + (d.simulated ? "?" : "? Chỉ tiếp tục khi đã kiểm tra tải trên bàn."))) return;
+  if (!d) return;
   await api("access/manual-unlock", "POST", { device: el("device").value });
   msg("Đã yêu cầu mở thử. Xem xác nhận trong lịch sử.");
   el("manual").disabled = true;
-});
+}));
 for (const b of document.querySelectorAll("[data-page]"))
   b.onclick = () => {
     for (const n of document.querySelectorAll("[data-page]")) {

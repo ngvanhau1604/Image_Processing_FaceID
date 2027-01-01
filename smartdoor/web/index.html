@@ -4,8 +4,8 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Smart Door IoT · Quản lý khóa cửa</title>
-    <link rel="stylesheet" href="/assets/style.css?v=20270101-8" />
-    <script src="/assets/app.js?v=20270101-8" defer></script>
+    <link rel="stylesheet" href="/assets/style.css?v=20270101-9" />
+    <script src="/assets/app.js?v=20270101-9" defer></script>
   </head>
   <body>
     <header>
@@ -41,10 +41,10 @@
           ><span id="mode"></span><span id="connection"></span>
         </div>
         <nav id="mainNav" aria-label="Quản trị">
-          <button data-page="users">Người dùng và quyền</button
-          ><button data-page="faces">Camera và đăng ký khuôn mặt</button
-          ><button data-page="hardware">Thiết bị</button
-          ><button data-page="history">Lịch sử truy cập</button>
+          <button type="button" data-page="users">Người dùng và quyền</button
+          ><button type="button" data-page="faces">Camera và đăng ký khuôn mặt</button
+          ><button type="button" data-page="hardware">Thiết bị</button
+          ><button type="button" data-page="history">Lịch sử truy cập</button>
         </nav>
         <section id="users" class="panel">
           <h1 id="usersTitle">Người dùng và quyền</h1><p id="registerSteps">Bước 1: thêm người và xác nhận đồng ý. Bước 2: thêm khuôn mặt. Bước 3: cho phép vào cửa nhà bạn.</p>
@@ -153,7 +153,7 @@
           <button class="btn-warning" id="recoverCalibration" type="button" hidden>Khôi phục hiệu chỉnh cũ</button>
           <p id="livenessState"></p>
           <p id="lastPulse"></p>
-          <button class="btn-warning" id="manual">Mở thử trong 4 giây</button>
+          <button type="button" class="btn-warning" id="manual">Mở thử trong 4 giây</button>
         </section>
         <section id="history" class="panel" hidden>
           <h1 id="historyTitle">Lịch sử truy cập</h1>

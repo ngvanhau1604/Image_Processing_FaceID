@@ -55,5 +55,16 @@ def test_pause_controls_are_prominent_on_door_page():
     assert 'class="btn-danger" id="pauseRecognition"' in html
     assert 'class="btn-primary" id="resumePauseCard"' in html
     assert 'id="pauseBanner"' in html and 'id="resumePause"' in html
-    assert "style.css?v=20270101-8" in html and "app.js?v=20270101-8" in html
+    assert "style.css?v=20270101-9" in html and "app.js?v=20270101-9" in html
     assert "#pauseBanner[hidden],#pauseForm[hidden]{display:none!important}" in css
+
+
+def test_no_native_confirm_dialogs_on_buttons():
+    from pathlib import Path
+
+    js = Path("smartdoor/web/app.js").read_text(encoding="utf-8")
+    # Native confirm() is invisible in some embedded/automation views and
+    # made danger buttons (delete person, activate pending) look dead.
+    assert "if (!confirm(" not in js and "if(!confirm(" not in js
+    assert "delete-person:" in js and "Bấm lại để xóa hẳn" in js
+    assert "Đang xử lý thao tác trước" in js  # busy clicks give feedback
