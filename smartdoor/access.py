@@ -74,7 +74,7 @@ def keep_visit(state, db, device, ticket, result, continuous, session, disabled,
     """One successful verification buys one turn. Never store an executable command."""
     name = ticket.device
     prior = state.visits.pop(name, None)
-    if disabled or session or not continuous or (result.status == "ERROR" and result.reason != "ai_unavailable"):
+    if disabled or pause_info(device) or session or not continuous or (result.status == "ERROR" and result.reason != "ai_unavailable"):
         return result
     now = now_ms()
     if not prior and not result.waiting:
@@ -108,6 +108,37 @@ def keep_visit(state, db, device, ticket, result, continuous, session, disabled,
                                 liveness_status=result.liveness_status, liveness_score=result.liveness_score)
     return result
 
+
+PAUSE_MODES = {"unlock", "recognition"}
+PAUSE_MAX_MINUTES = 7 * 24 * 60
+
+def pause_info(device, now=None):
+    """Return active pause state; expired timed pauses are inactive."""
+    now = now_ms() if now is None else now
+    try:
+        mode = device["pause_mode"]
+        until = device["pause_until"]
+        started = device["pause_started_at"]
+        actor = device["pause_actor"]
+    except (KeyError, IndexError, TypeError):
+        return None
+    if mode not in PAUSE_MODES or (until is not None and until <= now):
+        return None
+    return {"mode": mode, "started_at": started, "until": until, "actor": actor,
+            "remaining_ms": max(0, until - now) if until is not None else None,
+            "server_now": now}
+
+def expire_pause(db, device, now=None):
+    now = now_ms() if now is None else now
+    try:
+        mode, until = device["pause_mode"], device["pause_until"]
+    except (KeyError, IndexError, TypeError):
+        return None
+    if mode in PAUSE_MODES and until is not None and until <= now:
+        db.execute("UPDATE devices SET pause_mode=NULL,pause_started_at=NULL,pause_until=NULL,pause_actor=NULL,manual_until=NULL WHERE id=?", (device["id"],))
+        audit(db, "system", "pause_expired", f"{device['id']}/{mode}")
+        return None
+    return pause_info(device, now)
 
 SLOW_MS = 1500
 FRESH_MS = 3500
@@ -323,6 +354,11 @@ def evaluate(db, device, ticket, obs, body, session, faces, scores, started_at, 
         return Decision("DENIED", reason, session["person"] if obs.vector is not None else None)
 
     allowed = {f.person for f in faces if f.reason == "permitted"}
+    pause = pause_info(device, now)
+    if pause:
+        reason = "paused_unlock" if pause["mode"] == "unlock" else "paused_recognition"
+        person = min(allowed) if allowed else (faces[0].person if len(faces) == 1 else None)
+        return Decision("DENIED", reason, person, **scores)
     guard = interlock(db, device, now)
     if (queued and queued >= now and same_boot and obs.count <= 1 and obs.reason != "multiple_faces"
             and (continuous or device["simulated"])):
@@ -398,6 +434,9 @@ def verify_frame(request, body, state):
         stats.update(request=ticket.request, auth_ms=round(1000*(monotonic()-auth), 1),
                      age_ms=now_ms()-ticket.sent, gap_ms=now_ms()-device["last_seen"] if device["last_seen"] else None)
         expire(db, now_ms())
+        initial_pause = expire_pause(db, device)
+        if initial_pause and initial_pause["mode"] == "recognition":
+            db.execute("DELETE FROM enrollments WHERE device=?", (ticket.device,))
         query = "SELECT * FROM enrollments WHERE device=?"
         params = (ticket.device,)
         initial = db.execute(query, params).fetchone()
@@ -423,7 +462,11 @@ def verify_frame(request, body, state):
     options = {"enrolling": initial is not None}
     if isinstance(vision, Vision):
         options.update(stream=ticket.device, timings=timings)
-    obs = vision.observe(body, **options)
+    if initial_pause and initial_pause["mode"] == "recognition":
+        from types import SimpleNamespace
+        obs = SimpleNamespace(reason="paused_recognition", vector=None, probes=(), count=0, boxes=[], liveness=None, scale_vector=None)
+    else:
+        obs = vision.observe(body, **options)
     writing = monotonic()
     stats["ai_ms"] = round(1000*(writing-observed), 1)
     stats["stages_ms"] = {k: [round(v, 1) for v in values] for k, values in timings.items()}
@@ -444,6 +487,7 @@ def verify_frame(request, body, state):
                 or initial_epoch != state.enrollment_epoch.get(ticket.device, 0)
                 or version != initial_version or device["manual_until"] != current["manual_until"]
                 or current["calibration"] != device["calibration"]
+                or (lambda a,b: (a or {}).get("mode") != (b or {}).get("mode") or (a or {}).get("until") != (b or {}).get("until") or (a or {}).get("started_at") != (b or {}).get("started_at"))(pause_info(current), initial_pause)
                 or previous != db.execute(latest, params).fetchone()):
             state.continuity.pop(ticket.device, None)
             state.preview.pop(ticket.device, None)
@@ -451,8 +495,10 @@ def verify_frame(request, body, state):
             return response_text(device["secret"], ticket, "ERROR", "context_changed",
                                  min(ticket.sent + WINDOW, now_ms() + COMMAND_TTL))
         device = current
+        expire_pause(db, device)
+        device = db.execute("SELECT * FROM devices WHERE id=?", params).fetchone()
         start = monotonic()
-        faces, scores = ([], {}) if session else recognize(db, device, obs, state.gallery, version)
+        faces, scores = ([], {}) if session or (pause_info(device) or {}).get("mode") == "recognition" else recognize(db, device, obs, state.gallery, version)
         stats["recognize_ms"] = round(1000*(monotonic()-start), 1)
         digest = sha256(body).hexdigest() if any(f.reason == "permitted" for f in faces) else None
         log.debug("stages_ms=%s match_ms=%.1f", timings, (monotonic()-start)*1000)
@@ -555,7 +601,7 @@ def verify_frame(request, body, state):
                 liveness_status=result.liveness_status, liveness_score=result.liveness_score,
                 liveness_mode=getattr(getattr(state, "liveness", None), "mode", None),
                 wait_ms=result.remaining_ms, waiting=sorted(result.waiting), admitted=sorted(result.admitted), camera_only=disabled,
-                decision=result.status, enrolling=session is not None, request=ticket.request,
+                decision=result.status, enrolling=session is not None, request=ticket.request, pause=pause_info(device),
                 enroll_progress=enrollment_progress(db,ticket.device) if session else None,
             )
             request.app.state.preview[ticket.device] = (now_ms(), body, obs.boxes, summary)
@@ -647,6 +693,8 @@ def manual(payload: DeviceChoice, request: Request, actor=Depends(current_admin)
             raise HTTPException(409, "Cần ảnh mới từ thiết bị")
         if snapshot and snapshot[3].get("camera_only"):
             raise HTTPException(409, "Thiết bị đang ở chế độ chỉ camera")
+        if pause_info(row, now):
+            raise HTTPException(409, "Cửa đang tạm tắt, không mở thủ công")
         if db.execute("SELECT 1 FROM enrollments WHERE device=?", (payload.device,)).fetchone():
             raise HTTPException(409, "Thiết bị đang thu mẫu")
         if interlock(db, row, now) or (row["manual_until"] or 0) >= now or db.execute(
@@ -661,12 +709,72 @@ def manual(payload: DeviceChoice, request: Request, actor=Depends(current_admin)
     return {"queued": True}
 
 
+class PauseChoice(BaseModel):
+    mode: str
+    duration_value: int | None = None
+    unit: str | None = None
+    until_reenabled: bool = False
+
+@router.post("/devices/{device}/pause")
+def set_pause(device: str, payload: PauseChoice, request: Request, actor=Depends(current_admin)):
+    if payload.mode not in PAUSE_MODES:
+        raise HTTPException(422, "Chế độ tạm tắt không hợp lệ")
+    if payload.until_reenabled:
+        if payload.duration_value is not None or payload.unit is not None:
+            raise HTTPException(422, "Chỉ chọn thời lượng hoặc đến khi mở lại")
+        until = None
+    else:
+        if isinstance(payload.duration_value, bool) or not isinstance(payload.duration_value, int) or payload.duration_value <= 0:
+            raise HTTPException(422, "Thời lượng phải là số nguyên dương")
+        if payload.unit not in ("minute", "hour"):
+            raise HTTPException(422, "Đơn vị phải là phút hoặc giờ")
+        minutes = payload.duration_value * (60 if payload.unit == "hour" else 1)
+        if minutes > PAUSE_MAX_MINUTES:
+            raise HTTPException(422, "Thời lượng tối đa 7 ngày; lâu hơn hãy chọn đến khi mở lại")
+        until = now_ms() + minutes * 60_000
+    with change(request) as db:
+        row = db.execute("SELECT * FROM devices WHERE id=?", (device,)).fetchone()
+        if not row:
+            raise HTTPException(404, "Không tìm thấy thiết bị")
+        now = now_ms()
+        if until is not None:
+            # Recompute from transaction time so validation delay cannot shorten pause.
+            minutes = payload.duration_value * (60 if payload.unit == "hour" else 1)
+            until = now + minutes * 60_000
+        db.execute("UPDATE devices SET pause_mode=?,pause_started_at=?,pause_until=?,pause_actor=?,manual_until=NULL,manual_actor=NULL WHERE id=?",
+                   (payload.mode, now, until, actor, device))
+        if payload.mode == "recognition":
+            db.execute("DELETE FROM enrollments WHERE device=?", (device,))
+            epochs = request.app.state.enrollment_epoch
+            epochs[device] = epochs.get(device, 0) + 1
+        request.app.state.visits.pop(device, None)
+        request.app.state.continuity.pop(device, None)
+        request.app.state.feedback.pop(device, None)
+        audit(db, actor, "pause_set", f"{device}/{payload.mode}/{'until_reenabled' if until is None else until}")
+        row = db.execute("SELECT * FROM devices WHERE id=?", (device,)).fetchone()
+        return {"pause": pause_info(row, now)}
+
+@router.delete("/devices/{device}/pause")
+def clear_pause(device: str, request: Request, actor=Depends(current_admin)):
+    with change(request) as db:
+        row = db.execute("SELECT * FROM devices WHERE id=?", (device,)).fetchone()
+        if not row:
+            raise HTTPException(404, "Không tìm thấy thiết bị")
+        old = pause_info(row)
+        db.execute("UPDATE devices SET pause_mode=NULL,pause_started_at=NULL,pause_until=NULL,pause_actor=NULL,manual_until=NULL,manual_actor=NULL WHERE id=?", (device,))
+        request.app.state.visits.pop(device, None)
+        request.app.state.continuity.pop(device, None)
+        request.app.state.feedback.pop(device, None)
+        if old:
+            audit(db, actor, "pause_cleared", f"{device}/{old['mode']}")
+    return {"pause": None}
+
 @router.get("/devices/health")
 def health(request: Request, actor=Depends(current_admin)):
     with request.app.state.store.transaction(False) as db:
         rows = db.execute(
             """SELECT d.id,d.simulated,d.last_seen,d.profile,d.threshold,d.margin,d.calibration,
-            d.manual_until,e.person,e.target,e.expires,e.label AS enroll_label,e.mode AS enroll_mode,e.started_at,
+            d.manual_until,d.pause_mode,d.pause_started_at,d.pause_until,d.pause_actor,e.person,e.target,e.expires,e.label AS enroll_label,e.mode AS enroll_mode,e.started_at,
             (SELECT COUNT(*) FROM drafts WHERE device=e.device) AS collected,
             d.boot FROM devices d LEFT JOIN enrollments e ON e.device=d.id AND e.expires>?
             ORDER BY simulated ASC, last_seen DESC""", (now_ms(),),
@@ -706,7 +814,7 @@ def health(request: Request, actor=Depends(current_admin)):
                 rest_ms=rest_remaining(last, row, now) if last and last["execution"] == "stopped" else 0,
                 link=link, frame_age_ms=age, online=bool(recent or heartbeat), contact_age_ms=contact if contact >= 0 else None, camera_only=summary.get("camera_only"),
                 transport_totals=dict(request.app.state.transport),
-                waiting=summary.get("waiting", []), manual_pending=(row["manual_until"] or 0) > now,
+                waiting=summary.get("waiting", []), manual_pending=(row["manual_until"] or 0) > now, pause=pause_info(row, now), server_now=now,
                 calibration_state=calibration_state(row, version),
                 liveness=(request.app.state.liveness.status()
                           if getattr(request.app.state, "liveness", None) else None),
@@ -714,11 +822,11 @@ def health(request: Request, actor=Depends(current_admin)):
         return result
 
 
-INTERMEDIATE_REASONS = {"confirm_face","pulse_active","awaiting_stop","cooldown","block_active","single_pulse","wait_until_clear","authorized_wait","duplicate_frame","context_changed","sample_collected","duplicate_sample","no_face"}
+INTERMEDIATE_REASONS = {"paused_recognition","confirm_face","pulse_active","awaiting_stop","cooldown","block_active","single_pulse","wait_until_clear","authorized_wait","duplicate_frame","context_changed","sample_collected","duplicate_sample","no_face"}
 def _norm(text):
     return "".join(c for c in unicodedata.normalize("NFD", text or "") if unicodedata.category(c) != "Mn").replace("đ","d").replace("Đ","D").lower()
 def _visit_event_rows(db, device=None, since=None, until=None, after_id=None):
-    clauses=["e.reason NOT IN ('no_face','duplicate_frame','sample_collected','duplicate_sample','context_changed')"]
+    clauses=["e.reason NOT IN ('paused_recognition','no_face','duplicate_frame','sample_collected','duplicate_sample','context_changed')"]
     args=[]
     for pred,val in (("e.device=?",device),("e.time>=?",since),("e.time<?",until),("e.id>?",after_id)):
         if val is not None:
@@ -767,7 +875,7 @@ def _group_visits(rows, person=None):
         reasons_all={e['reason'] for e in items}|{f['reason'] for e in items for f in e['faces']}
         cause=('manual' if rep['reason']=='manual' else 'success' if outcome=='success' else
                'technical' if any(e['decision']=='ERROR' for e in items) or awaiting_fault or reasons_all & {'pulse_overrun','ai_unavailable','calibration_required','processing_timeout'} else
-               'unknown' if 'unknown' in reasons_all else 'permission' if 'permission_denied' in reasons_all else
+               'paused' if reasons_all & {'paused_unlock','paused_recognition'} else 'unknown' if 'unknown' in reasons_all else 'permission' if 'permission_denied' in reasons_all else
                'liveness' if 'liveness_retry' in reasons_all else
                'quality' if reasons_all & {'small','blurry','edge','dark','overexposed','low_detail','ambiguous','multiple_faces'} else 'waiting')
         # Tailgating needs a second face in the same frame as an admitted
@@ -895,7 +1003,7 @@ def visits(request: Request, actor=Depends(current_admin), device: str|None=None
                              event_row_count, len(allv), history_ms)
     if q:
         nq=' '.join(_norm(q.strip()).split())
-        aliases={'nguoi la':'unknown','stranger':'unknown','unknown':'unknown','chua co quyen':'permission','permission':'permission','loi ky thuat':'technical','technical':'technical','mo thu':'manual','manual':'manual','thanh cong':'success'}
+        aliases={'tam tat':'paused','paused':'paused','nguoi la':'unknown','stranger':'unknown','unknown':'unknown','chua co quyen':'permission','permission':'permission','loi ky thuat':'technical','technical':'technical','mo thu':'manual','manual':'manual','thanh cong':'success'}
         if nq in aliases:
             allv=[v for v in allv if v.get('cause')==aliases[nq] or (aliases[nq]=='unknown' and v.get('tailgating'))]
         else:

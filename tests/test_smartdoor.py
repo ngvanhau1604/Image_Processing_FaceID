@@ -1201,3 +1201,44 @@ def test_audit_search_consent_duplicate_delete_suspend(lab):
     with lab.store.transaction(False) as db:
         assert db.execute("SELECT count(*) FROM events WHERE person=? OR candidate=?",
                           (person, person)).fetchone()[0] == 0
+
+def test_pause_unlock_recognition_validation_and_resume(lab):
+    person = lab.enroll(); lab.clear()
+    assert lab.admin(f"people/{person}/permission", "PUT", {"device": lab.device, "allowed": True}).is_success
+    # Validation
+    for body in ({"mode":"unlock","duration_value":0,"unit":"minute"},
+                 {"mode":"unlock","duration_value":169,"unit":"hour"},
+                 {"mode":"unlock","duration_value":5,"unit":"day"},
+                 {"mode":"unlock","duration_value":5,"unit":"minute","until_reenabled":True},
+                 {"mode":"bad","duration_value":5,"unit":"minute"}):
+        assert lab.admin(f"devices/{lab.device}/pause", "POST", body).status_code == 422
+    r = lab.admin(f"devices/{lab.device}/pause", "POST", {"mode":"unlock","duration_value":5,"unit":"minute"})
+    assert r.is_success and r.json()["pause"]["mode"] == "unlock"
+    assert lab.scan(b"sample")[:2] == ("DENIED", "paused_unlock")
+    assert lab.admin("access/manual-unlock", "POST", {"device": lab.device}).status_code == 409
+    health = next(d for d in lab.admin("devices/health").json() if d["id"] == lab.device)
+    assert health["pause"]["mode"] == "unlock" and health["pause"]["remaining_ms"] > 0
+    # Enrollment allowed while only unlock paused
+    assert lab.admin("enrollments", "POST", {"device": lab.device, "person": person}).is_success
+    assert lab.admin("enrollments/" + lab.device, "DELETE").is_success
+    # Switch to recognition pause until reenabled
+    r = lab.admin(f"devices/{lab.device}/pause", "POST", {"mode":"recognition","until_reenabled":True})
+    assert r.is_success and r.json()["pause"]["until"] is None
+    assert lab.scan(b"sample")[:2] == ("DENIED", "paused_recognition")
+    assert lab.admin("enrollments", "POST", {"device": lab.device, "person": person}).status_code == 409
+    # Resume does not auto-open; fresh frames can grant after confirmation
+    assert lab.admin(f"devices/{lab.device}/pause", "DELETE").is_success
+    lab.clear()
+    assert lab.scan(b"first")[1] == "confirm_face"
+    assert lab.scan(b"second")[:2] == ("GRANTED", "authorized")
+
+def test_pause_expires_without_auto_open(lab):
+    person = lab.enroll(); lab.clear()
+    lab.admin(f"people/{person}/permission", "PUT", {"device": lab.device, "allowed": True})
+    assert lab.admin(f"devices/{lab.device}/pause", "POST", {"mode":"unlock","duration_value":1,"unit":"minute"}).is_success
+    with lab.store.transaction() as db:
+        db.execute("UPDATE devices SET pause_until=? WHERE id=?", (now_ms()-1, lab.device))
+    assert lab.scan(b"first")[1] == "confirm_face"
+    with lab.store.transaction(False) as db:
+        assert db.execute("SELECT pause_mode FROM devices WHERE id=?", (lab.device,)).fetchone()[0] is None
+        assert db.execute("SELECT 1 FROM audit WHERE action='pause_expired'").fetchone()

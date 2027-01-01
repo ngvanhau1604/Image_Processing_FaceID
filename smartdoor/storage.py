@@ -109,7 +109,8 @@ class Store:
                 if column not in columns:
                     db.execute(f"ALTER TABLE events ADD COLUMN {column} {kind}")
 
-            for table, cols in (("templates", (("session","INTEGER"),)),
+            for table, cols in (("devices", (("pause_mode","TEXT"),("pause_started_at","INTEGER"),("pause_until","INTEGER"),("pause_actor","TEXT"))),
+                                ("templates", (("session","INTEGER"),)),
                                 ("enrollments", (("label","TEXT NOT NULL DEFAULT 'thuong'"),("mode","TEXT NOT NULL DEFAULT 'manual'"),("started_at","INTEGER"))),
                                 ("drafts", (("bin","TEXT"),("quality","REAL NOT NULL DEFAULT 0")))):
                 have={x[1] for x in db.execute(f"PRAGMA table_info({table})")}

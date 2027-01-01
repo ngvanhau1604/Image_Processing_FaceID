@@ -33,6 +33,9 @@ def start(payload: Enrollment, request: Request, actor=Depends(current_admin)):
             (payload.device, now_ms() - 5000),
         ).fetchone():
             raise HTTPException(409, "Đợi lệnh mở trước kết thúc")
+        device = db.execute("SELECT pause_mode,pause_until FROM devices WHERE id=?", (payload.device,)).fetchone()
+        if device and device["pause_mode"] == "recognition" and (device["pause_until"] is None or device["pause_until"] > now_ms()):
+            raise HTTPException(409, "Đang tạm tắt nhận diện, hãy mở lại trước khi thu mẫu")
         person = db.execute("SELECT consent FROM people WHERE id=?", (payload.person,)).fetchone()
         if not person or not person[0]:
             raise HTTPException(409, "Chưa có sự đồng ý thu mẫu")
