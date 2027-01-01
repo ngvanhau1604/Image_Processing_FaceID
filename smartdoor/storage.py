@@ -41,9 +41,9 @@ CREATE TABLE IF NOT EXISTS served (
     absent_since INTEGER, PRIMARY KEY(device,person));
 CREATE TABLE IF NOT EXISTS permissions (person INTEGER NOT NULL REFERENCES people, device TEXT NOT NULL REFERENCES devices,
     PRIMARY KEY(person, device));
-CREATE TABLE IF NOT EXISTS templates (id INTEGER PRIMARY KEY, person INTEGER NOT NULL REFERENCES people,
+CREATE TABLE IF NOT EXISTS templates (id INTEGER PRIMARY KEY AUTOINCREMENT, person INTEGER NOT NULL REFERENCES people,
     profile TEXT NOT NULL, vector BLOB NOT NULL, session INTEGER);
-CREATE TABLE IF NOT EXISTS enrollment_sessions (id INTEGER PRIMARY KEY, person INTEGER NOT NULL REFERENCES people,
+CREATE TABLE IF NOT EXISTS enrollment_sessions (id INTEGER PRIMARY KEY AUTOINCREMENT, person INTEGER NOT NULL REFERENCES people,
     created_at INTEGER NOT NULL, label TEXT NOT NULL DEFAULT 'thuong', profile TEXT NOT NULL,
     sample_count INTEGER NOT NULL DEFAULT 0, active INTEGER NOT NULL DEFAULT 1,
     source TEXT NOT NULL DEFAULT 'web', bins TEXT NOT NULL DEFAULT '[]', mode TEXT NOT NULL DEFAULT 'manual');
@@ -54,9 +54,9 @@ CREATE TABLE IF NOT EXISTS calibration_history (
     threshold REAL, margin REAL, profile TEXT, calibration TEXT);
 CREATE TABLE IF NOT EXISTS enrollments (device TEXT PRIMARY KEY REFERENCES devices, person INTEGER NOT NULL UNIQUE REFERENCES people,
     expires INTEGER NOT NULL, target INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS drafts (id INTEGER PRIMARY KEY, device TEXT NOT NULL REFERENCES enrollments(device) ON DELETE CASCADE,
+CREATE TABLE IF NOT EXISTS drafts (id INTEGER PRIMARY KEY AUTOINCREMENT, device TEXT NOT NULL REFERENCES enrollments(device) ON DELETE CASCADE,
     fingerprint TEXT NOT NULL, profile TEXT NOT NULL, vector BLOB NOT NULL, UNIQUE(device,fingerprint));
-CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY, device TEXT NOT NULL REFERENCES devices, boot TEXT NOT NULL,
+CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY AUTOINCREMENT, device TEXT NOT NULL REFERENCES devices, boot TEXT NOT NULL,
     request TEXT NOT NULL, time INTEGER NOT NULL, person INTEGER REFERENCES people, decision TEXT NOT NULL,
     reason TEXT NOT NULL, actor TEXT, execution TEXT, pulse_ms INTEGER, score REAL, runner_up REAL,
     person_name TEXT, person_code TEXT, person_history_id INTEGER, UNIQUE(device,request));
@@ -77,19 +77,19 @@ CREATE TABLE IF NOT EXISTS browser_enrollments (
  admin_session TEXT NOT NULL, lease_hash TEXT NOT NULL, created_at INTEGER NOT NULL, expires INTEGER NOT NULL,
  target INTEGER NOT NULL, label TEXT NOT NULL, mode TEXT NOT NULL, last_seq INTEGER NOT NULL DEFAULT 0,
  last_frame_at INTEGER NOT NULL DEFAULT 0, last_idempotency TEXT, last_result TEXT, frame_count INTEGER NOT NULL DEFAULT 0);
-CREATE TABLE IF NOT EXISTS browser_drafts (id INTEGER PRIMARY KEY,
+CREATE TABLE IF NOT EXISTS browser_drafts (id INTEGER PRIMARY KEY AUTOINCREMENT,
  session TEXT NOT NULL REFERENCES browser_enrollments(token_hash) ON DELETE CASCADE,
  fingerprint TEXT NOT NULL, vector BLOB NOT NULL, bin TEXT, quality REAL NOT NULL DEFAULT 0,
  UNIQUE(session,fingerprint));
-CREATE TABLE IF NOT EXISTS pending_enrollments (id INTEGER PRIMARY KEY,
+CREATE TABLE IF NOT EXISTS pending_enrollments (id INTEGER PRIMARY KEY AUTOINCREMENT,
  person INTEGER NOT NULL REFERENCES people, device TEXT NOT NULL REFERENCES devices,
  label TEXT NOT NULL, mode TEXT NOT NULL, bins TEXT NOT NULL, sample_count INTEGER NOT NULL,
  state TEXT NOT NULL, created_at INTEGER NOT NULL, expires INTEGER NOT NULL,
  test_expires INTEGER, approved_until INTEGER, gallery_revision INTEGER, test_stats TEXT);
-CREATE TABLE IF NOT EXISTS pending_templates (id INTEGER PRIMARY KEY,
+CREATE TABLE IF NOT EXISTS pending_templates (id INTEGER PRIMARY KEY AUTOINCREMENT,
  pending INTEGER NOT NULL REFERENCES pending_enrollments(id) ON DELETE CASCADE,
  vector BLOB NOT NULL, bin TEXT, quality REAL NOT NULL DEFAULT 0);
-CREATE TABLE IF NOT EXISTS audit (id INTEGER PRIMARY KEY, time INTEGER NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL, subject TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS audit (id INTEGER PRIMARY KEY AUTOINCREMENT, time INTEGER NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL, subject TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS phone_enrollment_cycles (
  person INTEGER PRIMARY KEY REFERENCES people, device TEXT NOT NULL REFERENCES devices,
  attempt_count INTEGER NOT NULL DEFAULT 0, awaiting_session INTEGER,
@@ -184,6 +184,79 @@ class Store:
             db.execute("CREATE UNIQUE INDEX IF NOT EXISTS ambiguous_pending "
                        "ON ambiguous_visits(person,awaiting_session) WHERE state='pending'")
         self._ensure_people_autoincrement()
+        self._ensure_autoincrement_ids()
+
+    def _ensure_autoincrement_ids(self):
+        """Identity-bearing ids must never be reused after deletion.
+
+        A reused enrollment-session id could be mistaken for the session a
+        phone cycle is awaiting; a reused pending/audit/event id would merge
+        unrelated history. Rebuild legacy tables once, preserving rows,
+        indexes, triggers and the highest id ever referenced.
+        """
+        tables = ("templates", "enrollment_sessions", "pending_enrollments",
+                  "audit", "events")
+        refs = {
+            "enrollment_sessions": (("templates", "session"),
+                                    ("phone_enrollment_cycles", "awaiting_session"),
+                                    ("ambiguous_visits", "awaiting_session")),
+            "pending_enrollments": (("pending_templates", "pending"),),
+            "events": (("event_faces", "event"),),
+        }
+        connection = self.engine.raw_connection()
+        try:
+            db = connection.driver_connection
+            legacy = []
+            for table in tables:
+                row = db.execute(
+                    "SELECT sql FROM sqlite_master WHERE type='table' AND name=?",
+                    (table,)).fetchone()
+                if row and "AUTOINCREMENT" not in (row[0] or "").upper():
+                    legacy.append((table, row[0]))
+            if not legacy:
+                return
+            db.execute("PRAGMA foreign_keys=OFF")
+            try:
+                db.execute("BEGIN IMMEDIATE")
+                for table, sql in legacy:
+                    objects = db.execute(
+                        "SELECT type,name,sql FROM sqlite_master WHERE tbl_name=? "
+                        "AND type IN ('index','trigger') AND sql IS NOT NULL",
+                        (table,)).fetchall()
+                    seq = db.execute(
+                        f"SELECT COALESCE(MAX(id),0) FROM {table}").fetchone()[0]
+                    for ref_table, ref_col in refs.get(table, ()):
+                        try:
+                            seq = max(seq, db.execute(
+                                f"SELECT COALESCE(MAX({ref_col}),0) FROM {ref_table}"
+                            ).fetchone()[0] or 0)
+                        except Exception:
+                            pass
+                    new_sql = sql.replace(
+                        f"CREATE TABLE {table}", f"CREATE TABLE {table}_new", 1)
+                    new_sql = new_sql.replace(
+                        "id INTEGER PRIMARY KEY", "id INTEGER PRIMARY KEY AUTOINCREMENT", 1)
+                    db.execute(new_sql)
+                    db.execute(f"INSERT INTO {table}_new SELECT * FROM {table}")
+                    db.execute(f"DROP TABLE {table}")
+                    db.execute(f"ALTER TABLE {table}_new RENAME TO {table}")
+                    for _type, _name, obj_sql in objects:
+                        db.execute(obj_sql)
+                    db.execute("DELETE FROM sqlite_sequence WHERE name=?", (table,))
+                    db.execute(
+                        "INSERT INTO sqlite_sequence(name,seq) VALUES(?,?)",
+                        (table, seq))
+                violations = db.execute("PRAGMA foreign_key_check").fetchall()
+                if violations:
+                    raise RuntimeError(f"id migration broke foreign keys: {violations}")
+                db.commit()
+            except BaseException:
+                connection.rollback()
+                raise
+            finally:
+                db.execute("PRAGMA foreign_keys=ON")
+        finally:
+            connection.close()
 
     def _ensure_people_autoincrement(self):
         """Person ids must never be reused: deleted people's door history
