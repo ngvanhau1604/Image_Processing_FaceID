@@ -4,8 +4,8 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Smart Door IoT · Quản lý khóa cửa</title>
-    <link rel="stylesheet" href="/assets/style.css?v=20270101-4" />
-    <script src="/assets/app.js?v=20270101-4" defer></script>
+    <link rel="stylesheet" href="/assets/style.css?v=20270101-5" />
+    <script src="/assets/app.js?v=20270101-5" defer></script>
   </head>
   <body>
     <header>
@@ -35,6 +35,7 @@
       <p id="message" role="status" aria-live="polite"></p>
       <p id="network" role="alert" hidden></p>
       <div id="workspace" hidden>
+        <div id="pauseBanner" role="alert" hidden><strong id="pauseBannerText"></strong><button class="btn-primary" id="resumePause" type="button">Mở lại ngay</button></div>
         <div class="bar">
           <label>Thiết bị đang quản lý<select id="device"></select></label
           ><span id="mode"></span><span id="connection"></span>
@@ -80,6 +81,29 @@
         <section id="faces" class="panel" hidden>
           <h1 id="facesTitle">Cửa nhà bạn</h1>
           <div id="visit" role="status">Chờ lượt truy cập</div>
+          <section id="pauseCard" aria-label="Tạm tắt cửa">
+            <h2 id="pauseTitle">Cửa đang hoạt động</h2>
+            <p id="pauseState">Nhận diện và mở cửa đang hoạt động bình thường.</p>
+            <div class="pause-actions">
+              <button class="btn-warning" id="pauseUnlock" type="button">Tạm tắt mở cửa</button>
+              <button class="btn-danger" id="pauseRecognition" type="button">Tạm tắt nhận diện</button>
+              <button class="btn-primary" id="resumePauseCard" type="button" hidden>Mở lại ngay</button>
+            </div>
+            <form id="pauseForm" hidden novalidate>
+              <h3 id="pauseFormTitle">Chọn thời gian tạm tắt</h3>
+              <div class="pause-presets" role="group" aria-label="Mốc nhanh">
+                <button class="btn-secondary" type="button" data-pause-preset="5:minute">5 phút</button>
+                <button class="btn-secondary" type="button" data-pause-preset="30:minute">30 phút</button>
+                <button class="btn-secondary" type="button" data-pause-preset="2:hour">2 giờ</button>
+              </div>
+              <label>Số<input id="pauseValue" type="number" min="1" step="1" value="30" inputmode="numeric"></label>
+              <label>Đơn vị<select id="pauseUnit"><option value="minute">phút</option><option value="hour">giờ</option></select></label>
+              <label class="check"><input id="pauseUntilReenabled" type="checkbox"> Đến khi mở lại</label>
+              <p id="pauseError" role="alert"></p>
+              <button class="btn-warning" id="confirmPause" type="submit">Tạm tắt mở cửa 30 phút</button>
+              <button class="btn-secondary" id="cancelPause" type="button">Hủy</button>
+            </form>
+          </section>
           <div class="live">
             <canvas id="preview" hidden aria-label="Ảnh mới nhất từ thiết bị"></canvas>
             <div>

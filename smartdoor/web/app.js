@@ -9,7 +9,7 @@ let people = [],
   nextPage = null,
   historyVersion = 0, historyPaused = false, historyTotal = 0,
   editing = null, personFilter = null, personFilterName = "", msgTimer = null,
-  peopleSignature = "",
+  peopleSignature = "", pauseMode = "unlock",
   version = 0;
 const reasons = {
   confirm_face: "Giữ mặt trong khung để xác nhận lần hai",
@@ -34,6 +34,8 @@ const reasons = {
   ai_unavailable: "Mô hình chưa sẵn sàng",
   invalid_jpeg: "Ảnh không hợp lệ",
   camera_only: "Đủ điều kiện · đầu ra relay đang tắt",
+  paused_unlock: "Đang tạm tắt mở cửa · nhận diện vẫn hoạt động",
+  paused_recognition: "Đang tạm tắt nhận diện",
   small: "Hãy tiến gần camera",
   blurry: "Ảnh mờ · giữ yên",
   edge: "Mặt sát mép · nhìn vào giữa khung",
@@ -192,6 +194,7 @@ function render() {
     if (device) el("device").value = device.id;
   }
   if (!device) return;
+  renderPause(device);
   el("connection").textContent = device.link === "live" ? "Đang nhận ảnh" :
     device.link === "slow" ? "Ảnh cập nhật chậm · Chờ ảnh mới" : "Ngoại tuyến · chưa có ảnh mới";
   el("connection").dataset.state = device.link === "live" ? "online" : device.link || "offline";
@@ -242,10 +245,10 @@ function render() {
     if (device.rest_ms > 0) el("lastPulse").textContent += " · Còn khoảng " + Math.ceil(device.rest_ms/1000) + " giây";
     el("relayStatus").textContent = el("lastPulse").textContent;
   }
-  el("startSession").disabled = Boolean(device.person) || !el("subject").value;
+  el("startSession").disabled = Boolean(device.person) || !el("subject").value || device.pause?.mode === "recognition";
   el("cancelSession").disabled = !device.person;
   el("recoverCalibration").hidden = device.simulated || device.calibration_state !== "stale";
-  el("manual").textContent = "Mở thử 4 giây"; el("manual").disabled = !device.online || Boolean(device.person || device.guard || device.manual_pending || device.camera_only); el("manual").title = el("manual").disabled ? "Chưa mở thử được: kiểm tra camera, phiên thu, chu kỳ nghỉ hoặc chế độ relay." : "Mở khóa 4 giây, sau đó nghỉ ít nhất 6 giây.";
+  el("manual").textContent = "Mở thử 4 giây"; el("manual").disabled = !device.online || Boolean(device.pause || device.person || device.guard || device.manual_pending || device.camera_only); el("manual").title = el("manual").disabled ? "Chưa mở thử được: kiểm tra camera, phiên thu, chu kỳ nghỉ hoặc chế độ relay." : "Mở khóa 4 giây, sau đó nghỉ ít nhất 6 giây.";
   el("samples").hidden = !device.person;
   el("samples").max = device.target || 5;
   el("samples").value = device.collected;
@@ -304,6 +307,74 @@ function render() {
   }
 }
 
+function pauseText(pause) {
+  if (!pause) return "";
+  const mode = pause.mode === "unlock" ? "Đang tạm tắt mở cửa" : "Đang tạm tắt nhận diện";
+  if (!pause.until) return mode + " đến khi mở lại · không tự hết hạn";
+  const remain = Math.max(0, pause.remaining_ms ?? (pause.until - (pause.server_now || Date.now())));
+  const mins = Math.ceil(remain / 60000);
+  const left = mins >= 60 ? Math.floor(mins/60) + " giờ " + (mins%60) + " phút" : mins + " phút";
+  return mode + " · còn " + left + " · hết hạn lúc " + new Date(pause.until).toLocaleString("vi-VN");
+}
+function renderPause(device) {
+  const pause = device.pause;
+  el("pauseBanner").hidden = !pause;
+  el("pauseBannerText").textContent = pauseText(pause);
+  el("pauseTitle").textContent = pause ? pauseText(pause) : "Cửa đang hoạt động";
+  el("pauseState").textContent = pause
+    ? (pause.mode === "unlock" ? "Nhận diện vẫn hoạt động và ghi lịch sử, nhưng cửa không mở." : "Không nhận diện, không mở cửa và không thu mẫu.")
+    : "Nhận diện và mở cửa đang hoạt động bình thường.";
+  el("resumePauseCard").hidden = !pause;
+  el("pauseUnlock").hidden = pause?.mode === "unlock";
+  el("pauseRecognition").hidden = pause?.mode === "recognition";
+}
+function updatePauseForm() {
+  const until = el("pauseUntilReenabled").checked;
+  el("pauseValue").disabled = el("pauseUnit").disabled = until;
+  const value = el("pauseValue").value, unit = el("pauseUnit").value === "hour" ? "giờ" : "phút";
+  const label = pauseMode === "unlock" ? "Tạm tắt mở cửa" : "Tạm tắt nhận diện";
+  el("confirmPause").textContent = label + (until ? " đến khi mở lại" : " " + value + " " + unit);
+  el("confirmPause").className = pauseMode === "unlock" ? "btn-warning" : "btn-danger-solid";
+  document.querySelectorAll("[data-pause-preset]").forEach(b => {
+    const [v,u] = b.dataset.pausePreset.split(":");
+    b.setAttribute("aria-pressed", String(!until && value === v && el("pauseUnit").value === u));
+  });
+}
+function openPause(mode) {
+  pauseMode = mode;
+  el("pauseForm").hidden = false;
+  el("pauseFormTitle").textContent = mode === "unlock" ? "Tạm tắt mở cửa trong bao lâu?" : "Tạm tắt nhận diện trong bao lâu?";
+  el("pauseError").textContent = "";
+  updatePauseForm(); el("pauseValue").focus();
+}
+el("pauseUnlock").onclick = () => openPause("unlock");
+el("pauseRecognition").onclick = () => openPause("recognition");
+el("cancelPause").onclick = () => { el("pauseForm").hidden = true; };
+document.querySelectorAll("[data-pause-preset]").forEach(b => b.onclick = () => {
+  const [v,u] = b.dataset.pausePreset.split(":");
+  el("pauseUntilReenabled").checked = false; el("pauseValue").value = v; el("pauseUnit").value = u; updatePauseForm();
+});
+["pauseValue","pauseUnit","pauseUntilReenabled"].forEach(id => el(id).addEventListener("input", updatePauseForm));
+el("pauseForm").onsubmit = action(async () => {
+  const until = el("pauseUntilReenabled").checked;
+  const value = Number(el("pauseValue").value), unit = el("pauseUnit").value;
+  const minutes = value * (unit === "hour" ? 60 : 1);
+  if (!until && (!Number.isInteger(value) || value <= 0 || minutes > 10080)) {
+    el("pauseError").textContent = "Nhập số nguyên dương, tối đa 7 ngày. Lâu hơn hãy chọn Đến khi mở lại.";
+    el("pauseValue").focus(); return;
+  }
+  await api("devices/" + encodeURIComponent(el("device").value) + "/pause", "POST",
+    until ? {mode: pauseMode, until_reenabled: true} : {mode: pauseMode, duration_value: value, unit});
+  el("pauseForm").hidden = true;
+  msg(pauseMode === "unlock" ? "Đã tạm tắt mở cửa." : "Đã tạm tắt nhận diện.");
+  await refresh();
+});
+async function resumePause() {
+  await api("devices/" + encodeURIComponent(el("device").value) + "/pause", "DELETE");
+  msg("Đã mở lại cửa."); await refresh();
+}
+el("resumePause").onclick = action(resumePause);
+el("resumePauseCard").onclick = action(resumePause);
 function relayText(e) {
   return (execution[e.execution] || "Không cấp lệnh") +
     (e.pulse_ms != null ? " · " + e.pulse_ms + " ms" : "");
@@ -414,7 +485,7 @@ async function loadHistoryOnce() {
   if(!rows.length){const r=cells(el("events"),["","",query||personFilter?"Không có lượt nào khớp bộ lọc này":"Chưa có lượt nào trong mục này","","",""]);r.cells[2].colSpan=4;}
   for(const e of rows){
     const who=e.people?.map(x=>x.name).join(", ");
-    const causeText={unknown:"Người lạ — không mở",permission:(who||"Người này")+" chưa được vào — không mở",technical:"Cửa gặp trục trặc kỹ thuật — không mở",liveness:"Chưa chắc người thật — không mở",quality:"Ảnh chưa đủ rõ — không mở",waiting:"Đang chờ xác thực — chưa mở",manual:"Mở thử thủ công",success:"Đã mở cửa"+(who?" cho "+who:"")};
+    const causeText={unknown:"Người lạ — không mở",permission:(who||"Người này")+" chưa được vào — không mở",technical:"Cửa gặp trục trặc kỹ thuật — không mở",liveness:"Chưa chắc người thật — không mở",quality:"Ảnh chưa đủ rõ — không mở",waiting:"Đang chờ xác thực — chưa mở",manual:"Mở thử thủ công",paused:"Đang tạm tắt — không mở",success:"Đã mở cửa"+(who?" cho "+who:"")};
     const text=(causeText[e.cause]||causeText[e.outcome==="success"?"success":"waiting"])+(e.tailgating?" · Cảnh báo: có người lạ/chưa có quyền đi kèm":"");
     const row=cells(el("events"),[new Date(e.visit_start||e.time).toLocaleString("vi-VN"),deviceName(device),text,e.outcome==="success"?"Thành công":"Thất bại",reasons[e.reason]||e.reason,relayText(e)]);
     if(!isSimple()){const d=document.createElement("details");d.className="technical";const hd=document.createElement("summary");hd.textContent="Chi tiết kỹ thuật";const bd=document.createElement("div");bd.textContent="#"+e.id+" · "+(e.frame_count||1)+" khung hình\n"+historyText(e);d.append(hd,bd);row.cells[2].append(d);}
