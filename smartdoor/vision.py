@@ -282,15 +282,17 @@ def compiled_gallery(db, cache=None):
     return build_gallery(db, cache, key)
 
 
-# Recency priority for the up-to-3 active enrollment sessions of a person:
-# newest session 1.00, second 0.98, third 0.96. This is a design parameter
-# (mild exponential-style decay for template aging), not a theoretical
-# constant; it must be validated with real-person/stranger measurements.
-SESSION_WEIGHTS = (1.00, 0.98, 0.96)
+# Every active enrollment session scores at full weight. Active sessions
+# often hold alternating appearance states (glasses / no glasses); a recency
+# penalty made whichever state was enrolled earlier fall below threshold
+# (measured 02/01/2027: cross-state similarity ~0.63 vs ~0.73-0.76 within a
+# state, so the older state could not afford a further 2% cut). Aging is
+# handled by archiving excess sessions, never by discounting an active one.
+SESSION_WEIGHTS = (1.00, 1.00, 1.00)
 
 
 def session_weights(db):
-    """Map active session id -> recency weight, ranked newest first per person."""
+    """Map active session id -> score weight (always 1.00; see SESSION_WEIGHTS)."""
     weights, rank = {}, {}
     for sid, person in db.execute(
         """SELECT id,person FROM enrollment_sessions WHERE active=1

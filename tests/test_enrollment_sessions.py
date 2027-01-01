@@ -38,9 +38,9 @@ def test_migration_archive_and_active_gallery(tmp_path):
   gallery=build_gallery(db,None,None)
   assert gallery is not None
 
-def test_session_weights_recency(tmp_path):
+def test_session_weights_no_recency_penalty(tmp_path):
  from smartdoor.vision import SESSION_WEIGHTS, session_weights, rank_many
- assert SESSION_WEIGHTS==(1.00,0.98,0.96)
+ assert SESSION_WEIGHTS==(1.00,1.00,1.00)
  store=Store(tmp_path)
  with store.transaction() as db:
   pid=db.execute("INSERT INTO people(code,name,consent) VALUES('A','An',1)").lastrowid
@@ -50,9 +50,11 @@ def test_session_weights_recency(tmp_path):
    db.execute("INSERT INTO templates(person,profile,vector,session) VALUES(?,?,?,?)",(pid,PROFILE,vec(i),sid))
    sids.append(sid)
   weights=session_weights(db)
-  assert weights[sids[2]]==1.00 and weights[sids[1]]==0.98 and weights[sids[0]]==0.96
+  assert weights[sids[2]]==1.00 and weights[sids[1]]==1.00 and weights[sids[0]]==1.00
   # probe matching only the newest session: full score
   assert rank_many(db,[vec(2)])[0].score==1.00
-  # probe matching only the second / oldest session: scaled 0.98 / 0.96
-  assert abs(rank_many(db,[vec(1)])[0].score-0.98)<1e-9
-  assert abs(rank_many(db,[vec(0)])[0].score-0.96)<1e-9
+  # Alternating appearance states (glasses / no glasses): a probe matching
+  # only an older active session must score in full, never discounted for
+  # being enrolled earlier.
+  assert rank_many(db,[vec(1)])[0].score==1.00
+  assert rank_many(db,[vec(0)])[0].score==1.00

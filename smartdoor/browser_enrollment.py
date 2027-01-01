@@ -1242,18 +1242,10 @@ def _hypothetical_rank(db, row, obs):
         )
     weights = session_weights(db)
     gallery = {}
-    # Existing active weights shift down one rank for this person.
-    person_sessions = [
-        x["id"]
-        for x in sorted(
-            active, key=lambda x: (x["created_at"], x["id"]), reverse=True
-        )
-        if x["id"] != victim
-    ]
-    shifted = {
-        sid: (1.00, 0.98, 0.96)[min(i + 1, 2)]
-        for i, sid in enumerate(person_sessions)
-    }
+    # Active sessions all score at full weight, before and after activation:
+    # alternating appearance states (glasses / no glasses) must not be
+    # discounted for being enrolled earlier.
+    shifted = {}
     for person, vector, session in db.execute(
         "SELECT t.person,t.vector,t.session FROM templates t JOIN people p ON t.person=p.id "
         "LEFT JOIN enrollment_sessions s ON s.id=t.session "

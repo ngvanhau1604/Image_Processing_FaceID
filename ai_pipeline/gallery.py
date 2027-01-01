@@ -14,7 +14,7 @@ class CompiledGallery:
             valid = []
             for item in items:
                 # Items may be plain vectors or (vector, weight) pairs. The
-                # weight scales the cosine score (recency priority); it never
+                # weight scales the cosine score; it never
                 # raises a score because weights are capped at 1.
                 vector, weight = item if isinstance(item, tuple) else (item, 1.0)
                 vector = np.asarray(vector, np.float64)
