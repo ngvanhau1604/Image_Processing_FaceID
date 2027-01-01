@@ -1,12 +1,14 @@
-"""Browser-camera enrollment with automatic door shadow test and activation.
+"""Browser-camera enrollment checked on the collecting camera itself.
 
-Collect on phone/laptop web camera, then the system shadow-tests the sample
-at the ESP32 door by itself. A passing sample is activated immediately; a
-person who already has door permission can then open the door through the
-normal confirm/interlock pipeline. Activation never grants permission.
-Web camera never authenticates/unlocks. ESP32 door remains sole verifier.
-Pending vectors live outside templates, so gallery revision/calibration/weights
-do not change before activation.
+Collect on phone/laptop web camera; the system then checks quality, compares
+an existing person with their old samples plus door-history evidence, and a
+passing sample is activated and granted door permission immediately. The
+person does not travel to the door for a confirmation test. Web camera never
+authenticates/unlocks: the ESP32 door remains the sole verifier, and the
+first real door visit either opens normally or starts the recollect cycle
+(after the third failed phone cycle, ESP32 enrollment is mandatory).
+Pending vectors live outside templates, so gallery revision/calibration/
+weights do not change before activation.
 """
 
 import hashlib
@@ -46,7 +48,10 @@ SHADOW_TARGET = 20  # scored frames before a fail conclusion
 SHADOW_MIN = 10
 ACTIVATED_MS = 600_000  # activated status row kept briefly for the web UI
 AUTO_CYCLES = 3  # back-to-back automatic test windows after collection
-MAX_CYCLES = 6  # presence-triggered retests after timeout are also bounded
+MAX_CYCLES = 6  # manual diagnostic shadow retests are bounded
+PHONE_MAX_ATTEMPTS = 3
+DOOR_FAILURE_FRAMES = 10  # valid single-face frames below threshold = one failed visit
+DOOR_FAILURE_GAP_MS = 15_000
 log = logging.getLogger(__name__)
 
 
@@ -139,6 +144,220 @@ def _allowed(db, person, device):
     )
 
 
+def _cycle(db, person):
+    return db.execute(
+        "SELECT * FROM phone_enrollment_cycles WHERE person=?", (person,)
+    ).fetchone()
+
+
+def cycle_dict(db, person):
+    row = _cycle(db, person)
+    if not row:
+        return {"person": person, "attempt_count": 0, "awaiting_session": None,
+                "awaiting_since": None, "must_use_esp32": False,
+                "failure_frames": 0, "last_failure_at": None, "last_failure": None}
+    out = dict(row)
+    out["must_use_esp32"] = bool(out["must_use_esp32"])
+    try:
+        out["last_failure"] = json.loads(out["last_failure"]) if out["last_failure"] else None
+    except (TypeError, ValueError):
+        out["last_failure"] = None
+    out.pop("failure_scores", None)
+    return out
+
+
+def _ensure_cycle(db, person, device):
+    db.execute(
+        "INSERT OR IGNORE INTO phone_enrollment_cycles(person,device,updated_at) VALUES(?,?,?)",
+        (person, device, now_ms()),
+    )
+    return _cycle(db, person)
+
+
+def _self_check(db, row):
+    """Three-layer check on the collecting camera's own samples.
+
+    Layer 1 quality (everyone), layer 2 comparison with the person's old
+    active samples (existing people), layer 3 door-history evidence (recorded,
+    never a face comparison: history stores no vectors). Returns
+    (passed, stats) with concrete reasons; thresholds are the existing
+    enrollment thresholds, never loosened here.
+    """
+    templates = db.execute(
+        "SELECT vector,bin,quality FROM pending_templates WHERE pending=? ORDER BY id",
+        (row["id"],),
+    ).fetchall()
+    vectors = [unit_vector(t["vector"]) for t in templates]
+    bins = sorted({t["bin"] for t in templates if t["bin"] in BINS})
+    reasons = []
+    if len(vectors) < 5 or any(v is None for v in vectors):
+        reasons.append("Mẫu chưa đủ hoặc không đọc được, hãy thu lại")
+        vectors = [v for v in vectors if v is not None]
+    if row["mode"] == "guided" and not (
+        len(bins) >= 5 and {"frontal", "turn_left", "turn_right"} <= set(bins)
+    ):
+        reasons.append("Chưa đủ góc mặt (cần thẳng, quay trái, quay phải và ít nhất 5 góc)")
+    pair = [float(vectors[i] @ vectors[j])
+            for i in range(len(vectors)) for j in range(i + 1, len(vectors))]
+    consistency = round(float(np.median(pair)), 4) if pair else None
+    if pair and (consistency < 0.45 or max(pair) >= 0.995):
+        reasons.append("Các mẫu trong phiên chưa nhất quán hoặc trùng nhau, hãy thu lại")
+    qualities = [float(t["quality"] or 0) for t in templates]
+    # Layer 2: old active samples of this person vs everyone else.
+    own, other, own_sources = [], [], set()
+    for t in db.execute(
+        "SELECT t.person,t.vector,s.source FROM templates t "
+        "LEFT JOIN enrollment_sessions s ON s.id=t.session "
+        "WHERE t.profile=? AND (t.session IS NULL OR s.active=1)",
+        (PROFILE,),
+    ):
+        v = unit_vector(t["vector"])
+        if v is None:
+            continue
+        if t["person"] == row["person"]:
+            own.append(v)
+            if t["source"]:
+                own_sources.add(t["source"])
+        else:
+            other.append(v)
+    own_median = other_max = margin_median = None
+    if own and vectors:
+        own_scores, margins = [], []
+        for v in vectors:
+            own_best = max(float(v @ o) for o in own)
+            other_best = max((float(v @ o) for o in other), default=-1.0)
+            own_scores.append(own_best)
+            margins.append(own_best - other_best)
+            other_max = other_best if other_max is None else max(other_max, other_best)
+        own_median = round(float(np.median(own_scores)), 4)
+        margin_median = round(float(np.median(margins)), 4)
+        if own_median < 0.45:
+            reasons.append("Mẫu mới chưa khớp mẫu cũ của người này, hãy thu lại")
+        if margin_median < 0.06:
+            reasons.append("Mẫu mới quá gần người khác, hãy thu lại")
+        if other_max is not None and other_max >= 0.60:
+            reasons.append("Mẫu mới giống người khác, kiểm tra lại người được thu")
+    elif other and vectors:
+        other_max = round(max(float(v @ o) for v in vectors for o in other), 4)
+        if other_max >= 0.60:
+            reasons.append("Mẫu mới giống người đã có trong hệ thống, kiểm tra lại người được thu")
+    # Layer 3: history evidence only (no vectors are stored in events).
+    grants = db.execute(
+        "SELECT score,time FROM events WHERE decision='GRANTED' AND reason<>'manual' "
+        "AND (person=? OR person_history_id=?) ORDER BY id DESC LIMIT 50",
+        (row["person"], row["person"]),
+    ).fetchall()
+    grant_scores = [float(g[0]) for g in grants if g[0] is not None]
+    stats = {
+        "check": "same_camera",
+        "quality": {"samples": len(templates), "bins": bins,
+                    "consistency_median": consistency,
+                    "quality_median": round(float(np.median(qualities)), 4) if qualities else None},
+        "old_samples": {"exists": bool(own), "sources": sorted(own_sources),
+                        "own_median": own_median, "other_max": other_max,
+                        "margin_median": margin_median,
+                        "cross_camera": "door_camera" in own_sources},
+        "history": {"grants": len(grants),
+                    "grant_score_median": round(float(np.median(grant_scores)), 4) if grant_scores else None,
+                    "last_grant_at": grants[0][1] if grants else None},
+        "reasons": reasons,
+    }
+    return not reasons, stats
+
+
+def track_door_attempt(db, device, obs, result, faces, session, disabled=False):
+    """Confirm or fail the awaiting phone cycle from one real door frame.
+
+    Success (grant, or recognized at/above threshold but held only by
+    pause-unlock/cooldown/confirm) resets the cycle. Failure needs
+    DOOR_FAILURE_FRAMES valid single-face frames whose nearest candidate is
+    this person, clearly ahead of the runner-up, yet below the door
+    threshold: a stranger/ambiguous/technical frame never counts against
+    anyone. Returns True when cycle state changed.
+    """
+    try:
+        if session or disabled or obs.count != 1 or obs.vector is None:
+            return False
+        rows = db.execute(
+            "SELECT * FROM phone_enrollment_cycles WHERE device=? AND awaiting_session IS NOT NULL",
+            (device["id"],),
+        ).fetchall()
+        if not rows:
+            return False
+        threshold = max(0.72, device["threshold"] or 0.72)
+        margin = device["margin"] or 0.06
+        changed = False
+        for row in rows:
+            person = row["person"]
+            recognized = (
+                (result.status == "GRANTED" and result.person == person)
+                or (result.person == person and result.reason in
+                    ("confirm_face", "cooldown", "paused_unlock", "permission_denied",
+                     "liveness_retry", "pulse_active")
+                    and (result.score or 0) >= threshold)
+            )
+            if recognized:
+                db.execute(
+                    "UPDATE phone_enrollment_cycles SET attempt_count=0,awaiting_session=NULL,"
+                    "awaiting_since=NULL,must_use_esp32=0,failure_frames=0,failure_scores='[]',"
+                    "last_failure=NULL,last_failure_at=NULL,updated_at=? WHERE person=?",
+                    (now_ms(), person),
+                )
+                audit(db, "system", "phone_enrollment_door_confirmed",
+                      f"{person}/attempt:{row['attempt_count']}")
+                changed = True
+                continue
+            candidate = getattr(result, "candidate", None)
+            score, runner = result.score, result.runner_up
+            valid_failure = (
+                candidate == person and score is not None and score < threshold
+                and runner is not None and score - runner >= margin
+                and result.reason in ("unknown", "no_authorized")
+                and len(faces) == 1 and faces[0].reason == "unknown"
+            )
+            if not valid_failure:
+                continue
+            now = now_ms()
+            scores = json.loads(row["failure_scores"] or "[]")
+            if row["updated_at"] and now - row["updated_at"] > DOOR_FAILURE_GAP_MS and scores:
+                scores = []  # a new visit, not one long stand
+            scores.append(round(float(score), 4))
+            if len(scores) < DOOR_FAILURE_FRAMES:
+                db.execute(
+                    "UPDATE phone_enrollment_cycles SET failure_frames=?,failure_scores=?,updated_at=? WHERE person=?",
+                    (len(scores), json.dumps(scores), now, person),
+                )
+                continue
+            attempt = int(row["attempt_count"] or 1)
+            must = 1 if attempt >= PHONE_MAX_ATTEMPTS else 0
+            failure = {"attempt": attempt, "frames": len(scores),
+                       "best": max(scores), "median": round(float(np.median(scores)), 4),
+                       "threshold": threshold, "must_use_esp32": bool(must)}
+            db.execute(
+                "UPDATE phone_enrollment_cycles SET awaiting_session=NULL,awaiting_since=NULL,"
+                "must_use_esp32=?,failure_frames=0,failure_scores='[]',last_failure_at=?,"
+                "last_failure=?,updated_at=? WHERE person=?",
+                (must, now, json.dumps(failure), now, person),
+            )
+            audit(db, "system", "phone_enrollment_door_failed",
+                  f"{person}/attempt:{attempt}/best:{failure['best']}/must_esp32:{must}")
+            changed = True
+        return changed
+    except Exception:
+        log.exception("phone enrollment cycle tracking failed for %s", device["id"])
+        return False
+
+
+def reset_phone_cycle(db, person, device=None):
+    """ESP32 enrollment (or admin reset) clears the phone cycle."""
+    db.execute(
+        "UPDATE phone_enrollment_cycles SET attempt_count=0,awaiting_session=NULL,"
+        "awaiting_since=NULL,must_use_esp32=0,failure_frames=0,failure_scores='[]',"
+        "last_failure=NULL,last_failure_at=NULL,updated_at=? WHERE person=?",
+        (now_ms(), person),
+    )
+
+
 def _arm_block(db, row):
     """Why an automatic shadow test cannot start now, or None."""
     device = db.execute(
@@ -202,7 +421,9 @@ def _try_activate(db, row, actor="system", auto=True):
     Runs inside a savepoint because shadow_score catches errors inside the
     door-verify transaction: a separation/calibration failure must roll back
     the inserted session/templates, never commit half an activation.
-    Permission rows are deliberately untouched.
+    A passing sample also grants door permission immediately (Hậu's
+    decision 01/01/2027) and starts/continues the phone cycle awaiting its
+    first real door visit.
     """
     db.execute("SAVEPOINT browser_activate")
     try:
@@ -210,10 +431,10 @@ def _try_activate(db, row, actor="system", auto=True):
             "SELECT * FROM pending_enrollments WHERE id=?", (row["id"],)
         ).fetchone()
         if not row or row["state"] not in ("approved", "testing"):
-            raise _Blocked("not_approved", "Mẫu chưa đạt kiểm tra tại cửa")
+            raise _Blocked("not_approved", "Mẫu chưa đạt kiểm tra")
         if row["gallery_revision"] != revision(db):
             raise _Blocked(
-                "gallery_changed", "Thư viện mẫu đã đổi, hệ thống sẽ kiểm tra lại tại cửa"
+                "gallery_changed", "Thư viện mẫu đã đổi, hệ thống sẽ tự kiểm tra lại mẫu"
             )
         if _pause(db, row["device"]) == "recognition":
             raise _Blocked(
@@ -273,12 +494,33 @@ def _try_activate(db, row, actor="system", auto=True):
                     "calibration",
                     "Áp dụng mẫu sẽ làm hiệu chỉnh cửa bị chặn, chưa áp dụng; hãy xóa mẫu chờ và thu lại",
                 )
+        # Mẫu đạt: áp dụng và cấp quyền vào ngay trong cùng giao dịch.
+        db.execute(
+            "INSERT OR IGNORE INTO permissions(person,device) VALUES(?,?)",
+            (row["person"], row["device"]),
+        )
+        cycle = _ensure_cycle(db, row["person"], row["device"])
+        if cycle["must_use_esp32"]:
+            raise _Blocked(
+                "must_use_esp32",
+                "Đã thu điện thoại 3 lần vẫn mở không được; bắt buộc lấy mẫu bằng ESP32 tại cửa",
+            )
+        attempt = int(cycle["attempt_count"] or 0)
+        if cycle["awaiting_session"] is None:
+            attempt = min(PHONE_MAX_ATTEMPTS, attempt + 1)
+        db.execute(
+            "UPDATE phone_enrollment_cycles SET device=?,attempt_count=?,awaiting_session=?,"
+            "awaiting_since=?,failure_frames=0,failure_scores='[]',updated_at=? WHERE person=?",
+            (row["device"], attempt, sid, now_ms(), now_ms(), row["person"]),
+        )
         stats = _stats(row)
         stats.update(
             conclusion="passed",
             activated_at=now_ms(),
             session=sid,
-            allowed=_allowed(db, row["person"], row["device"]),
+            attempt=attempt,
+            permission_granted=True,
+            allowed=True,
             block_reason=None,
             block_message=None,
         )
@@ -333,12 +575,13 @@ def _handle_block(db, row, stats, blocked):
 
 
 def maybe_progress_auto(db, device=None, person=None):
-    """Advance automatic pending samples: activate passing, arm waiting.
+    """Advance pending samples by same-camera check, then activate+grant.
 
     Called after collection, from the pending-list poll, when a pause is
-    cleared, and on door frames. Failed samples are never retested
-    automatically; timeout samples rearm for a bounded number of windows
-    here and by subject presence at the door afterwards.
+    cleared, and on door frames (retrying transient blocks only in effect:
+    a fresh pending row is checked immediately at collection). The door
+    shadow test is no longer part of the required flow; it remains a manual
+    diagnostic via start_test/shadow_score for state='testing' rows.
     """
     cleanup(db)
     progress = {"armed": [], "activated": [], "blocked": []}
@@ -350,54 +593,76 @@ def maybe_progress_auto(db, device=None, person=None):
         clauses.append("person=?")
         args.append(person)
     where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
-    for row in db.execute(
-        f"SELECT * FROM pending_enrollments{where} AND state='approved' ORDER BY created_at,id"
-        if where
-        else "SELECT * FROM pending_enrollments WHERE state='approved' ORDER BY created_at,id",
-        args,
-    ).fetchall():
+    def rows(state):
+        q = f"SELECT * FROM pending_enrollments{where} AND state=? ORDER BY created_at,id" if where else \
+            "SELECT * FROM pending_enrollments WHERE state=? ORDER BY created_at,id"
+        return db.execute(q, (*args, state)).fetchall()
+    # Legacy rows left in the old door-test flow rejoin the same-camera flow.
+    for row in rows("testing"):
+        stats = _stats(row)
+        if stats.get("auto") is False:
+            continue  # manual diagnostic in progress, leave it alone
+        stats["conclusion"] = None
+        db.execute(
+            "UPDATE pending_enrollments SET state='pending',test_expires=NULL,test_stats=? WHERE id=?",
+            (json.dumps(stats), row["id"]),
+        )
+    for row in rows("approved"):
         stats = _stats(row)
         try:
             _try_activate(db, row)
             progress["activated"].append((row["id"], row["person"]))
         except _Blocked as blocked:
             if stats.get("block_reason") != blocked.code:
-                audit(
-                    db, "system", "auto_activate_blocked",
-                    f"{row['person']}/pending:{row['id']}/{blocked.code}",
-                )
+                audit(db, "system", "auto_activate_blocked",
+                      f"{row['person']}/pending:{row['id']}/{blocked.code}")
             _handle_block(db, row, stats, blocked)
             progress["blocked"].append((row["id"], row["person"], blocked.code))
-    for row in db.execute(
-        f"SELECT * FROM pending_enrollments{where} AND state='pending' ORDER BY created_at,id"
-        if where
-        else "SELECT * FROM pending_enrollments WHERE state='pending' ORDER BY created_at,id",
-        args,
-    ).fetchall():
+    for row in rows("pending"):
         stats = _stats(row)
         conclusion = stats.get("conclusion")
-        cycle = int(stats.get("cycle") or 0)
-        if conclusion == "failed":
+        if conclusion in ("failed", "self_check_failed"):
             continue
         if conclusion == "blocked" and row["gallery_revision"] == revision(db):
-            continue  # retest only after the gallery actually changes
-        if conclusion == "timeout" and cycle >= AUTO_CYCLES:
-            continue  # subject presence at the door rearms from here
-        if cycle >= MAX_CYCLES and conclusion not in (None,):
+            continue  # recheck only after the gallery actually changes
+        cycle = _cycle(db, row["person"])
+        if cycle and cycle["must_use_esp32"]:
+            stats.update(conclusion="must_use_esp32",
+                         block_message="Đã thu điện thoại 3 lần vẫn mở không được; bắt buộc lấy mẫu bằng ESP32 tại cửa")
+            db.execute("UPDATE pending_enrollments SET test_stats=? WHERE id=?",
+                       (json.dumps(stats), row["id"]))
+            progress["blocked"].append((row["id"], row["person"], "must_use_esp32"))
             continue
-        block = _arm_block(db, row)
-        if block:
-            if conclusion != block:
-                stats["conclusion"] = block
-                db.execute(
-                    "UPDATE pending_enrollments SET test_stats=? WHERE id=?",
-                    (json.dumps(stats), row["id"]),
-                )
+        passed, check = _self_check(db, row)
+        stats.update(check)
+        if not passed:
+            stats["conclusion"] = "self_check_failed"
+            db.execute(
+                "UPDATE pending_enrollments SET state='pending',test_expires=NULL,"
+                "approved_until=NULL,gallery_revision=?,test_stats=? WHERE id=?",
+                (revision(db), json.dumps(stats), row["id"]),
+            )
+            audit(db, "system", "browser_enrollment_self_check_failed",
+                  f"{row['person']}/pending:{row['id']}")
+            progress["blocked"].append((row["id"], row["person"], "self_check_failed"))
             continue
-        _arm(db, row, cycle + 1)
-        progress["armed"].append((row["id"], row["person"]))
+        stats["conclusion"] = "passed"
+        db.execute(
+            "UPDATE pending_enrollments SET state='approved',approved_until=?,"
+            "test_expires=NULL,gallery_revision=?,test_stats=? WHERE id=?",
+            (now_ms() + APPROVED_MS, revision(db), json.dumps(stats), row["id"]),
+        )
+        audit(db, "system", "browser_enrollment_self_check_passed",
+              f"{row['person']}/pending:{row['id']}")
+        try:
+            _try_activate(db, row)
+            progress["activated"].append((row["id"], row["person"]))
+        except _Blocked as blocked:
+            audit(db, "system", "auto_activate_blocked",
+                  f"{row['person']}/pending:{row['id']}/{blocked.code}")
+            _handle_block(db, row, stats, blocked)
+            progress["blocked"].append((row["id"], row["person"], blocked.code))
     return progress
-
 
 def _progress(db, token_hash):
     rows = db.execute(
@@ -441,6 +706,12 @@ def start_browser(
             raise HTTPException(409, "Chưa có sự đồng ý thu mẫu")
         if _pause(db, payload.device) == "recognition":
             raise HTTPException(409, "Đang tạm tắt nhận diện")
+        cycle = _cycle(db, payload.person)
+        if cycle and cycle["must_use_esp32"]:
+            raise HTTPException(
+                409,
+                "Đã thu điện thoại 3 lần vẫn mở không được; bắt buộc lấy mẫu bằng ESP32 tại cửa",
+            )
         if db.execute(
             "SELECT 1 FROM enrollments WHERE person=? OR device=?",
             (payload.person, payload.device),
@@ -599,6 +870,12 @@ async def browser_frame(token: str, request: Request, actor=Depends(current_admi
             row = _session(db, token, request, lease)
             if _pause(db, row["device"]) == "recognition":
                 raise HTTPException(409, "Đang tạm tắt nhận diện")
+            cycle = _cycle(db, row["person"])
+            if cycle and cycle["must_use_esp32"]:
+                raise HTTPException(
+                    409,
+                    "Đã thu điện thoại 3 lần vẫn mở không được; bắt buộc lấy mẫu bằng ESP32 tại cửa",
+                )
             result = None
             if obs.count > 1 or obs.reason == "multiple_faces":
                 reason = "multiple_faces"
@@ -680,8 +957,8 @@ async def browser_frame(token: str, request: Request, actor=Depends(current_admi
                     f"{row['person']}/pending:{pending_id}",
                 )
                 reason = "pending_created"
-                # Automatic flow: enter the door shadow test right away.
-                # Passing there activates without any further button.
+                # Automatic flow: check on this same camera right away;
+                # passing activates and grants permission, no door trip.
                 maybe_progress_auto(db, device=row["device"], person=row["person"])
             auto_state = None
             instruction = None
@@ -693,23 +970,30 @@ async def browser_frame(token: str, request: Request, actor=Depends(current_admi
                 ).fetchone()
                 if prow:
                     auto_state = prow["state"]
-                    conclusion = _stats(prow).get("conclusion")
-                    if auto_state == "testing":
+                    stats = _stats(prow)
+                    conclusion = stats.get("conclusion")
+                    allowed = _allowed(db, row["person"], row["device"])
+                    if auto_state == "activated":
                         instruction = (
-                            "Đã thu xong. Hệ thống đang tự kiểm tra tại cửa: đứng giữa khung "
-                            "45–50 cm trước ESP32, mặt thẳng. Đạt sẽ tự kích hoạt"
-                            + (" và mở cửa ngay." if allowed else
-                               "; người này chưa có quyền vào nên cửa chưa mở.")
+                            "Đã thu xong, hệ thống đã tự kiểm tra bằng camera này: đạt, "
+                            "đã áp dụng và cấp quyền vào ngay. Không cần ra cửa xác nhận; "
+                            "lần tới ra cửa hệ thống mở theo luồng thường."
                         )
-                    elif conclusion == "recognition_paused":
+                    elif conclusion == "self_check_failed":
                         instruction = (
-                            "Đã thu xong. Đang tạm tắt nhận diện; mở lại nhận diện rồi "
-                            "đứng trước ESP32, hệ thống sẽ tự kiểm tra và tự kích hoạt nếu đạt."
+                            "Đã thu xong nhưng mẫu chưa đạt kiểm tra: "
+                            + "; ".join(stats.get("reasons") or ["hãy thu lại"])
+                            + ". Mẫu chưa được áp dụng."
+                        )
+                    elif conclusion == "recognition_paused" or stats.get("block_reason") == "recognition_paused":
+                        instruction = (
+                            "Đã thu xong và mẫu đạt kiểm tra. Đang tạm tắt nhận diện; "
+                            "mở lại nhận diện, hệ thống sẽ tự áp dụng và cấp quyền ngay."
                         )
                     else:
                         instruction = (
-                            "Đã thu xong. Đứng giữa khung 45–50 cm trước ESP32, mặt thẳng; "
-                            "hệ thống sẽ tự kiểm tra và tự kích hoạt nếu đạt."
+                            "Đã thu xong, hệ thống đang tự kiểm tra mẫu bằng camera này. "
+                            "Đạt sẽ tự áp dụng và cấp quyền vào ngay, không cần ra cửa."
                         )
             result = {
                 "reason": reason,
@@ -751,6 +1035,7 @@ def list_pending(
             )
             r["allowed"] = _allowed(db, r["person"], r["device"])
             r["pause"] = _pause(db, r["device"])
+            r["phone_cycle"] = cycle_dict(db, r["person"])
     if progress["activated"]:
         state = request.app.state
         state.gallery.clear()
@@ -762,6 +1047,32 @@ def list_pending(
                     state.feedback.pop(r["device"], None)
                     state.visits.pop(r["device"], None)
     return rows
+
+
+@router.get("/browser-enrollments/phone-cycle")
+def phone_cycle(person: int, request: Request, actor=Depends(current_admin)):
+    with request.app.state.store.transaction(False) as db:
+        if not db.execute("SELECT 1 FROM people WHERE id=?", (person,)).fetchone():
+            raise HTTPException(404, "Không tìm thấy người dùng")
+        return cycle_dict(db, person)
+
+
+class CycleReset(BaseModel):
+    person: int
+    reason: str = Field(min_length=3, max_length=200)
+
+
+@router.post("/browser-enrollments/phone-cycle/reset")
+def reset_cycle(payload: CycleReset, request: Request, actor=Depends(current_admin)):
+    """Admin clears the phone cycle with a recorded reason."""
+    _origin(request)
+    with change(request) as db:
+        if not db.execute("SELECT 1 FROM people WHERE id=?", (payload.person,)).fetchone():
+            raise HTTPException(404, "Không tìm thấy người dùng")
+        reset_phone_cycle(db, payload.person)
+        audit(db, actor, "reset_phone_enrollment_cycle",
+              f"{payload.person}/{payload.reason.strip()}")
+        return cycle_dict(db, payload.person)
 
 
 @router.post("/browser-enrollments/pending/{pid}/test")
@@ -870,7 +1181,7 @@ def _hypothetical_rank(db, row, obs):
 
 
 def shadow_score(db, device, obs, door_enrolling=False):
-    """Advance the automatic shadow test for one door frame.
+    """Advance a manual diagnostic shadow test for one door frame.
 
     Returns a gate dict {"persons": {person: (reason, presumed)}, "activated": bool}
     or None. The gate only ever withholds a grant for the test subject while
@@ -918,8 +1229,8 @@ def shadow_score(db, device, obs, door_enrolling=False):
                 ).fetchall()
                 for cand in waiting:
                     stats = _stats(cand)
-                    if stats.get("conclusion") != "timeout":
-                        continue
+                    if stats.get("conclusion") != "timeout" or stats.get("auto") is not False:
+                        continue  # presence rearm is manual-diagnostic only
                     if int(stats.get("cycle") or 0) >= MAX_CYCLES:
                         continue
                     if _arm_block(db, cand):
@@ -930,7 +1241,7 @@ def shadow_score(db, device, obs, door_enrolling=False):
                         and rank.score >= max(0.60, threshold - 0.12)
                         and rank.score - rank.second_score >= 0.03
                     ):
-                        _arm(db, cand, int(stats.get("cycle") or 0) + 1)
+                        _arm(db, cand, int(stats.get("cycle") or 0) + 1, auto=False)
                         gate[cand["person"]] = ("shadow_testing", True)
                         break
             return {"persons": gate, "activated": activated} if gate else None
@@ -1064,7 +1375,7 @@ def activate(pid: int, request: Request, actor=Depends(current_admin)):
             ).fetchone()
             if not row or row["state"] != "approved":
                 raise HTTPException(
-                    409, "Mẫu chưa đạt kiểm tra tại cửa"
+                    409, "Mẫu chưa đạt kiểm tra"
                 )
             try:
                 sid, archived = _try_activate(db, row, actor=actor, auto=False)

@@ -139,206 +139,257 @@ def door_scan(c, body):
     return Pending(ticket).consume("00" * 32, r.text)[:2]
 
 
-def test_browser_auto_shadow_activate_without_permission(tmp_path):
+
+def cycle(app, person):
+    with app.state.store.transaction(False) as db:
+        row = db.execute(
+            "SELECT * FROM phone_enrollment_cycles WHERE person=?", (person,)
+        ).fetchone()
+        return dict(row) if row else None
+
+
+def make_pending(app, person, base=0, conclusion="self_check_failed"):
+    vec = np.zeros(128, dtype="<f4")
+    vec[base] = 1
+    with app.state.store.transaction() as db:
+        pending = db.execute(
+            "INSERT INTO pending_enrollments(person,device,label,mode,bins,sample_count,state,created_at,expires,gallery_revision,test_stats) "
+            "VALUES(?,'door-kit','thuong','guided',?,5,'pending',?,?,?,?)",
+            (person, json.dumps(["frontal", "turn_left", "turn_right", "tilt_left", "tilt_right"]),
+             now_ms(), now_ms() + 3_600_000, revision(db),
+             json.dumps({"conclusion": conclusion})),
+        ).lastrowid
+        for i in range(5):
+            v = vec.copy()
+            v[2 + i] = 0.35
+            db.execute(
+                "INSERT INTO pending_templates(pending,vector,bin,quality) VALUES(?,?,?,1)",
+                (pending, v.tobytes(),
+                 ["frontal", "turn_left", "turn_right", "tilt_left", "tilt_right"][i]),
+            )
+    return pending
+
+
+def test_browser_same_camera_check_activates_and_grants_immediately(tmp_path):
     for app, c in setup(tmp_path):
         person = make_person(c)
-        with app.state.store.transaction(False) as db:
-            before = revision(db)
         pending, last = collect(app, c, person)
-        # No pause-unlock, no test button, no activate button: already testing.
-        assert last["auto_state"] == "testing"
-        assert last["allowed"] is False
-        assert "chưa có quyền" in last["instruction"]
-        row = pending_row(app, pending)
-        assert row["state"] == "testing"
-        with app.state.store.transaction(False) as db:
-            assert revision(db) == before
-            assert db.execute("SELECT COUNT(*) FROM templates").fetchone()[0] == 0
-        gate = shadow_frames(app, 15)  # 5 warmup + 10 scored, passing
-        assert gate["activated"] is True
+        # No door trip, no test button, no activate/permission button.
+        assert last["auto_state"] == "activated"
+        assert last["allowed"] is True
+        assert "Không cần ra cửa xác nhận" in last["instruction"]
         row = pending_row(app, pending)
         assert row["state"] == "activated"
+        stats = json.loads(row["test_stats"])
+        assert stats["check"] == "same_camera"
+        assert stats["old_samples"]["exists"] is False  # new person: quality only
+        assert stats["permission_granted"] is True and stats["attempt"] == 1
         with app.state.store.transaction(False) as db:
-            assert (
-                db.execute("SELECT source FROM enrollment_sessions").fetchone()[0]
-                == "browser_camera"
-            )
+            assert db.execute("SELECT source FROM enrollment_sessions").fetchone()[0] == "browser_camera"
             assert db.execute("SELECT COUNT(*) FROM templates").fetchone()[0] == 5
             assert db.execute("SELECT COUNT(*) FROM pending_templates").fetchone()[0] == 0
-            # Activation must not grant permission by itself.
-            assert db.execute("SELECT COUNT(*) FROM permissions").fetchone()[0] == 0
+            assert db.execute("SELECT COUNT(*) FROM permissions WHERE person=?", (person,)).fetchone()[0] == 1
+        assert cycle(app, person)["attempt_count"] == 1
+        assert cycle(app, person)["awaiting_session"] is not None
         rows = c.get(f"/api/v1/browser-enrollments/pending?person={person}").json()
-        assert rows[0]["state"] == "activated" and rows[0]["allowed"] is False
+        assert rows[0]["state"] == "activated" and rows[0]["allowed"] is True
+        assert rows[0]["phone_cycle"]["attempt_count"] == 1
 
 
-def test_authorized_person_opens_immediately_after_auto_activation(tmp_path):
-    for app, c in setup(tmp_path):
-        person = make_person(c)
-        assert c.put(
-            f"/api/v1/people/{person}/permission",
-            json={"device": "door-kit", "allowed": True},
-        ).status_code == 200
-        pending, last = collect(app, c, person)
-        assert last["allowed"] is True and "mở cửa ngay" in last["instruction"]
-        reasons = [door_scan(c, f"door-{i}".encode())[1] for i in range(15)]
-        assert reasons[:14] == ["shadow_testing"] * 14
-        assert reasons[14] == "auto_activated"
-        assert pending_row(app, pending)["state"] == "activated"
-        # Still standing at the door: normal confirm chain opens immediately.
-        assert door_scan(c, b"door-confirm") == ("DENIED", "confirm_face")
-        assert door_scan(c, b"door-open") == ("GRANTED", "authorized")
-
-
-def test_unauthorized_activated_waits_for_separate_permission(tmp_path):
+def test_first_door_visit_opens_and_resets_phone_cycle(tmp_path):
     for app, c in setup(tmp_path):
         person = make_person(c)
         collect(app, c, person)
-        reasons = [door_scan(c, f"door-{i}".encode())[1] for i in range(15)]
-        assert reasons[14] == "auto_activated"
-        assert door_scan(c, b"door-hold") == ("DENIED", "auto_activated_hold")
-        assert door_scan(c, b"door-hold-2") == ("DENIED", "auto_activated_hold")
-        # Permission is a separate explicit action; then the door opens.
-        assert c.put(
-            f"/api/v1/people/{person}/permission",
-            json={"device": "door-kit", "allowed": True},
-        ).status_code == 200
         assert door_scan(c, b"door-confirm") == ("DENIED", "confirm_face")
         assert door_scan(c, b"door-open") == ("GRANTED", "authorized")
+        state = cycle(app, person)
+        assert state["attempt_count"] == 0 and state["awaiting_session"] is None
+        assert state["must_use_esp32"] == 0
 
 
-def test_pause_unlock_respected_and_recognition_pause_resumes(tmp_path):
+def test_existing_person_compared_with_old_samples_and_history(tmp_path):
     for app, c in setup(tmp_path):
         person = make_person(c)
-        c.put(
-            f"/api/v1/people/{person}/permission",
-            json={"device": "door-kit", "allowed": True},
-        )
-        assert c.post(
-            "/api/v1/devices/door-kit/pause",
-            json={"mode": "unlock", "until_reenabled": True},
-        ).status_code == 200
-        pending, _ = collect(app, c, person)
-        shadow_frames(app, 15)
-        assert pending_row(app, pending)["state"] == "activated"
-        # Pause-unlock was respected, not cleared by activation.
-        assert door_scan(c, b"paused-door") == ("DENIED", "paused_unlock")
-        assert c.delete("/api/v1/devices/door-kit/pause").status_code == 200
-
-        other = make_person(c, "B", "Binh")
-        app.state.vision.base = 10  # a different synthetic identity
-        pending2, _ = collect(app, c, other)
-        assert pending_row(app, pending2)["state"] == "testing"
-        assert c.post(
-            "/api/v1/devices/door-kit/pause",
-            json={"mode": "recognition", "until_reenabled": True},
-        ).status_code == 200
-        row = pending_row(app, pending2)
-        assert row["state"] == "pending"
-        assert json.loads(row["test_stats"])["conclusion"] == "recognition_paused"
-        assert c.delete("/api/v1/devices/door-kit/pause").status_code == 200
-        # Clearing the pause resumes the automatic test by itself.
-        assert pending_row(app, pending2)["state"] == "testing"
+        collect(app, c, person)
+        door_scan(c, b"confirm")
+        door_scan(c, b"open")
+        pending, last = collect(app, c, person)
+        assert last["auto_state"] == "activated"
+        stats = json.loads(pending_row(app, pending)["test_stats"])
+        assert stats["old_samples"]["exists"] is True
+        assert stats["old_samples"]["own_median"] >= 0.45
+        assert stats["history"]["grants"] >= 1
+        assert stats["history"]["grant_score_median"] is not None
 
 
-def test_shadow_failure_keeps_pending_and_never_rearms(tmp_path):
+def test_self_check_failure_quality_and_old_mismatch_not_applied(tmp_path):
     for app, c in setup(tmp_path):
-        person = make_person(c, "B", "Binh")
-        pending, _ = collect(app, c, person)
-        bad = np.zeros(128, dtype="<f4")
-        bad[1] = 1
-        shadow_frames(app, 5, bad)  # warmup discarded
+        person = make_person(c)
+        # Quality: only frontal bin in guided mode.
+        pending = make_pending(app, person, conclusion=None)
+        with app.state.store.transaction() as db:
+            db.execute("UPDATE pending_templates SET bin='frontal' WHERE pending=?", (pending,))
+        c.get(f"/api/v1/browser-enrollments/pending?person={person}")
         row = pending_row(app, pending)
         stats = json.loads(row["test_stats"])
-        assert row["state"] == "testing" and stats["skipped"] == 5
-        assert not stats["scores"]
+        assert row["state"] == "pending" and stats["conclusion"] == "self_check_failed"
+        assert any("góc" in r for r in stats["reasons"])
+        with app.state.store.transaction(False) as db:
+            assert db.execute("SELECT COUNT(*) FROM templates").fetchone()[0] == 0
+            assert db.execute("SELECT COUNT(*) FROM permissions").fetchone()[0] == 0
+        c.delete(f"/api/v1/browser-enrollments/pending/{pending}",
+                 headers={"Origin": "https://testserver"})
+        # Old-sample mismatch: own template is a different identity direction.
+        collect(app, c, person)
+        pending2 = make_pending(app, person, base=10, conclusion=None)
+        c.get(f"/api/v1/browser-enrollments/pending?person={person}")
+        stats2 = json.loads(pending_row(app, pending2)["test_stats"])
+        assert stats2["conclusion"] == "self_check_failed"
+        assert stats2["old_samples"]["own_median"] < 0.45
+
+
+def test_pause_unlock_respected_and_recognition_pause_blocks_collection(tmp_path):
+    for app, c in setup(tmp_path):
+        person = make_person(c)
+        assert c.post("/api/v1/devices/door-kit/pause",
+                      json={"mode": "unlock", "until_reenabled": True}).status_code == 200
+        pending, _ = collect(app, c, person)
+        assert pending_row(app, pending)["state"] == "activated"
+        assert door_scan(c, b"paused-door") == ("DENIED", "paused_unlock")
+        # Recognized under pause-unlock confirms the phone cycle.
+        assert cycle(app, person)["attempt_count"] == 0
+        assert c.delete("/api/v1/devices/door-kit/pause").status_code == 200
+        assert c.post("/api/v1/devices/door-kit/pause",
+                      json={"mode": "recognition", "until_reenabled": True}).status_code == 200
+        other = make_person(c, "B", "Binh")
+        r = c.post("/api/v1/browser-enrollments",
+                   json={"person": other, "device": "door-kit"},
+                   headers={"Origin": "https://testserver"})
+        assert r.status_code == 409
+
+
+class BadDoorVision:
+    """Face nearest the enrolled person but below the 0.72 door threshold."""
+    def observe(self, body, enrolling=False, stream=None):
+        v = np.zeros(128, dtype="<f4")
+        v[0] = 0.65
+        v[1] = 0.76
+        return Observation("face", v.tobytes(), count=1,
+                           pose={"roll": 0, "yaw": 0, "pitch": 0.45})
+
+
+def fail_at_door(app, c, n=10):
+    good = app.state.vision
+    app.state.vision = BadDoorVision()
+    try:
+        return [door_scan(c, f"bad-{i}-{secrets.token_hex(4)}".encode()) for i in range(n)]
+    finally:
+        app.state.vision = good
+
+
+def test_phone_cycle_failures_recollect_then_mandatory_esp32(tmp_path):
+    for app, c in setup(tmp_path):
+        person = make_person(c)
+        for attempt in (1, 2, 3):
+            collect(app, c, person)
+            assert cycle(app, person)["attempt_count"] == attempt
+            reasons = fail_at_door(app, c)
+            assert all(r == ("DENIED", "unknown") for r in reasons), reasons
+            state = cycle(app, person)
+            assert state["awaiting_session"] is None
+            failure = json.loads(state["last_failure"])
+            assert failure["attempt"] == attempt and failure["best"] < 0.72
+            assert state["must_use_esp32"] == (1 if attempt == 3 else 0)
+            got = c.get("/api/v1/browser-enrollments/phone-cycle",
+                        params={"person": person}).json()
+            assert got["must_use_esp32"] is (attempt == 3)
+        # Fourth phone collection is blocked server-side.
+        r = c.post("/api/v1/browser-enrollments",
+                   json={"person": person, "device": "door-kit"},
+                   headers={"Origin": "https://testserver"})
+        assert r.status_code == 409 and "ESP32" in r.text
+        # ESP32 enrollment clears the lock for future phone enrollment.
+        r = c.post("/api/v1/enrollments",
+                   json={"device": "door-kit", "person": person, "samples": 5,
+                         "label": "thuong", "mode": "guided"},
+                   headers={"Origin": "https://testserver"})
+        assert r.status_code == 201, r.text
+        reasons = [door_scan(c, f"esp-{i}".encode())[1] for i in range(5)]
+        assert reasons[-1] == "enrollment_complete", reasons
+        state = cycle(app, person)
+        assert state["attempt_count"] == 0 and state["must_use_esp32"] == 0
+        r = c.post("/api/v1/browser-enrollments",
+                   json={"person": person, "device": "door-kit"},
+                   headers={"Origin": "https://testserver"})
+        assert r.status_code == 201, r.text
+
+
+def test_admin_reset_phone_cycle_requires_reason(tmp_path):
+    for app, c in setup(tmp_path):
+        person = make_person(c)
+        collect(app, c, person)
+        fail_at_door(app, c)
+        assert cycle(app, person)["attempt_count"] == 1
+        r = c.post("/api/v1/browser-enrollments/phone-cycle/reset",
+                   json={"person": person, "reason": "x"},
+                   headers={"Origin": "https://testserver"})
+        assert r.status_code == 422
+        r = c.post("/api/v1/browser-enrollments/phone-cycle/reset",
+                   json={"person": person, "reason": "ánh sáng cửa đã sửa"},
+                   headers={"Origin": "https://testserver"})
+        assert r.status_code == 200 and r.json()["attempt_count"] == 0
+
+
+def test_manual_shadow_diagnostic_still_available(tmp_path):
+    for app, c in setup(tmp_path):
+        person = make_person(c, "B", "Binh")
+        pending = make_pending(app, person)
+        r = c.post(f"/api/v1/browser-enrollments/pending/{pending}/test",
+                   headers={"Origin": "https://testserver"})
+        assert r.status_code == 200, r.text
+        bad = np.zeros(128, dtype="<f4")
+        bad[1] = 1
+        shadow_frames(app, 5, bad)
+        stats = json.loads(pending_row(app, pending)["test_stats"])
+        assert stats["skipped"] == 5 and not stats["scores"]
         shadow_frames(app, 20, bad)
         row = pending_row(app, pending)
         stats = json.loads(row["test_stats"])
         assert row["state"] == "pending" and stats["conclusion"] == "failed"
-        assert len(stats["scores"]) == 20
         with app.state.store.transaction(False) as db:
             assert db.execute("SELECT COUNT(*) FROM templates").fetchone()[0] == 0
-        # Neither the list poll nor standing at the door retests a failure.
-        c.get(f"/api/v1/browser-enrollments/pending?person={person}")
-        shadow_frames(app, 3)
-        assert pending_row(app, pending)["state"] == "pending"
+            assert db.execute("SELECT COUNT(*) FROM permissions").fetchone()[0] == 0
 
 
-def test_timeout_rearms_and_presence_rearms_after_cycles(tmp_path):
+def test_legacy_testing_row_rejoins_same_camera_flow(tmp_path):
     for app, c in setup(tmp_path):
         person = make_person(c)
-        pending, _ = collect(app, c, person)
+        pending = make_pending(app, person, conclusion=None)
         with app.state.store.transaction() as db:
             db.execute(
-                "UPDATE pending_enrollments SET test_expires=? WHERE id=?",
-                (now_ms() - 1, pending),
+                "UPDATE pending_enrollments SET state='testing',test_expires=?,test_stats=? WHERE id=?",
+                (now_ms() + 60_000, json.dumps({"conclusion": None, "auto": True, "cycle": 1}), pending),
             )
         rows = c.get(f"/api/v1/browser-enrollments/pending?person={person}").json()
-        assert rows[0]["state"] == "testing"
-        assert rows[0]["test_stats"]["cycle"] == 2
-        # Exhaust the back-to-back windows: subject presence rearms instead.
-        with app.state.store.transaction() as db:
-            row = db.execute(
-                "SELECT test_stats FROM pending_enrollments WHERE id=?", (pending,)
-            ).fetchone()
-            stats = json.loads(row[0])
-            stats.update(conclusion="timeout", cycle=3)
-            db.execute(
-                "UPDATE pending_enrollments SET state='pending',test_expires=NULL,test_stats=? WHERE id=?",
-                (json.dumps(stats), pending),
-            )
-        shadow_frames(app, 1)
-        row = pending_row(app, pending)
-        assert row["state"] == "testing"
-        assert json.loads(row["test_stats"])["cycle"] == 4
-
-
-def test_confident_other_person_does_not_consume_shadow_frames(tmp_path):
-    for app, c in setup(tmp_path):
-        other = make_person(c, "B", "Binh")
-        vec = np.zeros(128, dtype="<f4")
-        vec[1] = 1
-        with app.state.store.transaction() as db:
-            sid = db.execute(
-                "INSERT INTO enrollment_sessions(person,created_at,label,profile,sample_count,active,source) "
-                "VALUES(?,?, 'thuong',?,1,1,'web')",
-                (other, now_ms(), PROFILE),
-            ).lastrowid
-            db.execute(
-                "INSERT INTO templates(person,profile,vector,session) VALUES(?,?,?,?)",
-                (other, PROFILE, vec.tobytes(), sid),
-            )
-        person = make_person(c)
-        pending, _ = collect(app, c, person)
-        shadow_frames(app, 3, vec)
-        stats = json.loads(pending_row(app, pending)["test_stats"])
-        assert stats["other_skipped"] == 3
-        assert stats["skipped"] == 0 and not stats["scores"]
-        shadow_frames(app, 15)
-        assert pending_row(app, pending)["state"] == "activated"
+        assert rows[0]["state"] == "activated" and rows[0]["allowed"] is True
 
 
 def test_manual_unlock_block_retries_automatically(tmp_path):
     for app, c in setup(tmp_path):
         person = make_person(c)
-        pending, _ = collect(app, c, person)
         with app.state.store.transaction() as db:
-            db.execute(
-                "UPDATE devices SET manual_until=? WHERE id='door-kit'",
-                (now_ms() + 60_000,),
-            )
-        shadow_frames(app, 15)
+            db.execute("UPDATE devices SET manual_until=? WHERE id='door-kit'",
+                       (now_ms() + 60_000,))
+        pending, _ = collect(app, c, person)
         row = pending_row(app, pending)
         stats = json.loads(row["test_stats"])
-        assert row["state"] == "approved"
-        assert stats["block_reason"] == "manual_unlock"
+        assert row["state"] == "approved" and stats["block_reason"] == "manual_unlock"
         with app.state.store.transaction() as db:
             assert db.execute("SELECT COUNT(*) FROM templates").fetchone()[0] == 0
+            assert db.execute("SELECT COUNT(*) FROM permissions").fetchone()[0] == 0
             db.execute("UPDATE devices SET manual_until=NULL WHERE id='door-kit'")
         rows = c.get(f"/api/v1/browser-enrollments/pending?person={person}").json()
-        assert rows[0]["state"] == "activated"
-        with app.state.store.transaction(False) as db:
-            assert db.execute("SELECT COUNT(*) FROM templates").fetchone()[0] == 5
+        assert rows[0]["state"] == "activated" and rows[0]["allowed"] is True
 
 
 def test_separation_block_rolls_back_activation(tmp_path):
@@ -389,6 +440,10 @@ def test_separation_block_rolls_back_activation(tmp_path):
             assert db.execute(
                 "SELECT COUNT(*) FROM templates WHERE person=?", (other,)
             ).fetchone()[0] == 1
+            # Blocked activation grants nothing either.
+            assert db.execute(
+                "SELECT COUNT(*) FROM permissions WHERE person=?", (person,)
+            ).fetchone()[0] == 0
 
 
 def test_delete_person_keeps_door_history(tmp_path):
@@ -399,8 +454,6 @@ def test_delete_person_keeps_door_history(tmp_path):
             json={"device": "door-kit", "allowed": True},
         )
         collect(app, c, person)
-        for i in range(15):
-            door_scan(c, f"door-{i}".encode())
         assert door_scan(c, b"door-confirm") == ("DENIED", "confirm_face")
         assert door_scan(c, b"door-open") == ("GRANTED", "authorized")
 
@@ -410,6 +463,7 @@ def test_delete_person_keeps_door_history(tmp_path):
             for table in (
                 "templates", "permissions", "enrollment_sessions",
                 "pending_enrollments", "browser_enrollments",
+                "phone_enrollment_cycles",
             ):
                 assert db.execute(
                     f"SELECT COUNT(*) FROM {table} WHERE person=?", (person,)

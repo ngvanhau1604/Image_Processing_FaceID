@@ -356,6 +356,9 @@ def collect(db, session, observation, jpeg):
                         mode="same_person" if own else "new_person")
     else:
         auto_recover_calibration(db)
+    # ESP32 enrollment satisfies the mandatory-ESP32 rule and clears the
+    # phone cycle for future enrollments.
+    db.execute("UPDATE phone_enrollment_cycles SET attempt_count=0,awaiting_session=NULL,awaiting_since=NULL,must_use_esp32=0,failure_frames=0,failure_scores='[]',last_failure=NULL,last_failure_at=NULL,updated_at=? WHERE person=?",(now_ms(),session["person"]))
     audit(db,device,"finish_enrollment",f"{session['person']}/session:{sid}/archived:{archived}")
     db.execute("DELETE FROM enrollments WHERE device=?",(device,))
     return "enrollment_complete"

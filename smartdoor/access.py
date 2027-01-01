@@ -16,7 +16,7 @@ from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel
 from .admin import change, current_admin
 from .enrollment import collect, expire, progress as enrollment_progress
-from .browser_enrollment import maybe_progress_auto, pause_testing, shadow_score
+from .browser_enrollment import maybe_progress_auto, pause_testing, shadow_score, track_door_attempt
 from .feedback import Feedback
 from .protocol import (
     BENCH_REST, SIM_REST, PULSE, VERIFY, DEVICE, HEX, WINDOW, Ticket, response_text,
@@ -575,6 +575,9 @@ def verify_frame(request, body, state):
             state.gallery.clear()
             state.continuity.clear()
             state.preview.clear()
+        # Phone-cycle confirmation/failure from this real door visit; the
+        # tracker never grants, it only records after the decision above.
+        track_door_attempt(db, device, obs, result, faces, session, disabled)
         if disabled and (result.status == "GRANTED" or result.waiting):
             result = Decision("DENIED", "camera_only", result.person,
                                   liveness_status=result.liveness_status, liveness_score=result.liveness_score)

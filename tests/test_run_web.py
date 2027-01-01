@@ -55,7 +55,7 @@ def test_pause_controls_are_prominent_on_door_page():
     assert 'class="btn-danger" id="pauseRecognition"' in html
     assert 'class="btn-primary" id="resumePauseCard"' in html
     assert 'id="pauseBanner"' in html and 'id="resumePause"' in html
-    assert "style.css?v=20270101-10" in html and "app.js?v=20270101-10" in html
+    assert "style.css?v=20270101-11" in html and "app.js?v=20270101-11" in html
     assert "#pauseBanner[hidden],#pauseForm[hidden]{display:none!important}" in css
 
 
@@ -75,12 +75,13 @@ def test_browser_enrollment_is_automatic_in_ui():
 
     js = Path("smartdoor/web/app.js").read_text(encoding="utf-8")
     html = Path("smartdoor/web/index.html").read_text(encoding="utf-8")
-    assert "Đang tự kiểm tra tại cửa" in js
-    assert "Đã tự kích hoạt mẫu web" in js
-    assert "chưa có quyền vào nên cửa chưa mở" in js
+    assert "Đang tự kiểm tra bằng camera thu mẫu" in js
+    assert "Đã áp dụng và cấp quyền vào" in js
+    assert "Bắt buộc lấy mẫu bằng camera ESP32" in js
+    assert "không cần ra cửa" in js
     # No separate test/activate step in the normal flow.
     assert "Thử tại cửa" not in js
     assert "Kích hoạt mẫu web" not in js
-    assert "tự kiểm tra, đạt tự kích hoạt" in html
+    assert "tự kiểm tra bằng chính camera đó" in html
     # Deleting a person keeps door history, and the UI says so.
     assert "Lịch sử mở cửa vẫn được giữ" in js

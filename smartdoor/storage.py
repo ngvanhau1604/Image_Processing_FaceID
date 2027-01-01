@@ -90,6 +90,12 @@ CREATE TABLE IF NOT EXISTS pending_templates (id INTEGER PRIMARY KEY,
  pending INTEGER NOT NULL REFERENCES pending_enrollments(id) ON DELETE CASCADE,
  vector BLOB NOT NULL, bin TEXT, quality REAL NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS audit (id INTEGER PRIMARY KEY, time INTEGER NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL, subject TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS phone_enrollment_cycles (
+ person INTEGER PRIMARY KEY REFERENCES people, device TEXT NOT NULL REFERENCES devices,
+ attempt_count INTEGER NOT NULL DEFAULT 0, awaiting_session INTEGER,
+ awaiting_since INTEGER, must_use_esp32 INTEGER NOT NULL DEFAULT 0,
+ failure_frames INTEGER NOT NULL DEFAULT 0, failure_scores TEXT NOT NULL DEFAULT '[]',
+ last_failure_at INTEGER, last_failure TEXT, updated_at INTEGER NOT NULL DEFAULT 0);
 """
 
 
