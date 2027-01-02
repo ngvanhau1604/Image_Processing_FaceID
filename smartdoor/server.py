@@ -58,7 +58,7 @@ def create_app(folder=None):
         app.state.transport = Counter()
         app.state.preview = {}
         app.state.liveness = Liveness(app.state.store.folder / "models")
-        logging.warning("Smart Door liveness mode=%s threshold=%.2f (observe = log only, never blocks)",
+        logging.warning("Smart Door liveness mode=%s threshold=%.2f (enforce = blocks spoof/uncertain/unavailable; observe = log only)",
                         app.state.liveness.mode, app.state.liveness.threshold)
         app.state.vision = Vision(app.state.store.folder / "models", liveness=app.state.liveness)
         app.state.vision.activation_px = max(MIN_FACE_SIZE, int(os.getenv("SMARTDOOR_ZONE_PX", MIN_FACE_SIZE)))

@@ -1,12 +1,13 @@
-"""Passive MiniFASNet liveness (PAD) for Smart Door, observation-first.
+"""Passive MiniFASNet liveness (PAD) for Smart Door, enforcing by default.
 
 Adapted from the AttendAI branch (ai_pipeline/minifasnet.py): two crop scales
 (2.7 and 4.0), 80x80 BGR 0..255 input, live class index 1, both networks must
-agree. The door ships in "observe" mode: scores are logged and shown in the
-admin UI but never block unlocking. "enforce" is an explicit opt-in after the
-owner has measured real-person vs printed-photo/phone-video scores at the
-door. If the models are missing or inference fails the status is reported as
-"unavailable" everywhere; it is never silently treated as checked.
+agree. Field measurement on 2027-01-02 separated real people (about
+0.97-1.00) from a photo grant (about 0), so the door ships in "enforce"
+mode: spoof/uncertain/unavailable frames never unlock. "observe"/"off" are
+explicit admin opt-outs only. If the models are missing or inference fails
+the status is reported as "unavailable" everywhere; it is never silently
+treated as checked, and in enforce mode it fails closed.
 """
 
 from dataclasses import dataclass
@@ -28,6 +29,7 @@ MODEL_SPECS = (
 MODEL_VERSION = "minifasnet-v2-v1se-onnx-v1"
 RELEASE_URL = "https://github.com/yakhyo/face-anti-spoofing/releases/download/weights/"
 MODES = ("observe", "enforce", "off")
+DEFAULT_MODE = "enforce"
 DEFAULT_THRESHOLD = 0.9
 
 
@@ -42,10 +44,10 @@ class LivenessResult:
 
 def mode_from_env(env=None):
     env = os.environ if env is None else env
-    mode = (env.get("SMARTDOOR_LIVENESS_MODE") or "observe").strip().lower()
+    mode = (env.get("SMARTDOOR_LIVENESS_MODE") or DEFAULT_MODE).strip().lower()
     if mode not in MODES:
-        log.warning("liveness: unknown SMARTDOOR_LIVENESS_MODE=%r, using observe", mode)
-        return "observe"
+        log.warning("liveness: unknown SMARTDOOR_LIVENESS_MODE=%r, using enforce (fail closed)", mode)
+        return DEFAULT_MODE
     return mode
 
 

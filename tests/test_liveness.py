@@ -22,10 +22,19 @@ def test_crop_keeps_bgr_scale_and_clips_border_box():
             np.testing.assert_array_equal(tensor[0, :, 20, 20], [12, 105, 230])
 
 
-def test_mode_defaults_to_observe_and_rejects_unknown():
-    assert mode_from_env({}) == "observe"
-    assert mode_from_env({"SMARTDOOR_LIVENESS_MODE": "enforce"}) == "enforce"
-    assert mode_from_env({"SMARTDOOR_LIVENESS_MODE": "banana"}) == "observe"
+def test_mode_defaults_to_enforce_and_unknown_fails_closed():
+    assert mode_from_env({}) == "enforce"
+    assert mode_from_env({"SMARTDOOR_LIVENESS_MODE": "observe"}) == "observe"
+    assert mode_from_env({"SMARTDOOR_LIVENESS_MODE": "off"}) == "off"
+    assert mode_from_env({"SMARTDOOR_LIVENESS_MODE": "banana"}) == "enforce"
+
+
+def test_door_launcher_defaults_to_enforce():
+    # SmartDoorRun calls door.ps1 without -LivenessMode, so the script
+    # default is the production default across restarts.
+    from pathlib import Path
+    script = (Path(__file__).resolve().parents[1] / "scripts" / "door.ps1").read_text(encoding="utf-8")
+    assert '[string]$LivenessMode="enforce"' in script
 
 
 def test_missing_models_are_unavailable_never_checked(tmp_path):

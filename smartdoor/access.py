@@ -403,7 +403,7 @@ def interlock(db, device, now):
     return None
 
 
-def evaluate(db, device, ticket, obs, body, session, faces, scores, started_at, digest, continuous, liveness_mode="observe"):
+def evaluate(db, device, ticket, obs, body, session, faces, scores, started_at, digest, continuous, liveness_mode="enforce"):
     now = now_ms()
     name = device["id"]
     same_boot = device["boot"] == ticket.boot
@@ -583,7 +583,7 @@ def verify_frame(request, body, state):
                           and 0 <= monotonic() - prior[2] <= CONFIRM_WINDOW_MS / 1000
                           and request.headers.get("X-Door-Previous", prior[1]) == prior[1])
         result = evaluate(db, device, ticket, obs, body, session, faces, scores, state.started_at, digest, continuous,
-                          getattr(getattr(state, "liveness", None), "mode", "observe"))
+                          getattr(getattr(state, "liveness", None), "mode", "enforce"))
         result = keep_visit(state, db, device, ticket, result, continuous, session, disabled, version)
         if gate and gate.get("activated"):
             state.gallery.clear()

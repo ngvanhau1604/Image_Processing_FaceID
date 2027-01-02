@@ -4,7 +4,7 @@ param(
     [string]$Mode="Run",
     [string]$Address, [string]$Port, [string]$ArduinoCli,
     [switch]$NoMonitor, [switch]$Wifi, [switch]$Trace,
-    [ValidateSet("observe","enforce","off")] [string]$LivenessMode="observe"
+    [ValidateSet("observe","enforce","off")] [string]$LivenessMode="enforce"
 )
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
@@ -133,7 +133,7 @@ $session = $null
 $oldTrace = $env:SMARTDOOR_DEBUG
 $oldLiveness = $env:SMARTDOOR_LIVENESS_MODE
 $env:SMARTDOOR_LIVENESS_MODE = $LivenessMode
-Write-Host "Liveness mode: $LivenessMode (observe = ghi diem, khong chan mo)"
+Write-Host "Liveness mode: $LivenessMode (enforce = chan anh gia, mac dinh; observe/off chi khi chon ro)"
 if ($Trace) { $env:SMARTDOOR_DEBUG="1" }
 try {
     $launch = @("-u","-m","smartdoor.lan_ops","run",$Address,$prefix,"--owner",$PID,"--token",$token)
