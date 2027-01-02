@@ -4,8 +4,8 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Smart Door IoT · Quản lý khóa cửa</title>
-    <link rel="stylesheet" href="/assets/style.css?v=20270102-5" />
-    <script src="/assets/app.js?v=20270102-5" defer></script>
+    <link rel="stylesheet" href="/assets/style.css?v=20270102-6" />
+    <script src="/assets/app.js?v=20270102-6" defer></script>
   </head>
   <body>
     <header>
@@ -154,6 +154,7 @@
           <p id="livenessState"></p>
           <p id="lastPulse"></p>
           <button type="button" class="btn-warning" id="manual">Mở thử trong 4 giây</button>
+          <p id="manualLivenessNote"><strong>Cảnh báo:</strong> mở thủ công của quản trị <strong>bỏ qua kiểm tra người thật (liveness)</strong>. Chỉ dùng khi đã nhìn trực tiếp người ở cửa; lượt mở này không tính vào nghiệm thu chống ảnh giả.</p>
         </section>
         <section id="history" class="panel" hidden>
           <h1 id="historyTitle">Lịch sử truy cập</h1>

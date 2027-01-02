@@ -74,3 +74,10 @@ def test_web_runtime_login_simple_demo_history():
                             capture_output=True, text=True, encoding="utf-8", timeout=60)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "HARNESS PASS" in result.stdout
+
+
+def test_manual_unlock_warns_it_bypasses_liveness():
+    assert 'id="manualLivenessNote"' in INDEX
+    assert "bỏ qua kiểm tra người thật (liveness)" in INDEX
+    assert "BỎ QUA kiểm tra người thật (liveness)" in APP
+    assert "ĐANG CHẶN ảnh giả" in APP

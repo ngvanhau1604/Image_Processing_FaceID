@@ -296,7 +296,7 @@ function render() {
   el("startSession").disabled = Boolean(device.person) || Boolean(browserSession) || !el("subject").value || device.pause?.mode === "recognition";
   el("cancelSession").disabled = !device.person && !browserSession;
   el("recoverCalibration").hidden = device.simulated || device.calibration_state !== "stale";
-  if (!isArmed("manual-unlock")) el("manual").textContent = "Mở thử 4 giây"; el("manual").disabled = !device.online || Boolean(device.pause || device.person || device.guard || device.manual_pending || device.camera_only); el("manual").title = el("manual").disabled ? "Chưa mở thử được: kiểm tra camera, phiên thu, chu kỳ nghỉ hoặc chế độ relay." : "Mở khóa 4 giây, sau đó nghỉ ít nhất 6 giây.";
+  if (!isArmed("manual-unlock")) el("manual").textContent = "Mở thử 4 giây"; el("manual").disabled = !device.online || Boolean(device.pause || device.person || device.guard || device.manual_pending || device.camera_only); el("manual").title = el("manual").disabled ? "Chưa mở thử được: kiểm tra camera, phiên thu, chu kỳ nghỉ hoặc chế độ relay." : "Mở khóa 4 giây, sau đó nghỉ ít nhất 6 giây. Mở thủ công bỏ qua kiểm tra người thật (liveness).";
   el("samples").hidden = !device.person;
   el("samples").max = device.target || 5;
   el("samples").value = device.collected;
@@ -962,7 +962,7 @@ el("recoverCalibration").onclick = action(armable("recover-calibration", "Bấm 
   await refresh();
 }));
 el("manual").onclick = action(armable("manual-unlock", "Bấm lại để mở thử 4 giây",
-  "Mở thử sẽ cấp lệnh mở 4 giây. Chỉ tiếp tục khi đã kiểm tra tải trên bàn. Bấm lại nút để xác nhận.", async () => {
+  "Mở thử sẽ cấp lệnh mở 4 giây và BỎ QUA kiểm tra người thật (liveness). Chỉ tiếp tục khi đã nhìn trực tiếp người ở cửa và kiểm tra tải. Bấm lại nút để xác nhận.", async () => {
   const d = devices.find(item => item.id === el("device").value);
   if (!d) return;
   await api("access/manual-unlock", "POST", { device: el("device").value });

@@ -145,29 +145,19 @@ Lần đo trước ở a7d3487 cũng cho p95 trống giảm từ 180,11 xuống 
 
 ## Liveness detection (chống ảnh in/video mặt)
 
-Mặc định **quan sát** (`observe`): mỗi khung nhận diện được đều được chấm điểm MiniFASNet, ghi vào log, lịch sử web và cột `liveness_status/liveness_score/liveness_mode` của sự kiện, nhưng **không chặn mở khóa**. Người thật không phải làm thêm thao tác nào. Chỉ bật chặn sau khi đã đo đủ trên chính bộ này.
+Mặc định **chặn ảnh giả** (`enforce`) từ 02/01/2027, sau khi đo thật tại quán: người thật liveness khoảng 0,97–1,00, ảnh chụp của người được phép cấp mở ở chế độ quan sát với liveness gần 0. Mỗi khung nhận diện được đều được chấm điểm MiniFASNet, ghi vào log, lịch sử web và cột `liveness_status/liveness_score/liveness_mode` của sự kiện. Cả hai khung xác nhận đều phải `live`; khung `spoof/uncertain/unavailable/not_checked`, khung nhiều mặt và lỗi AI trong lúc đếm ngược đều hủy lượt mở lại — chỉ mất dấu mặt (`no_face`) mới giữ đếm ngược. Mô hình lỗi/thiếu file thì **không mở (fail-closed)**, trạng thái hiện rõ trên web; quản trị vẫn mở tay được nhưng mở tay **bỏ qua liveness** và không tính vào nghiệm thu chống ảnh. `observe`/`off` chỉ khi quản trị chọn tường minh bằng `-LivenessMode observe|off`; giá trị lạ tự về `enforce`. Thu mẫu chưa chấm liveness (giới hạn đã biết, đợt sau).
 
 Cập nhật một lần (tải thêm hai mô hình MiniFASNet đã ghim checksum và cài `onnxruntime`):
 
 ~~~powershell
 git pull --ff-only origin main
-. .\\scripts\\door_runtime.ps1
+. .\scripts\door_runtime.ps1
 & (Resolve-DoorPython) -m pip install -r requirements-smartdoor.txt
 & (Resolve-DoorPython) -m smartdoor.models
-.\\scripts\\door.ps1 -Mode RelayBench -Trace
+.\scripts\door.ps1 -Mode RelayBench -Trace
 ~~~
 
-Đọc điểm khi test: dòng `liveness device=door-kit mode=observe status=... score=...` trong `lan.log` (xem bằng `-Mode Logs`), khung trạng thái ảnh trên web (`Liveness: live 0.987`), và cột lý do trong Lịch sử truy cập. `status` gồm `live` (điểm thấp nhất của hai mô hình ≥ ngưỡng, mặc định 0,90), `spoof` (cả hai mô hình ≤ 0,05), `uncertain` (ở giữa), `unavailable` (thiếu/lỗi mô hình — luôn hiện rõ, không âm thầm coi như đã kiểm tra).
-
-Kế hoạch đo trước khi chặn: (1) người thật chính diện khoảng 50 cm nhiều lượt qua vài chu kỳ mở lại; (2) ảnh in mặt người được phép đưa trước camera; (3) video mặt trên điện thoại; (4) người lạ. Ghi khoảng điểm của từng nhóm. Chỉ chuyển sang chặn khi người thật qua ổn định trên ngưỡng và ảnh giả nằm dưới ngưỡng rõ rệt; nếu hai nhóm chồng lấn, giữ quan sát và báo lại số đo thay vì hạ ngưỡng mù.
-
-Bật chặn (chỉ sau khi đo đạt):
-
-~~~powershell
-.\\scripts\\door.ps1 -Mode RelayBench -Trace -LivenessMode enforce
-~~~
-
-Ở chế độ chặn, khung `spoof/uncertain` bị từ chối bằng lý do `liveness_retry` và còi nhắc chỉnh tư thế; khung tiếp theo luôn được chấm lại nên một lần điểm thấp không khóa cứng người thật ngoài cửa. Lượt chờ đã xác thực không bị xét lại khi mất dấu. Nếu mô hình không khả dụng ở chế độ chặn, hệ thống **mở theo nhận diện như cũ (fail-open)** kèm cảnh báo log và trạng thái trên web, vì đây là mô hình trình diễn ưu tiên thân thiện: thiếu mô hình không được khóa chủ nhà ngoài cửa; đổi lại, khi đó ảnh giả không bị chặn và trạng thái `unavailable` phải được xử lý ngay. Đổi ngưỡng bằng biến môi trường `SMARTDOOR_LIVENESS_THRESHOLD` (0,5–1) trước khi chạy, tắt hẳn bằng `-LivenessMode off`.
+Đọc điểm khi test: dòng `liveness device=door-kit mode=enforce status=... score=...` trong `lan.log` (xem bằng `-Mode Logs`), khung trạng thái trên web (`Liveness: ĐANG CHẶN ảnh giả`), và cột lý do trong Lịch sử truy cập. `status` gồm `live` (điểm thấp nhất của hai mô hình ≥ ngưỡng, mặc định 0,90), `spoof` (cả hai mô hình ≤ 0,05), `uncertain` (ở giữa), `unavailable` (thiếu/lỗi mô hình — không mở). Khung bị chặn ghi lý do `liveness_retry` và còi nhắc chỉnh tư thế; khung tiếp theo luôn được chấm lại nên một lần điểm thấp không khóa cứng người thật ngoài cửa. Đổi ngưỡng bằng biến môi trường `SMARTDOOR_LIVENESS_THRESHOLD` (0,5–1) trước khi chạy.
 
 ## Thu mẫu nhiều phiên có hướng dẫn
 
