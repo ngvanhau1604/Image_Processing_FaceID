@@ -4,8 +4,8 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Smart Door IoT · Quản lý khóa cửa</title>
-    <link rel="stylesheet" href="/assets/style.css?v=20270102-3" />
-    <script src="/assets/app.js?v=20270102-3" defer></script>
+    <link rel="stylesheet" href="/assets/style.css?v=20270102-4" />
+    <script src="/assets/app.js?v=20270102-4" defer></script>
   </head>
   <body>
     <header>
@@ -118,7 +118,7 @@
           </div>
           <h1>Thêm khuôn mặt</h1><p id="faceSteps">Bước 2 trong 3: chọn người, bấm Bắt đầu thu, làm theo hướng dẫn. Xong dùng được ngay.</p>
           <p id="enrollHelp">
-            Chọn người, bấm <strong>Bắt đầu thu</strong>, làm theo hướng dẫn góc trên màn hình khoảng 10 giây. Thu bằng camera ESP32 xong dùng được ngay. Thu bằng camera laptop/điện thoại xong, hệ thống tự kiểm tra bằng chính camera đó (người cũ so mẫu cũ và lịch sử mở cửa, người mới kiểm tra chất lượng); đạt thì tự áp dụng và cấp quyền vào ngay, không cần ra cửa xác nhận. Lần tới ra cửa mở theo luồng thường; mở không được sẽ báo thu lại, lần thứ 3 vẫn không được thì bắt buộc thu bằng ESP32. Hiệu chỉnh tự động, không cần terminal. Thu thêm phiên có kính/không kính khi cần; hệ thống dùng tối đa 3 phiên gần nhất (trọng số 1,00 / 0,98 / 0,96).
+            Chọn người và trạng thái kính, bấm <strong>Bắt đầu thu</strong>. Thu bằng laptop/điện thoại là luồng chính: mặt ở giữa khung, sáng chiếu vào mặt, cách khoảng 45–50 cm, nhìn thẳng là chính và quay nhẹ hai bên; hệ thống thu dư ứng viên rồi chọn bộ mẫu tốt nhất, tự kiểm tra bằng chính camera đó, đạt thì áp dụng và cấp quyền vào ngay, không cần ra cửa xác nhận. ESP32 chỉ là dự phòng khi thu web nhiều lần mở không được. Thu riêng phiên có kính và không kính; mọi phiên đang dùng có trọng số 1,00.
           </p>
           <form id="enrollForm">
             <label>Người tham gia<select id="subject" required></select></label><label>Nguồn camera<select id="enrollSource"><option value="door">Camera ESP32 ở cửa</option><option value="browser">Camera laptop/điện thoại (chỉ thu mẫu)</option></select></label><label>Điều kiện<select id="enrollLabel">

@@ -36,7 +36,9 @@ class Vision:
 
 def jpeg(i=0):
     b = io.BytesIO()
-    Image.new("RGB", (320, 240), (80 + 20 * i, 120, 120)).save(b, "JPEG")
+    im = Image.new("RGB", (320, 240), (120, 120, 120))
+    im.putpixel((i % 320, (i // 320) % 240), (255, 0, 0))
+    im.save(b, "JPEG")
     return b.getvalue()
 
 
@@ -79,7 +81,7 @@ def collect(app, c, person):
             "person": person,
             "device": "door-kit",
             "samples": 5,
-            "label": "thuong",
+            "label": "khong-kinh",
             "mode": "guided",
         },
         headers={"Origin": "https://testserver"},
@@ -87,7 +89,7 @@ def collect(app, c, person):
     assert r.status_code == 201, r.text
     s = r.json()
     pending, last = None, None
-    for i in range(5):
+    for i in range(30):
         with app.state.store.transaction() as db:
             db.execute("UPDATE browser_enrollments SET last_frame_at=0")
         r = c.post(
@@ -104,7 +106,9 @@ def collect(app, c, person):
         assert r.status_code == 200, r.text
         last = r.json()
         pending = last["pending_id"] or pending
-    assert pending
+        if pending:
+            break
+    assert pending, last
     return pending, last
 
 
@@ -155,7 +159,7 @@ def make_pending(app, person, base=0, conclusion="self_check_failed"):
         pending = db.execute(
             "INSERT INTO pending_enrollments(person,device,label,mode,bins,sample_count,state,created_at,expires,gallery_revision,test_stats) "
             "VALUES(?,'door-kit','thuong','guided',?,5,'pending',?,?,?,?)",
-            (person, json.dumps(["frontal", "turn_left", "turn_right", "tilt_left", "tilt_right"]),
+            (person, json.dumps(["frontal", "turn_left", "turn_right"]),
              now_ms(), now_ms() + 3_600_000, revision(db),
              json.dumps({"conclusion": conclusion})),
         ).lastrowid
@@ -165,7 +169,7 @@ def make_pending(app, person, base=0, conclusion="self_check_failed"):
             db.execute(
                 "INSERT INTO pending_templates(pending,vector,bin,quality) VALUES(?,?,?,1)",
                 (pending, v.tobytes(),
-                 ["frontal", "turn_left", "turn_right", "tilt_left", "tilt_right"][i]),
+                 ["frontal", "frontal", "frontal", "turn_left", "turn_right"][i]),
             )
     return pending
 

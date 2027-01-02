@@ -40,7 +40,7 @@ def test_weak_session_marked_and_diagnostics_preserved(tmp_path):
         rows = c.get(f"/api/v1/people/{person}/enrollment-sessions").json()
         assert rows[0]["health"] == "weak"
         assert rows[0]["consistency"]["median"] is not None
-        assert rows[0]["bin_counts"]["frontal"] == 1
+        assert rows[0]["bin_counts"]["frontal"] == 3
 
 
 def test_door_confirmed_session_marked(tmp_path):
@@ -88,3 +88,37 @@ def test_archive_excess_prefers_weak_session(tmp_path):
             }
         assert archived == [ids[1]]
         assert ids[0] in active and ids[1] not in active
+
+
+def test_browser_label_must_be_glasses_state(tmp_path):
+    for app, c in setup(tmp_path):
+        person = make_person(c)
+        r = c.post(
+            "/api/v1/browser-enrollments",
+            json={"person": person, "device": "door-kit", "label": "thuong"},
+            headers={"Origin": "https://testserver"},
+        )
+        assert r.status_code == 422
+        assert "Có kính hoặc Không kính" in r.text
+
+
+def test_frontal_majority_selection_and_shadow_warning(tmp_path):
+    for app, c in setup(tmp_path):
+        person = make_person(c)
+        pending, last = collect(app, c, person)
+        assert last["final_target"] == 5
+        assert last["target"] == 10  # surplus candidates
+        with app.state.store.transaction(False) as db:
+            row = db.execute(
+                "SELECT test_stats FROM pending_enrollments WHERE id=?", (pending,)
+            ).fetchone()
+            stats = json.loads(row["test_stats"])
+            assert stats["selection"]["candidates"] == 10
+            assert stats["selection"]["selected"] == 5
+            assert stats["selection"]["bin_counts"] == {
+                "frontal": 3, "turn_left": 1, "turn_right": 1
+            }
+            assert stats["quality"]["frontal_ratio"] == 0.6
+            assert stats["shadow_self_check"]["mode"] == "shadow"
+            # Shadow criteria never block activation in Đợt 4D.
+            assert stats["conclusion"] == "passed"

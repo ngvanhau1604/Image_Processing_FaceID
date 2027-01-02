@@ -23,9 +23,7 @@ from pydantic import BaseModel, Field
 from ai_pipeline.gallery import CompiledGallery
 from .admin import change, cookie_digest, current_admin, router
 from .enrollment import (
-    BIN_TEXT,
     BINS,
-    LABELS,
     _archive_excess,
     _gallery_separation_ok,
     _preserve_calibration,
@@ -50,6 +48,32 @@ ACTIVATED_MS = 600_000  # activated status row kept briefly for the web UI
 AUTO_CYCLES = 3  # back-to-back automatic test windows after collection
 MAX_CYCLES = 6  # manual diagnostic shadow retests are bounded
 PHONE_MAX_ATTEMPTS = 3
+BROWSER_LABELS = {"kinh", "khong-kinh"}
+GUIDED_BINS = ("frontal", "turn_left", "turn_right")
+# Shadow-only stricter self-check (Đợt 4D): measured and shown, never blocks
+# activation until enough real sessions prove it does not reject good ones.
+SHADOW_CONSISTENCY_MEDIAN = 0.70
+SHADOW_CONSISTENCY_P25 = 0.60
+
+
+def final_quotas(target):
+    """Frontal-majority final set: the door mostly sees a straight face."""
+    frontal = max(3, (target * 3 + 4) // 5)  # ceil(60%)
+    rest = max(0, target - frontal)
+    return {"frontal": frontal, "turn_left": (rest + 1) // 2,
+            "turn_right": rest // 2}
+
+
+def candidate_quotas(target, mode="guided"):
+    if mode != "guided":
+        return {}
+    return {bin_: quota * 2 for bin_, quota in final_quotas(target).items()}
+
+
+def candidate_target(target, mode="guided"):
+    quotas = candidate_quotas(target, mode)
+    return sum(quotas.values()) if quotas else target * 2
+
 DOOR_FAILURE_FRAMES = 10  # valid single-face frames below threshold = one failed visit
 DOOR_FAILURE_GAP_MS = 15_000
 log = logging.getLogger(__name__)
@@ -59,7 +83,7 @@ class BrowserEnrollment(BaseModel):
     person: int
     device: str
     samples: int = Field(default=10, ge=5, le=10)
-    label: str = "thuong"
+    label: str = "khong-kinh"
     mode: str = "guided"
 
 
@@ -194,10 +218,19 @@ def _self_check(db, row):
     if len(vectors) < 5 or any(v is None for v in vectors):
         reasons.append("Mẫu chưa đủ hoặc không đọc được, hãy thu lại")
         vectors = [v for v in vectors if v is not None]
+    bin_counts_early = {}
+    for t in templates:
+        if t["bin"]:
+            bin_counts_early[t["bin"]] = bin_counts_early.get(t["bin"], 0) + 1
     if row["mode"] == "guided" and not (
-        len(bins) >= 5 and {"frontal", "turn_left", "turn_right"} <= set(bins)
+        bin_counts_early.get("frontal", 0) * 2 >= len(templates)
+        and bin_counts_early.get("turn_left", 0) >= 1
+        and bin_counts_early.get("turn_right", 0) >= 1
+        and not (set(bins) - set(GUIDED_BINS))
     ):
-        reasons.append("Chưa đủ góc mặt (cần thẳng, quay trái, quay phải và ít nhất 5 góc)")
+        reasons.append(
+            "Chưa đúng bộ góc mặt thẳng chiếm đa số "
+            "(cần ít nhất nửa số mẫu chính diện, quay nhẹ trái và phải)")
     pair = [float(vectors[i] @ vectors[j])
             for i in range(len(vectors)) for j in range(i + 1, len(vectors))]
     consistency = round(float(np.median(pair)), 4) if pair else None
@@ -316,6 +349,31 @@ def _self_check(db, row):
                     "grant_score_median": round(float(np.median(grant_scores)), 4) if grant_scores else None,
                     "last_grant_at": grants[0][1] if grants else None},
         "reasons": reasons,
+    }
+    shadow_reasons = []
+    if consistency is not None and consistency < SHADOW_CONSISTENCY_MEDIAN:
+        shadow_reasons.append(
+            f"Nhất quán trung vị {consistency} dưới mốc bóng "
+            f"{SHADOW_CONSISTENCY_MEDIAN}")
+    p25 = stats["quality"]["consistency_p25"]
+    if p25 is not None and p25 < SHADOW_CONSISTENCY_P25:
+        shadow_reasons.append(
+            f"Nhất quán mốc 25% {p25} dưới mốc bóng {SHADOW_CONSISTENCY_P25}")
+    if (stats["quality"]["frontal_ratio"] or 0) < 0.5:
+        shadow_reasons.append("Mẫu chính diện chưa chiếm đa số")
+    measured = stats["quality"]["measured_quality_median"]
+    if measured is not None and measured < 0.35:
+        shadow_reasons.append("Chất lượng sáng/nét đo được còn thấp")
+    face_ratio = stats["quality"]["face_ratio_median"]
+    if face_ratio is not None and not 0.18 <= face_ratio <= 0.52:
+        shadow_reasons.append("Kích thước mặt chưa trong khoảng chuẩn thu web")
+    stats["shadow_self_check"] = {
+        "mode": "shadow", "passed": not shadow_reasons,
+        "reasons": shadow_reasons,
+        "thresholds": {"consistency_median": SHADOW_CONSISTENCY_MEDIAN,
+                       "consistency_p25": SHADOW_CONSISTENCY_P25,
+                       "frontal_ratio": 0.5},
+        "note": "Tiêu chí chặt đang chạy bóng: chỉ cảnh báo, chưa chặn áp dụng.",
     }
     return not reasons, stats
 
@@ -785,21 +843,116 @@ def maybe_progress_auto(db, device=None, person=None):
             progress["blocked"].append((row["id"], row["person"], blocked.code))
     return progress
 
-def _progress(db, token_hash):
+def _candidate_score(row, vectors, index):
+    """Quality + consistency score for one surplus candidate (higher better)."""
+    try:
+        diag = json.loads(row["diagnostics"] or "{}")
+    except (TypeError, ValueError):
+        diag = {}
+    if not isinstance(diag, dict):
+        diag = {}
+    measured = diag.get("quality_score")
+    quality = float(measured) if isinstance(measured, (int, float)) else float(row["quality"] or 0)
+    score = quality
+    face_ratio = diag.get("face_ratio")
+    if isinstance(face_ratio, (int, float)):
+        score -= abs(float(face_ratio) - 0.32) * 0.8
+    for key in ("center_x", "center_y"):
+        value = diag.get(key)
+        if isinstance(value, (int, float)):
+            score -= abs(float(value) - 0.5) * 0.5
+    yaw = diag.get("yaw")
+    if isinstance(yaw, (int, float)):
+        target_yaw = 0.0 if row["bin"] == "frontal" else 0.28
+        score -= abs(abs(float(yaw)) - target_yaw) * 0.7
+    others = [float(vectors[index] @ vectors[j]) for j in range(len(vectors)) if j != index]
+    if others:
+        score += float(np.median(others)) * 0.8
+    return score
+
+
+def _select_candidates(rows, target, mode="guided"):
+    """Choose the final frontal-majority set from surplus candidates.
+
+    Greedy per-bin selection by measured quality and consistency, with a
+    near-duplicate penalty so the set keeps useful diversity. Candidates
+    that are not selected are discarded with the collection session; no
+    image is ever stored.
+    """
+    vectors = [unit_vector(row["vector"]) for row in rows]
+    usable = [(row, vector) for row, vector in zip(rows, vectors) if vector is not None]
+    rows = [row for row, _ in usable]
+    vectors = [vector for _, vector in usable]
+    base = [_candidate_score(row, vectors, i) for i, row in enumerate(rows)]
+    quotas = final_quotas(target) if mode == "guided" else {}
+    selected = []
+
+    def pick(indices, quota):
+        chosen = []
+        pool = list(indices)
+        while pool and len(chosen) < quota:
+            def value(i):
+                penalty = 0.0
+                for j in selected + chosen:
+                    sim = float(vectors[i] @ vectors[j])
+                    if sim > 0.97:
+                        penalty += (sim - 0.97) * 8
+                    penalty -= sim * 0.15  # mild consistency reward
+                return base[i] - penalty
+            best = max(pool, key=value)
+            chosen.append(best)
+            pool.remove(best)
+        return chosen
+
+    if quotas:
+        for bin_ in GUIDED_BINS:
+            indices = [i for i, row in enumerate(rows) if row["bin"] == bin_]
+            selected.extend(pick(indices, quotas[bin_]))
+        if len(selected) < target:  # defensive: fill from any remaining bin
+            rest = [i for i in range(len(rows)) if i not in selected]
+            selected.extend(pick(rest, target - len(selected)))
+    else:
+        selected = pick(list(range(len(rows))), target)
+    selected_rows = [rows[i] for i in selected]
+    bin_counts = {}
+    for row in selected_rows:
+        if row["bin"]:
+            bin_counts[row["bin"]] = bin_counts.get(row["bin"], 0) + 1
+    summary = {
+        "candidates": len(rows), "selected": len(selected_rows),
+        "target": target, "quotas": quotas, "bin_counts": bin_counts,
+        "candidate_score_median": round(float(np.median(base)), 4) if base else None,
+    }
+    return selected_rows, summary
+
+
+def _progress(db, token_hash, target=10, mode="guided"):
     rows = db.execute(
         "SELECT bin,COUNT(*) FROM browser_drafts WHERE session=? GROUP BY bin",
         (token_hash,),
     ).fetchall()
-    bins = sorted({r[0] for r in rows if r[0] in BINS})
-    missing = [b for b in BINS if b not in bins]
+    counts = {r[0]: r[1] for r in rows if r[0] in GUIDED_BINS}
+    quotas = candidate_quotas(target, mode)
+    bins = sorted(counts)
+    if mode != "guided":
+        total = sum(r[1] for r in rows)
+        return {"bins": bins, "counts": counts, "quotas": {},
+                "missing": [], "next": None,
+                "instruction": "Giữ mặt thẳng, sáng chiếu vào mặt, cách camera khoảng 45–50 cm",
+                "ready": total >= candidate_target(target, mode)}
+    missing = [b for b in GUIDED_BINS if counts.get(b, 0) < quotas[b]]
+    instructions = {
+        "frontal": "Nhìn thẳng vào camera, mặt ở giữa khung, cách khoảng 45–50 cm",
+        "turn_left": "Quay nhẹ sang trái, vẫn nhìn về phía camera",
+        "turn_right": "Quay nhẹ sang phải, vẫn nhìn về phía camera",
+    }
     return {
-        "bins": bins,
-        "missing": missing,
-        "next": missing[0] if missing else None,
-        "instruction": BIN_TEXT[missing[0]]
-        if missing
-        else "Đã đủ góc, giữ yên để bổ sung mẫu",
-        "ready": len(bins) >= 5 and {"frontal", "turn_left", "turn_right"} <= set(bins),
+        "bins": bins, "counts": counts, "quotas": quotas,
+        "final_quotas": final_quotas(target),
+        "missing": missing, "next": missing[0] if missing else None,
+        "instruction": instructions[missing[0]] if missing else
+        "Đã đủ ứng viên, hệ thống đang chọn bộ mẫu tốt nhất",
+        "ready": not missing,
     }
 
 
@@ -808,8 +961,9 @@ def start_browser(
     payload: BrowserEnrollment, request: Request, actor=Depends(current_admin)
 ):
     _origin(request)
-    if payload.label not in LABELS or payload.mode not in ("guided", "manual"):
-        raise HTTPException(422, "Nhãn/chế độ không hợp lệ")
+    if payload.label not in BROWSER_LABELS or payload.mode not in ("guided", "manual"):
+        raise HTTPException(
+            422, "Thu bằng điện thoại/web bắt buộc chọn Có kính hoặc Không kính")
     token = secrets.token_urlsafe(32)
     lease = secrets.token_urlsafe(24)
     now = now_ms()
@@ -877,8 +1031,10 @@ def start_browser(
         "token": token,
         "lease": lease,
         "expires": now + COLLECT_MS,
-        "target": payload.samples,
-        "bins": list(BINS),
+        "target": candidate_target(payload.samples, payload.mode),
+        "final_target": payload.samples,
+        "bins": list(GUIDED_BINS),
+        "quotas": candidate_quotas(payload.samples, payload.mode),
     }
 
 
@@ -1009,28 +1165,32 @@ async def browser_frame(token: str, request: Request, actor=Depends(current_admi
                     guided = row["mode"] == "guided"
                     b = pose_bin(getattr(obs, "pose", None)) if guided else None
                     quality = float((getattr(obs, "pose", None) or {}).get("score", 0))
-                    diagnostics = json.dumps(getattr(obs, "diagnostics", None)) if getattr(obs, "diagnostics", None) else None
-                    count = db.execute(
-                        "SELECT COUNT(*) FROM browser_drafts WHERE session=?",
-                        (row["token_hash"],),
-                    ).fetchone()[0]
-                    existing = (
-                        db.execute(
-                            "SELECT id,quality FROM browser_drafts WHERE session=? AND bin=?",
+                    diag = getattr(obs, "diagnostics", None) or {}
+                    diagnostics = json.dumps(diag) if diag else None
+                    if guided and b not in GUIDED_BINS:
+                        reason = "pose_not_frontal"
+                    elif guided and isinstance(diag.get("face_ratio"), (int, float)):
+                        if diag["face_ratio"] < 0.18:
+                            reason = "move_closer"
+                        elif diag["face_ratio"] > 0.52:
+                            reason = "move_farther"
+                        elif max(abs(diag.get("center_x", 0.5) - 0.5),
+                                 abs(diag.get("center_y", 0.5) - 0.5)) > 0.24:
+                            reason = "center_face"
+                    if not reason and guided:
+                        pose = getattr(obs, "pose", None) or {}
+                        if abs(float(pose.get("yaw") or 0)) > 0.45:
+                            reason = "turn_less"
+                        elif abs(float(pose.get("roll") or 0)) > 18:
+                            reason = "straighten_head"
+                    if not reason and guided:
+                        quota = candidate_quotas(row["target"], row["mode"])[b]
+                        have = db.execute(
+                            "SELECT COUNT(*) FROM browser_drafts WHERE session=? AND bin=?",
                             (row["token_hash"], b),
-                        ).fetchone()
-                        if guided and b
-                        else None
-                    )
-                    if existing and count >= row["target"]:
-                        if quality <= existing["quality"]:
-                            reason = "duplicate_sample"
-                        else:
-                            db.execute(
-                                "DELETE FROM browser_drafts WHERE id=?",
-                                (existing["id"],),
-                            )
-                            count -= 1
+                        ).fetchone()[0]
+                        if have >= quota:
+                            reason = "bin_full"
                     if not reason:
                         ins = db.execute(
                             "INSERT OR IGNORE INTO browser_drafts(session,fingerprint,vector,bin,quality,diagnostics) VALUES(?,?,?,?,?,?)",
@@ -1050,26 +1210,36 @@ async def browser_frame(token: str, request: Request, actor=Depends(current_admi
                 "SELECT COUNT(*) FROM browser_drafts WHERE session=?",
                 (row["token_hash"],),
             ).fetchone()[0]
-            prog = _progress(db, row["token_hash"])
+            prog = _progress(db, row["token_hash"], row["target"], row["mode"])
             pending_id = None
-            if count >= row["target"] and (row["mode"] != "guided" or prog["ready"]):
+            if count >= candidate_target(row["target"], row["mode"]) and prog["ready"]:
+                drafts = db.execute(
+                    "SELECT * FROM browser_drafts WHERE session=? ORDER BY id",
+                    (row["token_hash"],),
+                ).fetchall()
+                selected, selection = _select_candidates(
+                    drafts, row["target"], row["mode"])
+                selected_bins = sorted({r["bin"] for r in selected if r["bin"]})
                 pending_id = db.execute(
-                    "INSERT INTO pending_enrollments(person,device,label,mode,bins,sample_count,state,created_at,expires) VALUES(?,?,?,?,?,?,'pending',?,?)",
+                    "INSERT INTO pending_enrollments(person,device,label,mode,bins,sample_count,state,created_at,expires,test_stats) VALUES(?,?,?,?,?,?,'pending',?,?,?)",
                     (
                         row["person"],
                         row["device"],
                         row["label"],
                         row["mode"],
-                        json.dumps(prog["bins"]),
-                        count,
+                        json.dumps(selected_bins),
+                        len(selected),
                         now_ms(),
                         now_ms() + PENDING_MS,
+                        json.dumps({"selection": selection}),
                     ),
                 ).lastrowid
-                db.execute(
-                    "INSERT INTO pending_templates(pending,vector,bin,quality,diagnostics) SELECT ?,vector,bin,quality,diagnostics FROM browser_drafts WHERE session=?",
-                    (pending_id, row["token_hash"]),
-                )
+                for draft in selected:
+                    db.execute(
+                        "INSERT INTO pending_templates(pending,vector,bin,quality,diagnostics) VALUES(?,?,?,?,?)",
+                        (pending_id, draft["vector"], draft["bin"],
+                         draft["quality"], draft["diagnostics"]),
+                    )
                 db.execute(
                     "DELETE FROM browser_enrollments WHERE token_hash=?",
                     (row["token_hash"],),
@@ -1078,7 +1248,7 @@ async def browser_frame(token: str, request: Request, actor=Depends(current_admi
                     db,
                     actor,
                     "browser_enrollment_pending",
-                    f"{row['person']}/pending:{pending_id}",
+                    f"{row['person']}/pending:{pending_id}/candidates:{selection['candidates']}/selected:{selection['selected']}",
                 )
                 reason = "pending_created"
                 # Automatic flow: check on this same camera right away;
@@ -1122,7 +1292,8 @@ async def browser_frame(token: str, request: Request, actor=Depends(current_admi
             result = {
                 "reason": reason,
                 "collected": count,
-                "target": row["target"],
+                "target": candidate_target(row["target"], row["mode"]),
+                "final_target": row["target"],
                 "progress": prog,
                 "pending_id": pending_id,
                 "auto_state": auto_state,

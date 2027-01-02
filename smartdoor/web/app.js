@@ -56,6 +56,13 @@ const reasons = {
   auto_activated: "Mẫu web đạt và đã tự kích hoạt",
   auto_activated_hold: "Mẫu web đã kích hoạt · chưa có quyền vào nên chưa mở",
   approved_blocked: "Mẫu web đạt · đang tự áp dụng",
+  pose_not_frontal: "Giữ mặt thẳng hoặc quay nhẹ hai bên, không nghiêng/cúi nhiều",
+  move_closer: "Tiến gần hơn, mặt cách camera khoảng 45–50 cm",
+  move_farther: "Lùi ra một chút, mặt cách camera khoảng 45–50 cm",
+  center_face: "Đưa mặt vào giữa khung",
+  turn_less: "Quay ít lại, chỉ quay nhẹ",
+  straighten_head: "Giữ đầu thẳng, không nghiêng nhiều",
+  bin_full: "Góc này đã đủ ứng viên, làm theo hướng dẫn góc tiếp theo",
 };
 const execution = {
   pending: "Đã cấp lệnh, chưa có xác nhận",
@@ -896,9 +903,9 @@ el("enrollForm").onsubmit = action(async () => {
       throw new Error("Không mở được camera laptop/điện thoại: " + e.message + ". Phiên thu đã hủy, bấm Bắt đầu thu để thử lại.");
     }
     const video=el("browserCamera");video.srcObject=browserStream;video.hidden=false;await video.play();browserSeq=0;
-    msg("Camera web chỉ thu mẫu. Làm theo hướng dẫn góc; xác thực mở cửa vẫn bằng ESP32.");
+    msg("Thu bằng laptop/điện thoại là luồng chính. Giữ mặt giữa khung, sáng chiếu vào mặt, cách khoảng 45–50 cm; hệ thống thu dư ứng viên rồi chọn bộ mẫu mặt thẳng chiếm đa số.");
     video.scrollIntoView({behavior:"smooth",block:"center"});
-    browserTimer=setInterval(async()=>{if(!browserSession||browserBusy||video.readyState<2)return;browserBusy=true;try{const scale=Math.min(1,960/Math.max(video.videoWidth,video.videoHeight));const canvas=el("browserCanvas");canvas.width=Math.round(video.videoWidth*scale);canvas.height=Math.round(video.videoHeight*scale);canvas.getContext("2d").drawImage(video,0,0,canvas.width,canvas.height);const blob=await new Promise(r=>canvas.toBlob(r,"image/jpeg",0.85));if(!blob||!browserSession)return;const res=await fetch("/api/v1/browser-enrollments/"+browserSession.token+"/frame",{method:"POST",headers:{"Content-Type":"image/jpeg","X-Lease":browserSession.lease,"X-Frame-Seq":String(++browserSeq),"X-Idempotency-Key":crypto.randomUUID()},body:blob});const data=await res.json();if(!res.ok)throw new Error(data.detail||"Thu mẫu web lỗi");el("progress").textContent="Đã thu "+data.collected+"/"+data.target+" mẫu · "+data.progress.instruction;const cl=el("binChecklist");cl.replaceChildren();for(const b of ["frontal","turn_left","turn_right","tilt_left","tilt_right","up","down"]){const li=document.createElement("li");li.textContent=(data.progress.bins.includes(b)?"✓ ":"○ ")+binNames[b];cl.append(li);}if(data.pending_id){await stopBrowserCamera(false);msg(data.instruction||"Đã thu xong. Hệ thống tự kiểm tra bằng camera này; đạt sẽ tự áp dụng và cấp quyền vào ngay.");await loadSessions();await refresh();}}catch(e){el("feedback").textContent=e.message;}finally{browserBusy=false;}},1000);
+    browserTimer=setInterval(async()=>{if(!browserSession||browserBusy||video.readyState<2)return;browserBusy=true;try{const scale=Math.min(1,960/Math.max(video.videoWidth,video.videoHeight));const canvas=el("browserCanvas");canvas.width=Math.round(video.videoWidth*scale);canvas.height=Math.round(video.videoHeight*scale);canvas.getContext("2d").drawImage(video,0,0,canvas.width,canvas.height);const blob=await new Promise(r=>canvas.toBlob(r,"image/jpeg",0.85));if(!blob||!browserSession)return;const res=await fetch("/api/v1/browser-enrollments/"+browserSession.token+"/frame",{method:"POST",headers:{"Content-Type":"image/jpeg","X-Lease":browserSession.lease,"X-Frame-Seq":String(++browserSeq),"X-Idempotency-Key":crypto.randomUUID()},body:blob});const data=await res.json();if(!res.ok)throw new Error(data.detail||"Thu mẫu web lỗi");el("progress").textContent="Đã thu "+data.collected+"/"+data.target+" ứng viên để chọn "+data.final_target+" mẫu · "+(reasons[data.reason]&&data.reason!=="sample_collected"?reasons[data.reason]+" · ":"")+data.progress.instruction;const cl=el("binChecklist");cl.replaceChildren();for(const b of ["frontal","turn_left","turn_right"]){const li=document.createElement("li");const have=data.progress.counts?.[b]||0,quota=data.progress.quotas?.[b]||0;li.textContent=(have>=quota&&quota?"✓ ":"○ ")+binNames[b]+" "+have+"/"+quota;cl.append(li);}if(data.pending_id){await stopBrowserCamera(false);msg(data.instruction||"Đã thu xong. Hệ thống tự kiểm tra bằng camera này; đạt sẽ tự áp dụng và cấp quyền vào ngay.");await loadSessions();await refresh();}}catch(e){el("feedback").textContent=e.message;}finally{browserBusy=false;}},1000);
     return;
   }
   await api("enrollments", "POST", {device: el("device").value,person: Number(el("subject").value),samples: Number(el("count").value),label: el("enrollLabel").value,mode: el("enrollMode").value});
@@ -932,7 +939,7 @@ for(const a of ambiguous){const warn=document.createElement("p");warn.textConten
 for(const r of rows){const st=r.test_stats||{};let title="",detail="";
 if(r.state==="testing"){poll=true;title="Đang chẩn đoán tại cửa (tùy chọn)";detail=" · Đứng giữa khung 45–50 cm trước ESP32, mặt thẳng.";}
 else if(r.state==="approved"){poll=true;title="Đã đạt kiểm tra · đang tự áp dụng";detail=" · "+(st.block_message||"Hệ thống sẽ tự áp dụng và cấp quyền vào ngay, không cần bấm thêm, không cần ra cửa.");}
-else if(r.state==="activated"){title="Đã áp dụng và cấp quyền vào";detail=" · Không cần ra cửa xác nhận; lần tới ra cửa hệ thống mở theo luồng thường"+(r.pause==="unlock"?" (đang tạm tắt mở cửa nên chưa mở).":".")+(st.old_samples?.supplementary_warning?" ⚠ "+st.old_samples.supplementary_warning:"");}
+else if(r.state==="activated"){title="Đã áp dụng và cấp quyền vào";detail=" · Không cần ra cửa xác nhận; lần tới ra cửa hệ thống mở theo luồng thường"+(r.pause==="unlock"?" (đang tạm tắt mở cửa nên chưa mở).":".")+(st.old_samples?.supplementary_warning?" ⚠ "+st.old_samples.supplementary_warning:"")+(st.shadow_self_check&&!st.shadow_self_check.passed?" ⚠ Tiêu chí chặt đang chạy bóng chưa đạt: "+st.shadow_self_check.reasons.join("; ")+". Mẫu vẫn được áp dụng theo tiêu chí hiện tại; nếu ra cửa mở khó, thu lại đúng khoảng cách/sáng hoặc dùng ESP32 dự phòng.":"");}
 else if(st.conclusion==="self_check_failed"){title="Chưa đạt kiểm tra bằng camera thu mẫu";detail=" · "+((st.reasons||[]).join("; ")||"Hãy thu lại")+". Mẫu chưa được áp dụng; xóa mẫu chờ rồi thu lại.";}
 else if(st.conclusion==="failed"){title="Chưa đạt chẩn đoán tại cửa";detail=" · Mẫu chưa được áp dụng. Xóa mẫu chờ rồi thu lại.";}
 else if(st.conclusion==="blocked"||st.conclusion==="must_use_esp32"){title="Chưa áp dụng được";detail=" · "+(st.block_message||"Hãy xóa mẫu chờ và thu lại.");}
