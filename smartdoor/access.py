@@ -119,11 +119,24 @@ def apply_gate(result, gate):
     )
 
 
-def keep_visit(state, db, device, ticket, result, continuous, session, disabled, version):
+def keep_visit(state, db, device, ticket, result, continuous, session, disabled, version, liveness_mode="enforce", obs=None):
     """One successful verification buys one turn. Never store an executable command."""
     name = ticket.device
     prior = state.visits.pop(name, None)
-    if disabled or pause_info(device) or session or not continuous or (result.status == "ERROR" and result.reason != "ai_unavailable"):
+    if disabled or pause_info(device) or session or not continuous:
+        return result
+    if result.status == "ERROR" and not (result.reason == "ai_unavailable" and liveness_mode != "enforce"):
+        # In enforce mode an AI failure cancels the retained turn instead
+        # of granting on a frame nobody could check. Observe keeps the
+        # historical visual-loss behaviour.
+        return result
+    if liveness_mode == "enforce" and (
+        result.liveness_status in ("spoof", "uncertain", "unavailable", "not_checked")
+        or (obs is not None and getattr(obs, "reason", None) == "multiple_faces")
+    ):
+        # A photo/video, an unchecked frame or a second face appearing
+        # during the countdown cancels the reopen; only no_face (visual
+        # loss) keeps the approved countdown behaviour.
         return result
     now = now_ms()
     if not prior and not result.waiting:
@@ -437,15 +450,14 @@ def evaluate(db, device, ticket, obs, body, session, faces, scores, started_at, 
         # Multi-face frames do not run liveness in Vision.observe. Enforce
         # must not become weaker merely because a second face is present.
         return Decision("DENIED", "liveness_retry", min(allowed), **scores)
-    if allowed and live is not None:
-        # Enforce is opt-in after field measurement. A single low reading only
-        # asks for the next frame (retry cue); it never locks a real person
-        # out, because every following frame is re-evaluated. Unavailable
-        # fails open for this friendliness-first door, loudly logged/shown.
-        if liveness_mode == "enforce" and live.status in ("spoof", "uncertain"):
-            return Decision("DENIED", "liveness_retry", min(allowed), **scores)
-        if liveness_mode == "enforce" and live.status == "unavailable":
-            log.warning("liveness unavailable in enforce mode, failing open: %s", live.reason)
+    if allowed and live is not None and liveness_mode == "enforce" and live.status != "live":
+        # Fail closed: spoof/uncertain ask for the next frame, and an
+        # unavailable/not_checked model never unlocks either. Every
+        # following frame is re-evaluated, so a real person is not locked
+        # out by one low reading; an admin can still open manually.
+        if live.status in ("unavailable", "not_checked"):
+            log.warning("liveness %s in enforce mode, failing closed: %s", live.status, live.reason)
+        return Decision("DENIED", "liveness_retry", min(allowed), **scores)
     if not allowed:
         if len(faces) == 1:
             return Decision("DENIED", faces[0].reason, faces[0].person, **scores)
@@ -459,7 +471,7 @@ def evaluate(db, device, ticket, obs, body, session, faces, scores, started_at, 
     confirmed = set()
     if (continuous and previous and previous["boot"] == ticket.boot and previous["time"] >= started_at
             and previous["reason"] in ("confirm_face", "pulse_active", "cooldown", "liveness_retry")
-            and (liveness_mode != "enforce" or previous["liveness_status"] in ("live", "unavailable"))
+            and (liveness_mode != "enforce" or previous["liveness_status"] == "live")
             and previous["frame_digest"] and previous["sent_at"] is not None
             and 0 <= ticket.sent - previous["sent_at"] <= CONFIRM_WINDOW_MS
             and 0 <= now - previous["time"] <= CONFIRM_WINDOW_MS):
@@ -584,7 +596,8 @@ def verify_frame(request, body, state):
                           and request.headers.get("X-Door-Previous", prior[1]) == prior[1])
         result = evaluate(db, device, ticket, obs, body, session, faces, scores, state.started_at, digest, continuous,
                           getattr(getattr(state, "liveness", None), "mode", "enforce"))
-        result = keep_visit(state, db, device, ticket, result, continuous, session, disabled, version)
+        result = keep_visit(state, db, device, ticket, result, continuous, session, disabled, version,
+                            getattr(getattr(state, "liveness", None), "mode", "enforce"), obs)
         if gate and gate.get("activated"):
             state.gallery.clear()
             state.continuity.pop(ticket.device, None)

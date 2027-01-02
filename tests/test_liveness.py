@@ -6,9 +6,10 @@ import pytest
 from fastapi.testclient import TestClient
 
 from smartdoor.liveness import Liveness, LivenessResult, minifasnet_tensor, mode_from_env
-from smartdoor.protocol import VERIFY, Pending, Ticket
+from smartdoor.protocol import ACK, VERIFY, Pending, Ticket
 from smartdoor.server import create_app
 from smartdoor.setup import provision
+from smartdoor.storage import now_ms
 from smartdoor.vision import Observation, Probe
 
 
@@ -74,8 +75,8 @@ class FixtureVision:
     """Body prefix selects the liveness verdict: live/spoof/uncertain/unavailable."""
 
     def observe(self, body, *, enrolling=False):
-        if body == b"no_face":
-            return Observation("no_face")
+        if body in (b"no_face", b"ai_unavailable"):
+            return Observation(body.decode())
         vector = np.zeros(128, dtype="<f4")
         vector[0] = 1
         if enrolling:
@@ -105,10 +106,23 @@ def lab(tmp_path):
 
         def scan(body):
             ticket = Ticket.new("webcam-demo", boot)
+            scan.ticket = ticket
             response = client.post(VERIFY, content=body,
                                    headers=ticket.headers(keys["webcam-demo"], VERIFY, body))
             assert response.status_code == 200, response.text
             return Pending(ticket).consume(keys["webcam-demo"], response.text)
+
+        def stop(ago=6100, ticket=None):
+            ticket = ticket or scan.ticket
+            ack = Ticket.new("webcam-demo", boot)
+            body = f"{ticket.request}\nstopped\n4000".encode()
+            assert client.post(ACK, content=body,
+                               headers=ack.headers(keys["webcam-demo"], ACK, body)).is_success
+            with app.state.store.transaction() as db:
+                db.execute("UPDATE events SET time=?,stopped_at=? WHERE request=?",
+                           (now_ms() - 4000 - ago, now_ms() - ago, ticket.request))
+
+        scan.stop = stop
 
         person = client.post("/api/v1/people",
                              json={"code": "A", "name": "An", "consent": True}).json()["id"]
@@ -145,14 +159,18 @@ def test_enforce_blocks_spoof_but_retries_next_frame(lab):
     assert scan(b"live-2")[0] == "GRANTED"
 
 
-def test_enforce_unavailable_fails_open_and_is_recorded(lab):
+def test_enforce_unavailable_fails_closed_and_is_recorded(lab):
     app, scan = lab
     app.state.liveness.mode = "enforce"
-    assert scan(b"unavailable-1")[1].startswith("confirm_face")
-    assert scan(b"unavailable-2")[0] == "GRANTED"
+    assert scan(b"unavailable-1")[1].startswith("liveness_retry")
+    assert scan(b"unavailable-2")[1].startswith("liveness_retry")
+    assert scan(b"not_checked-1")[1].startswith("liveness_retry")
     with app.state.store.transaction(False) as db:
-        row = db.execute("SELECT liveness_status FROM events ORDER BY id DESC LIMIT 1").fetchone()
-    assert row[0] == "unavailable"
+        row = db.execute("SELECT liveness_status,decision FROM events ORDER BY id DESC LIMIT 1").fetchone()
+    assert row[0] == "not_checked" and row[1] == "DENIED"
+    # Recovery needs two live frames; unavailable frames are not evidence.
+    assert scan(b"live-1")[1].startswith("confirm_face")
+    assert scan(b"live-2")[0] == "GRANTED"
 
 
 def test_enforce_multiple_faces_without_liveness_does_not_bypass(lab):
@@ -160,3 +178,30 @@ def test_enforce_multiple_faces_without_liveness_does_not_bypass(lab):
     app.state.liveness.mode = "enforce"
     assert scan(b"multiple-1")[1].startswith("liveness_retry")
     assert scan(b"multiple-2")[1].startswith("liveness_retry")
+
+
+def _grant_live(lab):
+    app, scan = lab
+    app.state.liveness.mode = "enforce"
+    assert scan(b"live-1")[1].startswith("confirm_face")
+    assert scan(b"live-2")[0] == "GRANTED"
+    grant = scan.ticket
+    scan.stop(ago=5000, ticket=grant)  # stopped, still resting
+    scan(b"live-3")
+    assert scan(b"live-4")[1].startswith("cooldown")  # retained turn stored
+    scan.stop(ago=6100, ticket=grant)  # rest elapsed: may reopen
+    return scan
+
+
+def test_enforce_no_face_keeps_countdown_reopen(lab):
+    scan = _grant_live(lab)
+    assert scan(b"no_face")[:2] == ("GRANTED", "authorized_wait")
+
+
+@pytest.mark.parametrize("body", [b"spoof-9", b"uncertain-9", b"unavailable-9",
+                                  b"multiple-9", b"ai_unavailable"])
+def test_enforce_bad_frame_cancels_retained_turn(lab, body):
+    scan = _grant_live(lab)
+    assert scan(body)[0] != "GRANTED"
+    # The retained turn is gone: visual loss no longer reopens.
+    assert scan(b"no_face")[0] == "DENIED"
