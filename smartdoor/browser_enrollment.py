@@ -16,6 +16,7 @@ import json
 import logging
 import secrets
 from io import BytesIO
+import cv2
 import numpy as np
 from fastapi import Depends, HTTPException, Request
 from PIL import Image
@@ -32,7 +33,7 @@ from .enrollment import (
     unit_vector,
 )
 from .storage import audit, now_ms
-from .vision import PROFILE, calibration_state, revision, session_weights
+from .vision import PROFILE, Vision, calibration_state, revision, session_weights
 
 COLLECT_MS = 180_000
 TEST_MS = 120_000
@@ -85,6 +86,40 @@ class BrowserEnrollment(BaseModel):
     samples: int = Field(default=10, ge=5, le=10)
     label: str = "khong-kinh"
     mode: str = "guided"
+
+
+def normalized_domain_jpeg(body):
+    """Shadow-only web->door domain normalization.
+
+    Resize toward ESP32 VGA, mild gray-world white balance and luminance
+    gamma, then JPEG recompression. The resulting vector is measured in
+    _self_check but never inserted into templates in Đợt 4E, so it cannot
+    open the door or widen an identity cluster.
+    """
+    frame = cv2.imdecode(np.frombuffer(body, dtype=np.uint8), cv2.IMREAD_COLOR)
+    if frame is None:
+        return None, None
+    height, width = frame.shape[:2]
+    scale = min(1.0, 640 / max(width, height))
+    if scale < 1.0:
+        frame = cv2.resize(frame, (round(width * scale), round(height * scale)),
+                           interpolation=cv2.INTER_AREA)
+    means = frame.reshape(-1, 3).mean(axis=0)
+    target = float(means.mean()) or 1.0
+    gains = np.clip(target / np.maximum(means, 1.0), 0.8, 1.25)
+    frame = np.clip(frame.astype(np.float32) * gains, 0, 255)
+    luminance = float(cv2.cvtColor(frame.astype(np.uint8), cv2.COLOR_BGR2GRAY).mean())
+    gamma = float(np.clip(np.log(120 / 255) / np.log(max(luminance, 1.0) / 255)
+                          if 1 < luminance < 254 else 1.0, 0.75, 1.35))
+    frame = np.clip(255 * (frame / 255) ** gamma, 0, 255).astype(np.uint8)
+    ok, encoded = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 75])
+    if not ok:
+        return None, None
+    data = encoded.tobytes()
+    return data, {"width": int(frame.shape[1]), "height": int(frame.shape[0]),
+                  "jpeg_bytes": len(data), "jpeg_quality": 75,
+                  "gamma": round(gamma, 4),
+                  "white_balance_gains": [round(float(x), 4) for x in gains]}
 
 
 def _hash(v):
@@ -209,7 +244,8 @@ def _self_check(db, row):
     enrollment thresholds, never loosened here.
     """
     templates = db.execute(
-        "SELECT vector,bin,quality,diagnostics FROM pending_templates WHERE pending=? ORDER BY id",
+        "SELECT vector,bin,quality,diagnostics,alt_vector,alt_diagnostics "
+        "FROM pending_templates WHERE pending=? ORDER BY id",
         (row["id"],),
     ).fetchall()
     vectors = [unit_vector(t["vector"]) for t in templates]
@@ -303,8 +339,52 @@ def _self_check(db, row):
         (row["person"], row["person"]),
     ).fetchall()
     grant_scores = [float(g[0]) for g in grants if g[0] is not None]
+    # Đợt 4E domain-normalization shadow: alternate vectors are measured
+    # against the same old/other galleries but never activated.
+    alt_vectors = [unit_vector(t["alt_vector"]) if t["alt_vector"] else None
+                   for t in templates]
+    alt_pairs = [float(alt_vectors[i] @ alt_vectors[j])
+                 for i in range(len(alt_vectors)) if alt_vectors[i] is not None
+                 for j in range(i + 1, len(alt_vectors)) if alt_vectors[j] is not None]
+    same_scores = [float(v @ a) for v, a in zip(vectors, alt_vectors) if a is not None]
+    alt_own = alt_other = alt_margin = None
+    usable_alt = [a for a in alt_vectors if a is not None]
+    if usable_alt and (own or other):
+        own_scores = [max((float(a @ o) for o in own), default=None) for a in usable_alt]
+        other_scores = [max((float(a @ o) for o in other), default=None) for a in usable_alt]
+        if own:
+            alt_own = round(float(np.median(own_scores)), 4)
+        if other:
+            alt_other = round(float(max(other_scores)), 4)
+        if own and other:
+            alt_margin = round(float(np.median(
+                [a - b for a, b in zip(own_scores, other_scores)])), 4)
+    alt_consistency = round(float(np.median(alt_pairs)), 4) if alt_pairs else None
+    if len(usable_alt) < 5:
+        domain_recommendation = "insufficient_data"
+    elif (alt_other is not None and alt_other >= 0.60) or (
+            alt_margin is not None and alt_margin < 0.06):
+        domain_recommendation = "unsafe_separation"
+    elif own and alt_own is not None and own_median is not None and (
+            alt_own > own_median + 0.02
+            and (alt_consistency or 0) >= (consistency or 0) - 0.02):
+        domain_recommendation = "promising"
+    elif not own and alt_consistency is not None and consistency is not None and (
+            alt_consistency > consistency + 0.02):
+        domain_recommendation = "promising"
+    else:
+        domain_recommendation = "not_promising"
+    domain_shadow = {
+        "mode": "shadow", "applied": False, "samples": len(usable_alt),
+        "consistency_median": alt_consistency,
+        "same_sample_median": round(float(np.median(same_scores)), 4) if same_scores else None,
+        "own_median": alt_own, "other_max": alt_other,
+        "margin_median": alt_margin, "recommendation": domain_recommendation,
+        "note": "Mẫu chuẩn hóa miền chỉ chạy bóng, chưa đưa vào thư viện mở cửa.",
+    }
     stats = {
         "check": "same_camera",
+        "domain_shadow": domain_shadow,
         "quality": {"samples": len(templates), "bins": bins,
                     "bin_counts": bin_counts,
                     "frontal_ratio": round(bin_counts.get("frontal", 0) / len(templates), 4) if templates else None,
@@ -1191,9 +1271,23 @@ async def browser_frame(token: str, request: Request, actor=Depends(current_admi
                         ).fetchone()[0]
                         if have >= quota:
                             reason = "bin_full"
+                    alt_vector = None
+                    alt_diagnostics = None
+                    if not reason and isinstance(state.vision, Vision):
+                        normalized, transform_diag = normalized_domain_jpeg(body)
+                        if normalized:
+                            alt_obs = state.vision.observe(
+                                normalized, enrolling=True,
+                                stream="browser-enrollment-normalized")
+                            if alt_obs.count == 1 and alt_obs.vector is not None:
+                                alt_vector = alt_obs.vector
+                                alt_diagnostics = json.dumps({
+                                    "transform": transform_diag,
+                                    "observation": getattr(alt_obs, "diagnostics", None),
+                                })
                     if not reason:
                         ins = db.execute(
-                            "INSERT OR IGNORE INTO browser_drafts(session,fingerprint,vector,bin,quality,diagnostics) VALUES(?,?,?,?,?,?)",
+                            "INSERT OR IGNORE INTO browser_drafts(session,fingerprint,vector,bin,quality,diagnostics,alt_vector,alt_diagnostics) VALUES(?,?,?,?,?,?,?,?)",
                             (
                                 row["token_hash"],
                                 hashlib.sha256(body).hexdigest(),
@@ -1201,6 +1295,8 @@ async def browser_frame(token: str, request: Request, actor=Depends(current_admi
                                 b,
                                 quality,
                                 diagnostics,
+                                alt_vector,
+                                alt_diagnostics,
                             ),
                         )
                         reason = (
@@ -1236,9 +1332,10 @@ async def browser_frame(token: str, request: Request, actor=Depends(current_admi
                 ).lastrowid
                 for draft in selected:
                     db.execute(
-                        "INSERT INTO pending_templates(pending,vector,bin,quality,diagnostics) VALUES(?,?,?,?,?)",
+                        "INSERT INTO pending_templates(pending,vector,bin,quality,diagnostics,alt_vector,alt_diagnostics) VALUES(?,?,?,?,?,?,?)",
                         (pending_id, draft["vector"], draft["bin"],
-                         draft["quality"], draft["diagnostics"]),
+                         draft["quality"], draft["diagnostics"],
+                         draft["alt_vector"], draft["alt_diagnostics"]),
                     )
                 db.execute(
                     "DELETE FROM browser_enrollments WHERE token_hash=?",

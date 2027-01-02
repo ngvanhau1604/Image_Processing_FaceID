@@ -84,7 +84,8 @@ CREATE TABLE IF NOT EXISTS browser_enrollments (
 CREATE TABLE IF NOT EXISTS browser_drafts (id INTEGER PRIMARY KEY AUTOINCREMENT,
  session TEXT NOT NULL REFERENCES browser_enrollments(token_hash) ON DELETE CASCADE,
  fingerprint TEXT NOT NULL, vector BLOB NOT NULL, bin TEXT, quality REAL NOT NULL DEFAULT 0,
- diagnostics TEXT, UNIQUE(session,fingerprint));
+ diagnostics TEXT, alt_vector BLOB, alt_diagnostics TEXT,
+ UNIQUE(session,fingerprint));
 CREATE TABLE IF NOT EXISTS pending_enrollments (id INTEGER PRIMARY KEY AUTOINCREMENT,
  person INTEGER NOT NULL REFERENCES people, device TEXT NOT NULL REFERENCES devices,
  label TEXT NOT NULL, mode TEXT NOT NULL, bins TEXT NOT NULL, sample_count INTEGER NOT NULL,
@@ -92,7 +93,8 @@ CREATE TABLE IF NOT EXISTS pending_enrollments (id INTEGER PRIMARY KEY AUTOINCRE
  test_expires INTEGER, approved_until INTEGER, gallery_revision INTEGER, test_stats TEXT);
 CREATE TABLE IF NOT EXISTS pending_templates (id INTEGER PRIMARY KEY AUTOINCREMENT,
  pending INTEGER NOT NULL REFERENCES pending_enrollments(id) ON DELETE CASCADE,
- vector BLOB NOT NULL, bin TEXT, quality REAL NOT NULL DEFAULT 0, diagnostics TEXT);
+ vector BLOB NOT NULL, bin TEXT, quality REAL NOT NULL DEFAULT 0, diagnostics TEXT,
+ alt_vector BLOB, alt_diagnostics TEXT);
 CREATE TABLE IF NOT EXISTS audit (id INTEGER PRIMARY KEY AUTOINCREMENT, time INTEGER NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL, subject TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS phone_enrollment_cycles (
  person INTEGER PRIMARY KEY REFERENCES people, device TEXT NOT NULL REFERENCES devices,
@@ -153,8 +155,10 @@ class Store:
                                 ("enrollment_sessions", (("diagnostics","TEXT"),
                                                          ("health","TEXT NOT NULL DEFAULT 'unknown'"),
                                                          ("health_reason","TEXT"),("health_at","INTEGER"))),
-                                ("browser_drafts", (("diagnostics","TEXT"),)),
-                                ("pending_templates", (("diagnostics","TEXT"),)),
+                                ("browser_drafts", (("diagnostics","TEXT"),("alt_vector","BLOB"),
+                                                    ("alt_diagnostics","TEXT"))),
+                                ("pending_templates", (("diagnostics","TEXT"),("alt_vector","BLOB"),
+                                                       ("alt_diagnostics","TEXT"))),
                                 ("event_faces", (("person_name","TEXT"),("person_code","TEXT"),("person_history_id","INTEGER"))),
                                 ("enrollments", (("label","TEXT NOT NULL DEFAULT 'thuong'"),("mode","TEXT NOT NULL DEFAULT 'manual'"),("started_at","INTEGER"))),
                                 ("drafts", (("bin","TEXT"),("quality","REAL NOT NULL DEFAULT 0"),

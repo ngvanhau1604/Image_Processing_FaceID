@@ -122,3 +122,56 @@ def test_frontal_majority_selection_and_shadow_warning(tmp_path):
             assert stats["shadow_self_check"]["mode"] == "shadow"
             # Shadow criteria never block activation in Đợt 4D.
             assert stats["conclusion"] == "passed"
+
+
+def test_domain_normalization_shadow_never_activates_alt_vectors(tmp_path):
+    import io
+
+    import numpy as np
+    from PIL import Image
+
+    from smartdoor.browser_enrollment import normalized_domain_jpeg
+    from test_browser_enrollment import make_pending
+
+    body = io.BytesIO()
+    Image.new("RGB", (960, 720), (180, 120, 80)).save(body, "JPEG", quality=92)
+    normalized, diag = normalized_domain_jpeg(body.getvalue())
+    assert normalized and diag["width"] == 640 and diag["height"] == 480
+    assert diag["jpeg_quality"] == 75
+
+    for app, c in setup(tmp_path):
+        person = make_person(c)
+        collect(app, c, person)  # old active samples, base direction 0
+        pending = make_pending(app, person, base=10, conclusion=None)
+        # Original pending vectors point away from old samples; alternate
+        # normalized vectors point back to the old identity. Shadow stats
+        # must report this without using alt vectors to activate/open.
+        with app.state.store.transaction() as db:
+            for index, row in enumerate(
+                db.execute(
+                    "SELECT id FROM pending_templates WHERE pending=? ORDER BY id",
+                    (pending,),
+                ).fetchall()
+            ):
+                alt = np.zeros(128, dtype="<f4")
+                alt[0] = 1
+                alt[20 + index] = 0.2
+                db.execute(
+                    "UPDATE pending_templates SET alt_vector=? WHERE id=?",
+                    (alt.tobytes(), row["id"]),
+                )
+        c.get(f"/api/v1/browser-enrollments/pending?person={person}")
+        with app.state.store.transaction(False) as db:
+            row = db.execute(
+                "SELECT state,test_stats FROM pending_enrollments WHERE id=?",
+                (pending,),
+            ).fetchone()
+            stats = json.loads(row["test_stats"])
+            assert stats["domain_shadow"]["applied"] is False
+            assert stats["domain_shadow"]["samples"] == 5
+            assert stats["domain_shadow"]["own_median"] > stats["old_samples"]["own_median"]
+            # Original samples still fail identity comparison; alt vectors
+            # cannot rescue activation or enter templates.
+            assert row["state"] == "pending"
+            assert stats["conclusion"] == "self_check_failed"
+            assert db.execute("SELECT COUNT(*) FROM templates").fetchone()[0] == 5
