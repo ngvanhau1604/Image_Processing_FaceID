@@ -161,7 +161,15 @@ def _archive_excess(db, person):
         counts={}
         for x in active:
             counts[x["label"]]=counts.get(x["label"],0)+1
-        victim=next((x for x in active if counts[x["label"]]>1), active[0])
+        # A session proven weak at the door is archived before a good session
+        # of another appearance state; it is marked, never silently deleted.
+        def victim_key(x):
+            health=x["health"] if "health" in x.keys() else "unknown"
+            return (0 if health=="weak" else 1,
+                    0 if counts[x["label"]]>1 else 1,
+                    0 if x["source"]=="browser_camera" else 1,
+                    x["created_at"], x["id"])
+        victim=min(active, key=victim_key)
         db.execute("UPDATE enrollment_sessions SET active=0 WHERE id=?",(victim["id"],))
         archived.append(victim["id"])
     return archived
@@ -173,6 +181,28 @@ def list_sessions(person:int, request:Request, actor=Depends(current_admin)):
         rows=[dict(r) for r in db.execute("SELECT * FROM enrollment_sessions WHERE person=? ORDER BY created_at DESC,id DESC",(person,))]
         for row in rows:
             row["weight"]=weights.get(row["id"]) if row["active"] else None
+            samples=db.execute(
+                "SELECT vector,bin,quality,diagnostics FROM templates WHERE session=? ORDER BY id",
+                (row["id"],)).fetchall()
+            vectors=[unit_vector(s["vector"]) for s in samples]
+            vectors=[v for v in vectors if v is not None]
+            pair=[float(vectors[i]@vectors[j]) for i in range(len(vectors))
+                  for j in range(i+1,len(vectors))]
+            bins={}
+            for s in samples:
+                if s["bin"]:
+                    bins[s["bin"]]=bins.get(s["bin"],0)+1
+            row["bin_counts"]=bins
+            row["consistency"]={
+                "median":round(float(np.median(pair)),4) if pair else None,
+                "p25":round(float(np.percentile(pair,25)),4) if pair else None,
+                "p10":round(float(np.percentile(pair,10)),4) if pair else None,
+            }
+            for key in ("diagnostics","health_reason"):
+                try:
+                    row[key]=json.loads(row[key]) if row.get(key) else None
+                except (TypeError,ValueError):
+                    row[key]=None
         return rows
 
 def _preserve_calibration(db, person):
@@ -317,6 +347,7 @@ def collect(db, session, observation, jpeg):
     guided = (session["mode"] if "mode" in session.keys() else "manual") == "guided"
     b = pose_bin(getattr(observation,"pose",None)) if guided else None
     quality = float((getattr(observation,"pose",None) or {}).get("score",0))
+    diagnostics=json.dumps(getattr(observation,"diagnostics",None)) if getattr(observation,"diagnostics",None) else None
     existing = db.execute("SELECT id,quality FROM drafts WHERE device=? AND bin=?",(device,b)).fetchone() if guided and b else None
     count = db.execute("SELECT COUNT(*) FROM drafts WHERE device=?",(device,)).fetchone()[0]
     if existing and count >= session["target"]:
@@ -324,8 +355,8 @@ def collect(db, session, observation, jpeg):
             return "duplicate_sample"
         db.execute("DELETE FROM drafts WHERE id=?",(existing["id"],))
         count-=1
-    result=db.execute("INSERT OR IGNORE INTO drafts(device,fingerprint,profile,vector,bin,quality) VALUES(?,?,?,?,?,?)",
-        (device,sha256(jpeg).hexdigest(),PROFILE,observation.vector,b,quality))
+    result=db.execute("INSERT OR IGNORE INTO drafts(device,fingerprint,profile,vector,bin,quality,diagnostics) VALUES(?,?,?,?,?,?,?)",
+        (device,sha256(jpeg).hexdigest(),PROFILE,observation.vector,b,quality,diagnostics))
     if not result.rowcount:
         return "duplicate_sample"
     count=db.execute("SELECT COUNT(*) FROM drafts WHERE device=?",(device,)).fetchone()[0]
@@ -349,7 +380,7 @@ def collect(db, session, observation, jpeg):
     mode=session["mode"] if "mode" in session.keys() else "manual"
     sid=db.execute("INSERT INTO enrollment_sessions(person,created_at,label,profile,sample_count,active,source,bins,mode) VALUES(?,?,?,?,?,1,'door_camera',?,?)",
         (session["person"],now_ms(),label,PROFILE,count,json.dumps(prog["bins"]),mode)).lastrowid
-    db.execute("INSERT INTO templates(person,profile,vector,session) SELECT ?,profile,vector,? FROM drafts WHERE device=?",(session["person"],sid,device))
+    db.execute("INSERT INTO templates(person,profile,vector,session,bin,quality,diagnostics) SELECT ?,profile,vector,?,bin,quality,diagnostics FROM drafts WHERE device=?",(session["person"],sid,device))
     archived=_archive_excess(db,session["person"])
     if transfer:
         _apply_transfer(db,device,session["person"],device_row,

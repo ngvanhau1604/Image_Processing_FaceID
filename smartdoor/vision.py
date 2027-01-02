@@ -1,6 +1,6 @@
 """Bounded roll-aware detection, bounded independent SFace probes on the original frame."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from hashlib import sha256
 from io import BytesIO
 import json
@@ -38,6 +38,7 @@ DETECT_MAX_SIDE = 960
 class Probe:
     reason: str
     vector: bytes | None = None
+    diagnostics: dict | None = field(default=None, kw_only=True)
 
 
 @dataclass(frozen=True)
@@ -49,6 +50,7 @@ class Observation(Probe):
     scale_vector: bytes | None = None
     liveness: object | None = None  # smartdoor.liveness.LivenessResult when checked
     pose: dict | None = None
+    scale_diagnostics: dict | None = None
 
 
 def pose_from_row(row):
@@ -155,19 +157,25 @@ class Vision:
                 if timings is not None:
                     timings["passes"].append(passes)
                     timings["detect_ms"].append((perf_counter() - start) * 1000)
+                image_diag = {"image_width": int(frame.shape[1]),
+                              "image_height": int(frame.shape[0]),
+                              "jpeg_bytes": len(jpeg)}
                 if not faces:
-                    return Observation("no_face")
+                    return Observation("no_face", diagnostics=image_diag)
                 # Keep detector order and the original count, even on poor quality or overflow.
                 rows = faces[:MAX_PROBES]
                 boxes = tuple(tuple(float(v) for v in face.row[:4]) for face in rows)
                 if enrolling and len(faces) > 1:
-                    return Observation("multiple_faces", boxes=boxes, count=len(faces))
+                    return Observation("multiple_faces", boxes=boxes, count=len(faces),
+                                       diagnostics=image_diag)
                 probes = tuple(
-                    Probe("small") if face.side < (self.min_face if enrolling else self.activation_px)
+                    Probe("small", diagnostics=self._face_diag(frame, face.row))
+                    if face.side < (self.min_face if enrolling else self.activation_px)
                     else self._probe(frame, face.row, timings, face.corners) for face in rows
                 )
                 if len(faces) > 1:
-                    return Observation("multiple_faces", boxes=boxes, probes=probes, count=len(faces))
+                    return Observation("multiple_faces", boxes=boxes, probes=probes,
+                                       count=len(faces), diagnostics=image_diag)
                 native = probes[0]
                 live = None
                 if self.liveness is not None and not enrolling and native.vector is not None:
@@ -176,10 +184,16 @@ class Vision:
                     if timings is not None:
                         timings["liveness_ms"].append((perf_counter() - start) * 1000)
                 extra = None
+                extra_diag = None
                 if (stream == "door-kit" and not enrolling and native.vector is not None
                         and rows[0].angle == 0 and rows[0].side >= 150 and self.alignment == "landmarks"):
-                    extra = self._near_probe(frame, rows[0], timings)
-                return Observation(native.reason, native.vector, boxes, probes, 1, extra, live, pose_from_row(rows[0].row))
+                    near = self._near_probe(frame, rows[0], timings)
+                    if near is not None:
+                        extra, extra_diag = near.vector, near.diagnostics
+                diag = dict(image_diag)
+                diag.update(native.diagnostics or {})
+                return Observation(native.reason, native.vector, boxes, probes, 1, extra, live,
+                                   pose_from_row(rows[0].row), diagnostics=diag, scale_diagnostics=extra_diag)
             except (ValueError, OSError, cv2.error):
                 return Observation("ai_unavailable")
 
@@ -200,9 +214,37 @@ class Vision:
             log.debug("near landmark_shift=%.3f", shift / face.side)
             if shift > 0.12 * face.side:
                 return None
-            return self._probe(small, row, timings).vector
+            return self._probe(small, row, timings)
         except (ValueError, OSError, cv2.error):
             return None
+
+    @staticmethod
+    def _face_diag(frame, row, quality=None):
+        """Non-image diagnostics: geometry, pose and measured quality only."""
+        x, y, w, h = (float(v) for v in row[:4])
+        pose = pose_from_row(row) or {}
+        diag = {
+            "face_width": round(w, 1), "face_height": round(h, 1),
+            "face_side": round(min(w, h), 1),
+            "face_ratio": round(min(w, h) / max(1, min(frame.shape[:2])), 4),
+            "center_x": round((x + w / 2) / max(1, frame.shape[1]), 4),
+            "center_y": round((y + h / 2) / max(1, frame.shape[0]), 4),
+            "detector_score": round(float(pose.get("score") or 0), 4),
+            "roll": round(float(pose.get("roll") or 0), 3),
+            "yaw": round(float(pose.get("yaw") or 0), 4),
+            "pitch": round(float(pose.get("pitch") or 0), 4),
+        }
+        if quality is not None:
+            diag["quality_score"] = quality.score
+            diag["quality_reason"] = quality.reason
+            if quality.metrics is not None:
+                diag["quality"] = {
+                    key: round(float(getattr(quality.metrics, key)), 4)
+                    for key in ("brightness", "contrast", "laplacian_variance",
+                                "tenengrad", "shadow_fraction", "highlight_fraction",
+                                "noise_sigma", "impulse_fraction")
+                }
+        return diag
 
     def _probe(self, frame, row, timings, corners=None):
         try:
@@ -212,10 +254,10 @@ class Vision:
                 max(0, int(x)) : max(0, int(np.ceil(x + w))),
             ]
             if min(w, h) < self.min_face:
-                return Probe("small")
+                return Probe("small", diagnostics=self._face_diag(frame, row))
             marks = row[4:14].reshape(5, 2)
             if not np.isfinite(marks).all() or np.any(marks < 0) or np.any(marks >= frame.shape[1::-1]):
-                return Probe("edge")
+                return Probe("edge", diagnostics=self._face_diag(frame, row))
             mask = None
             if corners is not None:
                 mask = np.zeros(crop.shape[:2], np.uint8)
@@ -233,7 +275,7 @@ class Vision:
                     ),
                     "low_detail",
                 )
-                return Probe(label)
+                return Probe(label, diagnostics=self._face_diag(frame, row, quality))
             start = perf_counter()
             aligned = (
                 self.recognizer.alignCrop(frame, row)
@@ -251,8 +293,8 @@ class Vision:
                 or not np.isfinite(vector).all()
                 or np.linalg.norm(vector) < 1e-8
             ):
-                return Probe("ai_unavailable")
-            return Probe("face", vector.tobytes())
+                return Probe("ai_unavailable", diagnostics=self._face_diag(frame, row, quality))
+            return Probe("face", vector.tobytes(), diagnostics=self._face_diag(frame, row, quality))
         except (ValueError, OSError, cv2.error):
             return Probe("ai_unavailable")
 

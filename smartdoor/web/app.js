@@ -439,6 +439,12 @@ function scoreText(e) {
   let text = "Điểm gần nhất " + fmt(e.score) + " · cần " + fmt(e.threshold ?? 0.72);
   if (e.runner_up != null) text += " · người thứ hai " + fmt(e.runner_up) +
     " · cách " + fmt(e.score - e.runner_up) + " (cần cách " + fmt(e.margin ?? 0.06) + ")";
+  let diag = e.diagnostics;
+  if (typeof diag === "string") { try { diag = JSON.parse(diag); } catch { diag = null; } }
+  if (diag?.face_side != null) text += "\nMặt " + Math.round(diag.face_side) + " px" +
+    (diag.quality?.brightness != null ? " · sáng " + Math.round(diag.quality.brightness) : "") +
+    (diag.quality?.laplacian_variance != null ? " · nét " + Math.round(diag.quality.laplacian_variance) : "") +
+    (diag.alternate_alignment ? " · căn chỉnh phụ " + fmt(diag.alternate_alignment.alternate_score) : "");
   let perSession = e.session_scores;
   if (typeof perSession === "string") { try { perSession = JSON.parse(perSession); } catch { perSession = null; } }
   if (Array.isArray(perSession) && perSession.length)
@@ -909,7 +915,9 @@ async function loadSessions(){
     for(const s of rows){
       const line=document.createElement("p");
       let bins=[]; try{bins=JSON.parse(s.bins||"[]")}catch{}
-      line.textContent=new Date(s.created_at).toLocaleString("vi-VN")+" · "+(labelNames[s.label]||s.label)+" · "+s.sample_count+" mẫu · "+(s.active?"Đang dùng · trọng số "+String(s.weight??1).replace(".",","):"Lưu trữ")+(bins.length?" · góc: "+bins.map(b=>binNames[b]||b).join(", "):"");
+      const health=s.health==="weak"?" · ⚠ phiên yếu tại cửa":s.health==="door_confirmed"?" · đã mở được tại cửa":"";
+      const cons=s.consistency?.median!=null?" · nhất quán "+String(s.consistency.median).replace(".",","):"";
+      line.textContent=new Date(s.created_at).toLocaleString("vi-VN")+" · "+(labelNames[s.label]||s.label)+" · "+s.sample_count+" mẫu · "+(s.active?"Đang dùng":"Lưu trữ")+health+cons+(bins.length?" · góc: "+bins.map(b=>binNames[b]||b).join(", "):"");
       if(!s.active){const b=document.createElement("button");b.type="button";b.className="btn-secondary";b.textContent="Kích hoạt lại";b.onclick=action(async()=>{await api("enrollment-sessions/"+s.id+"/reactivate","POST");msg("Đã kích hoạt lại phiên mẫu.");await loadSessions();await refresh();});line.append(" ",b);}
       const d=document.createElement("button");d.type="button";d.className="btn-danger";d.textContent=isArmed("delete-session:"+s.id)?"Bấm lại để xóa phiên":"Xóa phiên";d.onclick=action(armable("delete-session:"+s.id,"Bấm lại để xóa phiên","Xóa hẳn phiên mẫu này. Bấm lại nút để xác nhận.",async()=>{await api("enrollment-sessions/"+s.id,"DELETE");msg("Đã xóa phiên mẫu.");await loadSessions();await refresh();}));line.append(" ",d);
       box.append(line);

@@ -42,11 +42,13 @@ CREATE TABLE IF NOT EXISTS served (
 CREATE TABLE IF NOT EXISTS permissions (person INTEGER NOT NULL REFERENCES people, device TEXT NOT NULL REFERENCES devices,
     PRIMARY KEY(person, device));
 CREATE TABLE IF NOT EXISTS templates (id INTEGER PRIMARY KEY AUTOINCREMENT, person INTEGER NOT NULL REFERENCES people,
-    profile TEXT NOT NULL, vector BLOB NOT NULL, session INTEGER);
+    profile TEXT NOT NULL, vector BLOB NOT NULL, session INTEGER, bin TEXT,
+    quality REAL NOT NULL DEFAULT 0, diagnostics TEXT);
 CREATE TABLE IF NOT EXISTS enrollment_sessions (id INTEGER PRIMARY KEY AUTOINCREMENT, person INTEGER NOT NULL REFERENCES people,
     created_at INTEGER NOT NULL, label TEXT NOT NULL DEFAULT 'thuong', profile TEXT NOT NULL,
     sample_count INTEGER NOT NULL DEFAULT 0, active INTEGER NOT NULL DEFAULT 1,
-    source TEXT NOT NULL DEFAULT 'web', bins TEXT NOT NULL DEFAULT '[]', mode TEXT NOT NULL DEFAULT 'manual');
+    source TEXT NOT NULL DEFAULT 'web', bins TEXT NOT NULL DEFAULT '[]', mode TEXT NOT NULL DEFAULT 'manual',
+    diagnostics TEXT, health TEXT NOT NULL DEFAULT 'unknown', health_reason TEXT, health_at INTEGER);
 CREATE TABLE IF NOT EXISTS gallery_state (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL);
 INSERT OR IGNORE INTO gallery_state VALUES(1,0);
 CREATE TABLE IF NOT EXISTS calibration_history (
@@ -55,11 +57,13 @@ CREATE TABLE IF NOT EXISTS calibration_history (
 CREATE TABLE IF NOT EXISTS enrollments (device TEXT PRIMARY KEY REFERENCES devices, person INTEGER NOT NULL UNIQUE REFERENCES people,
     expires INTEGER NOT NULL, target INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS drafts (id INTEGER PRIMARY KEY AUTOINCREMENT, device TEXT NOT NULL REFERENCES enrollments(device) ON DELETE CASCADE,
-    fingerprint TEXT NOT NULL, profile TEXT NOT NULL, vector BLOB NOT NULL, UNIQUE(device,fingerprint));
+    fingerprint TEXT NOT NULL, profile TEXT NOT NULL, vector BLOB NOT NULL, bin TEXT,
+    quality REAL NOT NULL DEFAULT 0, diagnostics TEXT, UNIQUE(device,fingerprint));
 CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY AUTOINCREMENT, device TEXT NOT NULL REFERENCES devices, boot TEXT NOT NULL,
     request TEXT NOT NULL, time INTEGER NOT NULL, person INTEGER REFERENCES people, decision TEXT NOT NULL,
     reason TEXT NOT NULL, actor TEXT, execution TEXT, pulse_ms INTEGER, score REAL, runner_up REAL,
-    person_name TEXT, person_code TEXT, person_history_id INTEGER, UNIQUE(device,request));
+    person_name TEXT, person_code TEXT, person_history_id INTEGER, diagnostics TEXT,
+    UNIQUE(device,request));
 CREATE INDEX IF NOT EXISTS events_device_id ON events(device,id);
 CREATE INDEX IF NOT EXISTS events_grants ON events(device,id) WHERE decision='GRANTED';
 CREATE INDEX IF NOT EXISTS events_device_reason ON events(device,reason,id);
@@ -80,7 +84,7 @@ CREATE TABLE IF NOT EXISTS browser_enrollments (
 CREATE TABLE IF NOT EXISTS browser_drafts (id INTEGER PRIMARY KEY AUTOINCREMENT,
  session TEXT NOT NULL REFERENCES browser_enrollments(token_hash) ON DELETE CASCADE,
  fingerprint TEXT NOT NULL, vector BLOB NOT NULL, bin TEXT, quality REAL NOT NULL DEFAULT 0,
- UNIQUE(session,fingerprint));
+ diagnostics TEXT, UNIQUE(session,fingerprint));
 CREATE TABLE IF NOT EXISTS pending_enrollments (id INTEGER PRIMARY KEY AUTOINCREMENT,
  person INTEGER NOT NULL REFERENCES people, device TEXT NOT NULL REFERENCES devices,
  label TEXT NOT NULL, mode TEXT NOT NULL, bins TEXT NOT NULL, sample_count INTEGER NOT NULL,
@@ -88,7 +92,7 @@ CREATE TABLE IF NOT EXISTS pending_enrollments (id INTEGER PRIMARY KEY AUTOINCRE
  test_expires INTEGER, approved_until INTEGER, gallery_revision INTEGER, test_stats TEXT);
 CREATE TABLE IF NOT EXISTS pending_templates (id INTEGER PRIMARY KEY AUTOINCREMENT,
  pending INTEGER NOT NULL REFERENCES pending_enrollments(id) ON DELETE CASCADE,
- vector BLOB NOT NULL, bin TEXT, quality REAL NOT NULL DEFAULT 0);
+ vector BLOB NOT NULL, bin TEXT, quality REAL NOT NULL DEFAULT 0, diagnostics TEXT);
 CREATE TABLE IF NOT EXISTS audit (id INTEGER PRIMARY KEY AUTOINCREMENT, time INTEGER NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL, subject TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS phone_enrollment_cycles (
  person INTEGER PRIMARY KEY REFERENCES people, device TEXT NOT NULL REFERENCES devices,
@@ -139,15 +143,22 @@ class Store:
                                  ("liveness_status", "TEXT"), ("liveness_score", "REAL"), ("liveness_mode", "TEXT"),
                                  ("person_name", "TEXT"), ("person_code", "TEXT"), ("person_history_id", "INTEGER"),
                                  ("session_scores", "TEXT"), ("winning_session", "INTEGER"),
-                                 ("winning_label", "TEXT")):
+                                 ("winning_label", "TEXT"), ("diagnostics", "TEXT")):
                 if column not in columns:
                     db.execute(f"ALTER TABLE events ADD COLUMN {column} {kind}")
 
             for table, cols in (("devices", (("pause_mode","TEXT"),("pause_started_at","INTEGER"),("pause_until","INTEGER"),("pause_actor","TEXT"))),
-                                ("templates", (("session","INTEGER"),)),
+                                ("templates", (("session","INTEGER"),("bin","TEXT"),
+                                               ("quality","REAL NOT NULL DEFAULT 0"),("diagnostics","TEXT"))),
+                                ("enrollment_sessions", (("diagnostics","TEXT"),
+                                                         ("health","TEXT NOT NULL DEFAULT 'unknown'"),
+                                                         ("health_reason","TEXT"),("health_at","INTEGER"))),
+                                ("browser_drafts", (("diagnostics","TEXT"),)),
+                                ("pending_templates", (("diagnostics","TEXT"),)),
                                 ("event_faces", (("person_name","TEXT"),("person_code","TEXT"),("person_history_id","INTEGER"))),
                                 ("enrollments", (("label","TEXT NOT NULL DEFAULT 'thuong'"),("mode","TEXT NOT NULL DEFAULT 'manual'"),("started_at","INTEGER"))),
-                                ("drafts", (("bin","TEXT"),("quality","REAL NOT NULL DEFAULT 0"))),
+                                ("drafts", (("bin","TEXT"),("quality","REAL NOT NULL DEFAULT 0"),
+                                            ("diagnostics","TEXT"))),
                                 ("phone_enrollment_cycles", (("ambiguous_frames","INTEGER NOT NULL DEFAULT 0"),("ambiguous_scores","TEXT NOT NULL DEFAULT '[]'")))):
                 have={x[1] for x in db.execute(f"PRAGMA table_info({table})")}
                 for col,kind in cols:

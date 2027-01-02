@@ -64,6 +64,7 @@ class Decision:
     session_scores: list | None = None
     winning_session: int | None = None
     winning_label: str | None = None
+    diagnostics: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -114,7 +115,7 @@ def apply_gate(result, gate):
         score=result.score, runner_up=result.runner_up, candidate=result.candidate,
         liveness_status=result.liveness_status, liveness_score=result.liveness_score,
         session_scores=result.session_scores, winning_session=result.winning_session,
-        winning_label=result.winning_label,
+        winning_label=result.winning_label, diagnostics=result.diagnostics,
     )
 
 
@@ -313,6 +314,7 @@ def recognize(db, device, obs, cache, version):
     ranks = rank_many(db, [p.vector for p in probes if p.vector is not None], cache)
     calibrated = calibration_state(device, version) in ("current", "legacy")
     threshold, margin = (device["threshold"], device["margin"]) if calibrated else (0.45, 0.06)
+    alternate_diag = None
     # A second alignment must independently pass both calibrated checks.
     # It cannot change identity, rescue ambiguity or supply a second frame.
     if calibrated and len(probes) == 1 and ranks and obs.scale_vector is not None:
@@ -322,10 +324,15 @@ def recognize(db, device, obs, cache, version):
             alt = rank_many(db, [obs.scale_vector], cache)[0]
             a, b = (np.frombuffer(v, dtype="<f4") for v in (probes[0].vector, obs.scale_vector))
             agreement = float(a @ b / (np.linalg.norm(a) * np.linalg.norm(b)))
+            alternate_diag = {"native_score": round(first.score, 4),
+                              "alternate_score": round(alt.score, 4),
+                              "alternate_runner_up": round(alt.second_score, 4),
+                              "agreement": round(agreement, 4), "used": False}
             log.debug("near native=%.3f alternate=%.3f agreement=%.3f", first.score, alt.score, agreement)
             if (alt.person_id == first.person_id and alt.score >= threshold
                     and alt.score - alt.second_score >= margin and agreement >= max(0.8, threshold)):
                 ranks = [alt]
+                alternate_diag["used"] = True
     results = []
     permitted = set()
     if ranks:
@@ -352,10 +359,15 @@ def recognize(db, device, obs, cache, version):
     if len(probes) == 1 and ranks:
         rank = ranks[0]
         per_session = session_scores(db, rank.person_id, probes[0].vector)
+        diag = dict(getattr(obs, "diagnostics", None) or {})
+        if alternate_diag:
+            diag["alternate_alignment"] = alternate_diag
+            diag["scale_diagnostics"] = getattr(obs, "scale_diagnostics", None)
         scores = dict(score=rank.score, runner_up=rank.second_score, candidate=rank.person_id,
                       session_scores=per_session or None,
                       winning_session=per_session[0]["session"] if per_session else None,
-                      winning_label=per_session[0]["label"] if per_session else None)
+                      winning_label=per_session[0]["label"] if per_session else None,
+                      diagnostics=diag or None)
     return results, scores
 
 
@@ -403,7 +415,8 @@ def evaluate(db, device, ticket, obs, body, session, faces, scores, started_at, 
         return Decision("ERROR", "processing_timeout" if now >= deadline else obs.reason)
     if session:
         reason = collect(db, session, obs, body)
-        return Decision("DENIED", reason, session["person"] if obs.vector is not None else None)
+        return Decision("DENIED", reason, session["person"] if obs.vector is not None else None,
+                        diagnostics=getattr(obs, "diagnostics", None))
 
     allowed = {f.person for f in faces if f.reason == "permitted"}
     pause = pause_info(device, now)
@@ -594,7 +607,8 @@ def verify_frame(request, body, state):
                                   liveness_status=result.liveness_status, liveness_score=result.liveness_score,
                                   session_scores=result.session_scores,
                                   winning_session=result.winning_session,
-                                  winning_label=result.winning_label)
+                                  winning_label=result.winning_label,
+                                  diagnostics=result.diagnostics)
         expires = min(ticket.sent + WINDOW, now_ms() + COMMAND_TTL)
         if result.status == "GRANTED":
             expires = min(expires, ticket.sent + (2000 if device["simulated"] else CONFIRM_WINDOW_MS))
@@ -614,8 +628,8 @@ def verify_frame(request, body, state):
         } if any(snapshot_ids) else {}
         person_name, person_code = snapshots.get(result.person, (None, None))
         event = db.execute(
-            """INSERT INTO events(device,boot,request,time,person,decision,reason,actor,score,runner_up,execution,candidate,profile,frame_digest,face_count,sent_at,gallery_revision,liveness_status,liveness_score,liveness_mode,person_name,person_code,person_history_id,session_scores,winning_session,winning_label)
-                      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            """INSERT INTO events(device,boot,request,time,person,decision,reason,actor,score,runner_up,execution,candidate,profile,frame_digest,face_count,sent_at,gallery_revision,liveness_status,liveness_score,liveness_mode,person_name,person_code,person_history_id,session_scores,winning_session,winning_label,diagnostics)
+                      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (
                 ticket.device,
                 ticket.boot,
@@ -643,6 +657,7 @@ def verify_frame(request, body, state):
                 json.dumps(result.session_scores) if result.session_scores else None,
                 result.winning_session,
                 result.winning_label,
+                json.dumps(result.diagnostics) if result.diagnostics else None,
             ),
         ).lastrowid
         if faces:
@@ -700,6 +715,7 @@ def verify_frame(request, body, state):
                 faces=[vars(f) for f in faces], count=obs.count, reason=result.reason,
                 score=result.score, runner_up=result.runner_up,
                 candidate=result.candidate, session_scores=result.session_scores,
+                diagnostics=result.diagnostics,
                 winning_session=result.winning_session, winning_label=result.winning_label,
                 threshold=max(0.72, device["threshold"] or 0.72),
                 margin=device["margin"] or 0.06, frame_at=now_ms(),

@@ -185,7 +185,7 @@ def _self_check(db, row):
     enrollment thresholds, never loosened here.
     """
     templates = db.execute(
-        "SELECT vector,bin,quality FROM pending_templates WHERE pending=? ORDER BY id",
+        "SELECT vector,bin,quality,diagnostics FROM pending_templates WHERE pending=? ORDER BY id",
         (row["id"],),
     ).fetchall()
     vectors = [unit_vector(t["vector"]) for t in templates]
@@ -204,6 +204,27 @@ def _self_check(db, row):
     if pair and (consistency < 0.45 or max(pair) >= 0.995):
         reasons.append("Các mẫu trong phiên chưa nhất quán hoặc trùng nhau, hãy thu lại")
     qualities = [float(t["quality"] or 0) for t in templates]
+    bin_counts = {}
+    for t in templates:
+        if t["bin"]:
+            bin_counts[t["bin"]] = bin_counts.get(t["bin"], 0) + 1
+    diag_rows = []
+    for t in templates:
+        try:
+            value = json.loads(t["diagnostics"] or "{}")
+        except (TypeError, ValueError):
+            value = {}
+        if isinstance(value, dict):
+            diag_rows.append(value)
+    def diag_median(path):
+        values = []
+        for item in diag_rows:
+            cur = item
+            for key in path:
+                cur = cur.get(key) if isinstance(cur, dict) else None
+            if isinstance(cur, (int, float)):
+                values.append(float(cur))
+        return round(float(np.median(values)), 4) if values else None
     # Layer 2: old active samples of this person vs everyone else.
     own, other, own_sources = [], [], set()
     for t in db.execute(
@@ -252,8 +273,24 @@ def _self_check(db, row):
     stats = {
         "check": "same_camera",
         "quality": {"samples": len(templates), "bins": bins,
+                    "bin_counts": bin_counts,
+                    "frontal_ratio": round(bin_counts.get("frontal", 0) / len(templates), 4) if templates else None,
                     "consistency_median": consistency,
-                    "quality_median": round(float(np.median(qualities)), 4) if qualities else None},
+                    "consistency_p25": round(float(np.percentile(pair, 25)), 4) if pair else None,
+                    "consistency_p10": round(float(np.percentile(pair, 10)), 4) if pair else None,
+                    "consistency_min": round(float(min(pair)), 4) if pair else None,
+                    # Historical field name: this is YuNet detector confidence,
+                    # not measured brightness/sharpness. Keep it for old rows
+                    # and expose the honest name beside it.
+                    "quality_median": round(float(np.median(qualities)), 4) if qualities else None,
+                    "detector_score_median": diag_median(("detector_score",)) or (
+                        round(float(np.median(qualities)), 4) if qualities else None),
+                    "face_side_median": diag_median(("face_side",)),
+                    "face_ratio_median": diag_median(("face_ratio",)),
+                    "brightness_median": diag_median(("quality", "brightness")),
+                    "contrast_median": diag_median(("quality", "contrast")),
+                    "sharpness_median": diag_median(("quality", "laplacian_variance")),
+                    "measured_quality_median": diag_median(("quality_score",))},
         "old_samples": {"exists": bool(own), "sources": sorted(own_sources),
                         "own_median": own_median, "other_max": other_max,
                         "margin_median": margin_median,
@@ -298,6 +335,11 @@ def _fail_cycle(db, row, scores, threshold, actor="system", source="door"):
         "ambiguous_scores='[]',last_failure_at=?,last_failure=?,updated_at=? WHERE person=?",
         (must, now, json.dumps(failure), now, person),
     )
+    if row["awaiting_session"]:
+        db.execute(
+            "UPDATE enrollment_sessions SET health='weak',health_reason=?,health_at=? WHERE id=?",
+            (json.dumps(failure), now, row["awaiting_session"]),
+        )
     audit(db, actor, "phone_enrollment_door_failed",
           f"{person}/attempt:{attempt}/best:{failure['best']}/must_esp32:{must}/{source}")
     return failure
@@ -335,6 +377,13 @@ def track_door_attempt(db, device, obs, result, faces, session, disabled=False):
                     and (result.score or 0) >= threshold)
             )
             if recognized:
+                if row["awaiting_session"]:
+                    db.execute(
+                        "UPDATE enrollment_sessions SET health='door_confirmed',"
+                        "health_reason=?,health_at=? WHERE id=?",
+                        (json.dumps({"score": result.score, "threshold": threshold}),
+                         now_ms(), row["awaiting_session"]),
+                    )
                 db.execute(
                     "UPDATE phone_enrollment_cycles SET attempt_count=0,awaiting_session=NULL,"
                     "awaiting_since=NULL,must_use_esp32=0,failure_frames=0,failure_scores='[]',"
@@ -525,9 +574,10 @@ def _try_activate(db, row, actor="system", auto=True):
             d["id"]: calibration_state(d, revision(db))
             for d in db.execute("SELECT * FROM devices WHERE simulated=0")
         }
+        stats_before = _stats(row)
         sid = db.execute(
-            "INSERT INTO enrollment_sessions(person,created_at,label,profile,sample_count,active,source,bins,mode) "
-            "VALUES(?,?,?,?,?,1,'browser_camera',?,?)",
+            "INSERT INTO enrollment_sessions(person,created_at,label,profile,sample_count,active,source,bins,mode,diagnostics,health) "
+            "VALUES(?,?,?,?,?,1,'browser_camera',?,?,?, 'unknown')",
             (
                 row["person"],
                 now_ms(),
@@ -536,10 +586,14 @@ def _try_activate(db, row, actor="system", auto=True):
                 row["sample_count"],
                 row["bins"],
                 row["mode"],
+                json.dumps({"self_check": stats_before.get("quality"),
+                            "old_samples": stats_before.get("old_samples"),
+                            "selection": stats_before.get("selection"),
+                            "domain_shadow": stats_before.get("domain_shadow")}),
             ),
         ).lastrowid
         db.execute(
-            "INSERT INTO templates(person,profile,vector,session) SELECT ?,?,vector,? FROM pending_templates WHERE pending=?",
+            "INSERT INTO templates(person,profile,vector,session,bin,quality,diagnostics) SELECT ?,?,vector,?,bin,quality,diagnostics FROM pending_templates WHERE pending=?",
             (row["person"], PROFILE, sid, row["id"]),
         )
         archived = _archive_excess(db, row["person"])
@@ -955,6 +1009,7 @@ async def browser_frame(token: str, request: Request, actor=Depends(current_admi
                     guided = row["mode"] == "guided"
                     b = pose_bin(getattr(obs, "pose", None)) if guided else None
                     quality = float((getattr(obs, "pose", None) or {}).get("score", 0))
+                    diagnostics = json.dumps(getattr(obs, "diagnostics", None)) if getattr(obs, "diagnostics", None) else None
                     count = db.execute(
                         "SELECT COUNT(*) FROM browser_drafts WHERE session=?",
                         (row["token_hash"],),
@@ -978,13 +1033,14 @@ async def browser_frame(token: str, request: Request, actor=Depends(current_admi
                             count -= 1
                     if not reason:
                         ins = db.execute(
-                            "INSERT OR IGNORE INTO browser_drafts(session,fingerprint,vector,bin,quality) VALUES(?,?,?,?,?)",
+                            "INSERT OR IGNORE INTO browser_drafts(session,fingerprint,vector,bin,quality,diagnostics) VALUES(?,?,?,?,?,?)",
                             (
                                 row["token_hash"],
                                 hashlib.sha256(body).hexdigest(),
                                 obs.vector,
                                 b,
                                 quality,
+                                diagnostics,
                             ),
                         )
                         reason = (
@@ -1011,7 +1067,7 @@ async def browser_frame(token: str, request: Request, actor=Depends(current_admi
                     ),
                 ).lastrowid
                 db.execute(
-                    "INSERT INTO pending_templates(pending,vector,bin,quality) SELECT ?,vector,bin,quality FROM browser_drafts WHERE session=?",
+                    "INSERT INTO pending_templates(pending,vector,bin,quality,diagnostics) SELECT ?,vector,bin,quality,diagnostics FROM browser_drafts WHERE session=?",
                     (pending_id, row["token_hash"]),
                 )
                 db.execute(
